@@ -5,13 +5,14 @@ Geprüft gegen den Code am 02.12.2026.
 
 ## Features
 
-1. Passwortschutz für die Seite (empfohlen als nächster Sicherheits-Schritt, bisher keine
-   Anmeldung). Dabei „Verbindung testen“ absichern: Es ruft frei eingegebene Adressen ab.
+1. Datenbank (und Backups) mit dem Notfall-Token verschlüsseln, eigener Schritt. Vorher zu
+   entscheiden: Die Python-Standardbibliothek hat kein AES (Fremdpaket oder SQLCipher), und der
+   Server braucht den Schlüssel beim unbeaufsichtigten Start.
 2. Zweisprachigkeit Deutsch/Englisch (Oberfläche, Hilfe, Servermeldungen). Gewünscht.
 3. Vergleich zum Vorzeitraum in den Kacheln.
 4. Grundlast und Standby-Verbraucher je Kreis.
 5. „Als App aufs Handy“ vervollständigen: Das Web-Manifest ist da, die Installation bräuchte HTTPS
-   und einen Service Worker.
+   und einen Service Worker. HTTPS würde auch die Anmeldung im Heimnetz verschlüsseln.
 6. Optional: Shelly-Suche per mDNS, SMA-Wechselrichter direkt, „Zähler suchen“ beim SMA Energy
    Meter.
 7. Optional, bisher nur besprochen: Lizenzschlüssel als signierte Lizenzdatei.

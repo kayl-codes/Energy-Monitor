@@ -7,6 +7,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Anmeldung mit zwei Berechtigungsstufen (Administrator, Benutzer) und Kontenverwaltung unter
+  Einstellungen → Konto. Beim ersten Aufruf nach dem Update wird das Admin-Konto angelegt.
+- Notfall-Token (einmal bei der Ersteinrichtung angezeigt) zum Zurücksetzen eines Admin-Passworts,
+  zusätzlich `python app.py --reset-password NAME` auf dem Server.
+- `/api/health` für den Gesundheitscheck ohne Anmeldung.
 - Logo, Icons und Banner; Favicon, Apple-Touch-Icon und Web-Manifest.
 - Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
   nach Fehlern anfangs schon nach 5 Minuten erneut.
@@ -15,6 +20,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 ### Changed
 
 - Sichtbarer Produktname ist „Energy Monitor“.
+- Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
+  Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.
+- Anfragen, die der Browser von einer fremden Seite aus schickt, werden abgelehnt.
 
 ## [0.9.0] - 2026-12-02
 

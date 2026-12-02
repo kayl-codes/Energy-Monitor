@@ -1,0 +1,123 @@
+// Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+// Einstellungs-Reiter „Konto“: eigenes Passwort und Abmelden; für Admins Benutzer und Notfall-Token.
+import { $, el, api, setMsg } from "./util.js";
+import { ROLE_NAMES, onSubmit, repeated, tokenNodes } from "./auth.js";
+
+const USERS_URL = "/api/auth/users";
+
+export class AccountTab {
+  constructor(user) {
+    this.user = user;
+    $("account-who").textContent = `${user.name} · ${ROLE_NAMES[user.role]}`;
+    $("account-logout").addEventListener("click", () => void this.logout());
+    onSubmit($("account-password"), (form) => this.changePassword(form));
+    onSubmit($("account-add"), (form) => this.addUser(form));
+    onSubmit($("account-reset"), (form) => this.resetPassword(form));
+    onSubmit($("account-token"), (form) => this.renewToken(form));
+    for (const select of [$("account-add").role]) {
+      select.replaceChildren(...roleOptions());
+      select.value = "user";
+    }
+  }
+
+  get isAdmin() {
+    return this.user.role === "admin";
+  }
+
+  async load() {
+    $("account-token-value").replaceChildren(); // ein Token bleibt nicht stehen
+    if (!this.isAdmin) return;
+    try {
+      this.showUsers((await api(USERS_URL)).users);
+    } catch (err) {
+      setMsg($("account-users-msg"), err.message, true);
+    }
+  }
+
+  async logout() {
+    try {
+      await api("/api/auth/logout", {});
+      window.location.reload();
+    } catch (err) {
+      setMsg($("account-logout-msg"), err.message, true);
+    }
+  }
+
+  async changePassword(form) {
+    await api("/api/auth/password", { old: form.old.value, new: repeated(form) });
+    form.reset();
+    return "Passwort geändert. Andere Geräte wurden abgemeldet.";
+  }
+
+  async addUser(form) {
+    const data = { name: form.account.value, role: form.role.value, password: form.password.value };
+    this.showUsers((await api(USERS_URL, data)).users);
+    form.reset();
+    form.role.value = "user";
+    return "Konto angelegt.";
+  }
+
+  async resetPassword(form) {
+    const name = form.account.value;
+    await api(`${USERS_URL}/password`, { name, password: form.password.value });
+    form.password.value = "";
+    return `Neues Passwort für ${name} gespeichert.`;
+  }
+
+  async renewToken(form) {
+    const res = await api("/api/auth/token", { password: form.password.value });
+    form.reset();
+    $("account-token-value").replaceChildren(...tokenNodes(res.emergency_token));
+    return "Neuer Token. Er wird nur jetzt angezeigt, der alte ist ungültig.";
+  }
+
+  showUsers(users) {
+    $("account-users").replaceChildren(...users.map((u) => this.userItem(u)));
+    const others = users.filter((u) => u.name !== this.user.name);
+    $("account-reset").hidden = !others.length;
+    $("account-reset").account.replaceChildren(...others.map((u) => el("option", u.name, { value: u.name })));
+  }
+
+  userItem(account) {
+    const own = account.name === this.user.name;
+    const item = el("li", null, { class: "group-item" });
+    const label = el("div");
+    label.append(el("strong", account.name));
+    if (own) label.append(el("small", "das bist du", { class: "muted" }));
+    const role = el("select", null, { "aria-label": `Berechtigung von ${account.name}` });
+    role.append(...roleOptions());
+    role.value = account.role;
+    role.addEventListener("change", () => void this.setRole(account.name, role.value));
+    const remove = el("button", "Löschen", { type: "button", class: "danger", disabled: own });
+    remove.addEventListener("click", () => void this.deleteUser(account.name));
+    item.append(label, role, remove);
+    return item;
+  }
+
+  async setRole(name, role) {
+    const saved = await this.change(`${USERS_URL}/role`, { name, role });
+    if (saved && name === this.user.name) window.location.reload(); // eigene Rechte neu laden
+  }
+
+  async deleteUser(name) {
+    if (!window.confirm(`Konto „${name}“ löschen?`)) return;
+    await this.change(`${USERS_URL}/delete`, { name });
+  }
+
+  // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
+  async change(url, data) {
+    try {
+      this.showUsers((await api(url, data)).users);
+      setMsg($("account-users-msg"), "Gespeichert.");
+      return true;
+    } catch (err) {
+      await this.load();
+      setMsg($("account-users-msg"), err.message, true);
+      return false;
+    }
+  }
+}
+
+function roleOptions() {
+  return Object.entries(ROLE_NAMES).map(([value, label]) => el("option", label, { value }));
+}

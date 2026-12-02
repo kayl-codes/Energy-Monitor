@@ -7,6 +7,7 @@ Die Logik liegt im Paket 'energie'.
 """
 
 import argparse
+import getpass
 import logging
 import os
 import subprocess
@@ -17,6 +18,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from energie.alarms import AlarmMonitor
+from energie.auth import Auth
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
 from energie.config import load_config
@@ -33,6 +35,7 @@ from energie.updater import UpdateWatcher, startup_guard
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 LOG = logging.getLogger("energie")
+CONFIG_ENV = "ENERGIE_CONFIG"
 
 
 def import_ha(store, cfg, args):
@@ -82,12 +85,42 @@ def restart_process(server, mdns):
 
 def server_answers(port):
     """True, wenn der eigene Server auf Port `port` antwortet (Bestätigung nach Update)."""
-    url = f"http://127.0.0.1:{port}/api/about"  # NOSONAR S5332: nur Loopback
+    url = f"http://127.0.0.1:{port}/api/health"  # NOSONAR S5332: nur Loopback
     try:
         with urllib.request.urlopen(url, timeout=5) as resp:
             return resp.status == 200
     except OSError:
         return False
+
+
+def require_database(config_path, db_path):
+    """Beim Passwort-Reset nie still eine neue, leere Datenbank anlegen (falsche Konfiguration)."""
+    explicit = os.environ.get(CONFIG_ENV)
+    if explicit and not os.path.isfile(config_path):
+        raise SystemExit(f"Konfiguration {config_path} nicht gefunden.")
+    if not os.path.isfile(db_path):
+        raise SystemExit(
+            f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV}, "
+            "die Variable hier genauso setzen."
+        )
+    print(f"Datenbank: {db_path}")
+
+
+def reset_password(store, name, ask=getpass.getpass):
+    """Notfall auf dem Server: Passwort neu setzen, das Konto ist danach Administrator."""
+    password = ask("Neues Passwort: ")
+    if password != ask("Passwort wiederholen: "):
+        raise SystemExit("Die Eingaben stimmen nicht überein")
+    auth = Auth(store)
+    try:
+        saved = auth.make_admin(name, password)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(f"Passwort gesetzt, {saved} ist Administrator.")
+    if not auth.has_emergency_token():
+        print(
+            "Es gibt noch keinen Notfall-Token: unter Einstellungen → Konto erzeugen."
+        )
 
 
 def main():
@@ -102,20 +135,29 @@ def main():
         "--ha-db",
         help="Recorder-Datenbank home-assistant_v2.db direkt lesen (statt API mit Token)",
     )
+    parser.add_argument(
+        "--reset-password",
+        metavar="NAME",
+        help="Passwort eines Kontos neu setzen (Konto wird bei Bedarf als Admin angelegt)",
+    )
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
-    if not args.import_ha and startup_guard(BASE_DIR):
+    command = args.import_ha or args.reset_password  # kein Serverstart
+    if not command and startup_guard(BASE_DIR):
         respawn()
-    cfg = load_config(
-        os.environ.get("ENERGIE_CONFIG", os.path.join(BASE_DIR, "config.json")),
-        BASE_DIR,
-    )
+    config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
+    cfg = load_config(config_path, BASE_DIR)
+    if args.reset_password:
+        require_database(config_path, cfg["db_path"])
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
+        return
+    if args.reset_password:
+        reset_password(store, args.reset_password)
         return
     connectors = ConnectorManager(store)
     collector = Collector(
