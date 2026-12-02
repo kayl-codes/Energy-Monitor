@@ -9,6 +9,8 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   `data/`, sonst löscht das Update sie.
 - Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
 - Keine persönlichen Daten in Dateien ohne führenden Punkt (sie werden mit ausgeliefert).
+- Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
+  verteilt das Update sie auf jede Installation.
 
 ## Geheimnisse und Eingaben
 
