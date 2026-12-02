@@ -5,8 +5,8 @@ Gruppen, Alarme, Konnektoren, Auto-Update. Ziel ist der Betrieb **ohne Home Assi
 Backend nur Python-Standardbibliothek, Frontend ES-Module ohne Build. Privates Repo
 `kayl-codes/Energy-Monitor`, proprietär (siehe `LICENSE`).
 
-Offene Punkte und Entscheidungen: `docs/ROADMAP.md`. Änderungen: `CHANGELOG.md`.
-Bedienung und Betrieb: `README.md` und `static/help.html`.
+Offene Punkte: `docs/BACKLOG.md` (nur dort pflegen). Stand und Entscheidungen: `docs/ROADMAP.md`.
+Änderungen: `CHANGELOG.md`. Bedienung und Betrieb: `README.md` und `static/help.html`.
 
 ## Befehle
 

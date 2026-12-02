@@ -336,8 +336,8 @@ des Batterie-Ladestands übernommen.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
   funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
-- [CLAUDE.md](CLAUDE.md) (Aufbau und Regeln), [docs/ROADMAP.md](docs/ROADMAP.md) (offene Punkte),
-  [CHANGELOG.md](CHANGELOG.md).
+- [CLAUDE.md](CLAUDE.md) (Aufbau und Regeln), [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte),
+  [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen), [CHANGELOG.md](CHANGELOG.md).
 
 ## Hinweise
 
