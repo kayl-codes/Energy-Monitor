@@ -214,7 +214,10 @@ def _password_ok(password, account):
 
 def _target(client, name=None):
     """Schlüssel der Sperre; ohne Name: der Notfall-Token."""
-    return client, None if name is None else str(name).strip().casefold()[:64]
+    if name is None:
+        return client, None
+    clean = str(name).strip().casefold()[:64]
+    return client, f"name:{clean}"  # nie gleich ANY, auch nicht für den Namen "*"
 
 
 # ---------------------------------------------------------------- Konten und Sitzungen
