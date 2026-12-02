@@ -4,6 +4,7 @@ import re
 import shutil
 import tarfile
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -445,9 +446,14 @@ class WatcherTest(TempDirTest):
     def test_a_tick_slightly_early_still_counts(self):
         self.releases = [release("v0.9.0")]
         self.watcher.save({"interval_s": 60})
-        self.watcher.tick()
-        self.age(59.5)
-        self.watcher.tick()
+        with mock.patch("energie.updater.time.monotonic") as clock:  # feste Uhr
+            clock.return_value = 1000.0
+            self.watcher.tick()
+            clock.return_value = 1058.5
+            self.watcher.tick()
+            self.assertEqual(len(self.fetches), 1)
+            clock.return_value = 1059.5
+            self.watcher.tick()
         self.assertEqual(len(self.fetches), 2)
 
     def test_saving_clears_the_old_warning(self):
@@ -473,6 +479,65 @@ class WatcherTest(TempDirTest):
             self.watcher.run()
         self.watcher.tick()
         self.assertIsNone(self.fetches[-1][2])
+
+    def test_settings_saved_during_a_check_stop_the_installation(self):
+        def fetch_and_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            return self.releases, "etag-1"
+
+        with mock.patch("energie.updater.fetch_releases", fetch_and_save):
+            status = self.watcher.run()
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertIsNone(status["checked"])  # gehört zu den alten Werten
+        self.watcher.tick()  # der nächste Durchlauf prüft mit den neuen Werten
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_save_during_the_end_of_a_check_is_not_overwritten(self):
+        self.releases = [release("v0.9.0")]
+
+        def save_then_stamp():
+            self.watcher.save({"rc": True})  # zwischen Prüfung und Zuweisung
+            return 5000.0
+
+        with mock.patch("energie.updater.time.monotonic", side_effect=save_then_stamp):
+            self.watcher.run()
+        self.assertEqual(self.watcher._last_run, float("-inf"))
+
+    def test_saving_forgets_the_outdated_check_result(self):
+        with mock.patch.object(self.watcher, "_install"):
+            status = self.watcher.run()
+        self.assertEqual(status["latest"], NEW_TAG)
+        self.assertIsNotNone(status["checked"])
+        status = self.watcher.save({"enabled": False})
+        self.assertIsNone(status["latest"])
+        self.assertIsNone(status["checked"])
+
+    def test_rejected_save_changes_nothing(self):
+        before = dict(self.store.data[updater.SETTING_KEY])
+        self.watcher._last_run = 123.0
+        with self.assertRaises(ValueError):
+            self.watcher.save({"interval_s": 7})
+        self.assertEqual(self.store.data[updater.SETTING_KEY], before)
+        self.assertEqual(self.watcher._last_run, 123.0)
+        self.watcher.save({"rc": True})  # die Sperre ist wieder frei
+        self.assertTrue(self.watcher.status()["rc"])
+
+    def test_overlapping_saves_do_not_overwrite_each_other(self):
+        real_set = self.store.set_json_setting
+        other = threading.Thread(target=self.watcher.save, args=({"rc": True},))
+
+        def set_and_overlap(key, value):
+            self.store.set_json_setting = real_set  # der zweite Aufruf läuft direkt
+            other.start()
+            other.join(0.5)  # mit der Sperre bleibt der zweite Aufruf hängen
+            real_set(key, value)
+
+        with mock.patch.object(self.store, "set_json_setting", set_and_overlap):
+            self.watcher.save({"interval_s": 300})
+        other.join(5)
+        status = self.watcher.status()
+        self.assertEqual((status["interval_s"], status["rc"]), (300, True))
 
     def test_failure_of_a_check_with_old_settings_is_dropped(self):
         def fail_after_save(_repo, _token, _etag=None):

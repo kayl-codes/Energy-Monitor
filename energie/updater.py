@@ -404,6 +404,7 @@ class UpdateWatcher:
         self._errors = 0
         self._unhealthy = 0
         self._settings_rev = 0
+        self._save_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -423,7 +424,20 @@ class UpdateWatcher:
         }
 
     def save(self, data):
-        cfg = self.settings()
+        with self._save_lock:  # Lesen, Zusammenführen und Schreiben nie überlappen
+            cfg = self.settings()
+            merged = self._merge(data, cfg)
+            # Revision vor und nach dem Schreiben erhöhen: eine Prüfung, die dazwischen
+            # Revision und Einstellungen liest, sieht danach immer eine andere Revision.
+            self._settings_rev += 1
+            self.store.set_json_setting(SETTING_KEY, merged)
+            self._settings_rev += 1
+            self._forget_last_check()
+        return self.status()
+
+    @staticmethod
+    def _merge(data, cfg):
+        """Neue Einstellungen aus Eingabe und gespeichertem Stand; ValueError bei Fehlern."""
         repo = clean_repo(data.get("repo", cfg.get("repo")))
         token = str(data.get("token") or "").strip() or cfg.get("token", "")
         if data.get("clear_token"):
@@ -436,26 +450,20 @@ class UpdateWatcher:
             raise ValueError(
                 "Für das Auto-Update werden Repo und Zugriffstoken gebraucht"
             )
-        self.store.set_json_setting(
-            SETTING_KEY,
-            {
-                "enabled": enabled,
-                "repo": repo,
-                "token": token,
-                "rc": bool(data.get("rc", cfg.get("rc"))),
-                "interval_s": interval,
-            },
-        )
-        self._settings_rev += 1
-        self._forget_last_check()
-        return self.status()
+        return {
+            "enabled": enabled,
+            "repo": repo,
+            "token": token,
+            "rc": bool(data.get("rc", cfg.get("rc"))),
+            "interval_s": interval,
+        }
 
     def _forget_last_check(self):
-        """Nach neuen Einstellungen: Liste frisch holen, alten Fehler vergessen, gleich prüfen."""
+        """Nach neuen Einstellungen: Liste frisch holen, alten Stand vergessen, gleich prüfen."""
         self._etag = self._releases = None
         self._last_run = float("-inf")
         self._errors = 0
-        self.state["error"] = None
+        self.state.update(latest=None, checked=None, error=None)
 
     def status(self):
         failed = read_json(_state_path(self.app_dir, FAILED_FILE))
@@ -534,7 +542,7 @@ class UpdateWatcher:
             raise UpdateError("Eine Update-Prüfung läuft bereits")
         revision, install_error = self._settings_rev, None
         try:
-            self._run(force)
+            self._run(force, revision)
         except UpdateError as exc:
             self._note_error(str(exc))
             if not isinstance(exc, InstallError):
@@ -550,9 +558,10 @@ class UpdateWatcher:
             self.state["error"] = None
         finally:
             self.state["checked"] = int(time.time())
-            if revision == self._settings_rev:
-                self._last_run = time.monotonic()
-            else:  # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten
+            self._last_run = time.monotonic()
+            if revision != self._settings_rev:
+                # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten.
+                # Erst zuweisen, dann prüfen: ein Speichern dazwischen wird so nie überschrieben.
                 self._forget_last_check()
             self._lock.release()
         status = self.status()
@@ -564,7 +573,7 @@ class UpdateWatcher:
         self._errors += 1
         self.state["error"] = text
 
-    def _run(self, force):
+    def _run(self, force, revision):
         cfg = self.settings()
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
@@ -579,7 +588,14 @@ class UpdateWatcher:
             self._releases, VERSION, cfg.get("rc"), skip=failed.get("tag")
         )
         self.state["latest"] = release["tag_name"] if release else None
-        if release:
+        # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
+        # den alten Werten installieren, der nächste Durchlauf prüft neu.
+        if release and revision != self._settings_rev:
+            LOG.info(
+                "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
+                release["tag_name"],
+            )
+        elif release:
             self._install(repo, token, release["tag_name"])
 
     def _install(self, repo, token, tag):
