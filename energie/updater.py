@@ -590,7 +590,7 @@ class UpdateWatcher:
             download(repo, tag, token, archive)
             install(archive, self.app_dir, tag)
         except InstallError as exc:
-            LOG.error("Update auf %s nicht installiert: %s", tag, exc)
+            LOG.exception("Update auf %s nicht installiert", tag)
             mark_failed(self.app_dir, tag, str(exc))
             raise
         finally:
