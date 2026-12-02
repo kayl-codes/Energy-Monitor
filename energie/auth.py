@@ -31,8 +31,10 @@ TOKEN_BYTES = 20
 TOKEN_GROUP = 4
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
 MAX_FAILURES = 5
+MAX_PER_CLIENT = 20  # über alle Namen einer Gegenstelle (Durchprobieren vieler Konten)
 LOCK_S = 300
 MAX_TRACKED = 500
+ANY = "*"  # kein gültiger Kontoname (NAME_PATTERN)
 WRONG_LOGIN = "Name oder Passwort falsch"
 LAST_ADMIN = "Mindestens ein Admin-Konto muss bleiben"
 NO_ACCOUNT = "Konto nicht gefunden"
@@ -142,31 +144,59 @@ class Throttle:
         self._tries = {}  # (Gegenstelle, Ziel) -> (Anzahl, Zeitpunkt des letzten Versuchs)
 
     def attempt(self, key):
-        """Versuch zählen, bevor geprüft wird: so zählen auch gleichzeitige Anfragen."""
+        """Versuch zählen, bevor geprüft wird: so zählen auch gleichzeitige Anfragen.
+
+        Gezählt wird je (Gegenstelle, Ziel) und zusätzlich je Gegenstelle über alle Ziele.
+        """
         with self._lock:
             now = self.clock()
-            count, last = self._tries.get(key, (0, now))
-            if now - last > LOCK_S:
-                count = 0
-            if count >= MAX_FAILURES:
-                LOG.warning("Anmeldung gesperrt für %r", key)
-                minutes = int((LOCK_S - (now - last)) // 60) + 1
-                raise AuthError(f"Zu viele Fehlversuche, bitte {minutes} min warten")
             if len(self._tries) >= MAX_TRACKED:
                 self._shrink(now)
-            self._tries[key] = (count + 1, now)
+            wanted = [(key, MAX_FAILURES), ((key[0], ANY), MAX_PER_CLIENT)]
+            for entry, limit in wanted:  # erst alle prüfen, dann zählen
+                count, last = self._current(entry, now)
+                if count >= limit:
+                    LOG.warning("Anmeldung gesperrt für %r", entry)
+                    minutes = int((LOCK_S - (now - last)) // 60) + 1
+                    raise AuthError(
+                        f"Zu viele Fehlversuche, bitte {minutes} min warten"
+                    )
+            for entry, _limit in wanted:
+                self._tries[entry] = (self._current(entry, now)[0] + 1, now)
+
+    def _current(self, entry, now):
+        count, last = self._tries.get(entry, (0, now))
+        return (0, now) if now - last > LOCK_S else (count, last)
+
+    @staticmethod
+    def _limit(entry):
+        return MAX_PER_CLIENT if entry[1] == ANY else MAX_FAILURES
 
     def _shrink(self, now):
-        """Abgelaufene Einträge streichen; reicht das nicht, bleiben nur die jüngsten (unter Lock)."""
+        """Abgelaufene Einträge streichen (unter Lock). Reicht das nicht, fallen die ältesten
+        offenen weg; gesperrte Einträge bleiben, sonst ließe sich eine Sperre durch viele
+        frische Namen verdrängen."""
         fresh = {k: v for k, v in self._tries.items() if now - v[1] <= LOCK_S}
         if len(fresh) >= MAX_TRACKED:
-            newest = sorted(fresh.items(), key=lambda kv: kv[1][1])[-MAX_TRACKED // 2 :]
-            fresh = dict(newest)
+            locked = {k: v for k, v in fresh.items() if v[0] >= self._limit(k)}
+            open_ = sorted(
+                (kv for kv in fresh.items() if kv[0] not in locked),
+                key=lambda kv: kv[1][1],
+            )
+            room = max(MAX_TRACKED // 2 - len(locked), 0)
+            fresh = locked | dict(open_[len(open_) - room :])
         self._tries = fresh
 
     def success(self, key):
+        """Erfolg: nur der Zähler dieses Ziels fällt weg, der der Gegenstelle um eins."""
         with self._lock:
             self._tries.pop(key, None)
+            any_key = (key[0], ANY)
+            count, last = self._tries.get(any_key, (0, 0.0))
+            if count > 1:
+                self._tries[any_key] = (count - 1, last)
+            else:
+                self._tries.pop(any_key, None)
 
 
 @functools.cache

@@ -22,6 +22,7 @@ from energie.auth import (
     LOCK_S,
     MAX_FAILURES,
     MAX_PASSWORD,
+    MAX_PER_CLIENT,
     MAX_TRACKED,
     MIN_PASSWORD,
     SESSION_S,
@@ -205,14 +206,24 @@ class SetupAndLoginTest(StoreCase):
         with self.assertRaisesRegex(AuthError, "Zu viele"):
             self.auth.login("CHEF ", PW, HERE)
 
-    def test_tracking_table_stays_bounded_under_many_names(self):
+    def test_tracking_table_stays_bounded_and_keeps_locks(self):
         throttle = Throttle(clock=lambda: 0.0)
-        for number in range(MAX_TRACKED * 3):
-            throttle.attempt(("x", f"name{number}"))
-        self.assertLessEqual(len(throttle._tries), MAX_TRACKED)
-        with self.assertRaises(AuthError):  # der jüngste Name bleibt gesperrt
-            for _ in range(MAX_FAILURES):
-                throttle.attempt(("x", f"name{MAX_TRACKED * 3 - 1}"))
+        for _ in range(MAX_FAILURES):
+            throttle.attempt(("angreifer", "chef"))
+        for number in range(
+            MAX_TRACKED * 3
+        ):  # viele andere Gegenstellen fluten die Tabelle
+            throttle.attempt((f"host{number}", "name"))
+        self.assertLess(len(throttle._tries), MAX_TRACKED * 2)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            throttle.attempt(("angreifer", "chef"))
+
+    def test_one_client_cannot_try_unlimited_accounts(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            for number in range(MAX_PER_CLIENT + 1):
+                throttle.attempt(("x", f"name{number}"))
+        throttle.attempt(("anderer", "name0"))  # andere Gegenstellen bleiben frei
 
     def test_unknown_account_still_costs_a_password_check(self):
         self.admin()
