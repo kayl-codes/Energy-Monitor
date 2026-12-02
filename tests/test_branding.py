@@ -60,4 +60,4 @@ class BrandingTest(unittest.TestCase):
                 head = fh.read(24)
             self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n", icon["src"])
             size = f"{int.from_bytes(head[16:20], 'big')}x{int.from_bytes(head[20:24], 'big')}"
-            self.assertEqual(size, icon["sizes"], icon["src"])
+            self.assertEqual(icon["sizes"], size, icon["src"])
