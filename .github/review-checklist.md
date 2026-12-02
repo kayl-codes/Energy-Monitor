@@ -16,7 +16,8 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 
 - Tokens und Passwörter stehen in keiner API-Antwort, keinem Log und keiner Fehlermeldung.
 - Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
-- API-Eingaben werden geprüft; Fehler kommen als `ValueError` mit lesbarem deutschem Text.
+- API-Eingaben werden geprüft; Fehler kommen als `ValueError` (falscher Feldtyp: `TypeError`) mit
+  lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort.
 - Neue statische Dateitypen stehen in `CONTENT_TYPES`; kein Pfad-Ausbruch möglich.
 
 ## Netzwerk und Geräte
