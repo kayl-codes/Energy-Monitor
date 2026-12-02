@@ -1,0 +1,70 @@
+# Energy Monitor
+
+Lokale Web-App für Strommessung (Emporia Vue 3, Netz, PV, Batterie): Verbrauch und Kosten,
+Gruppen, Alarme, Konnektoren, Auto-Update. Ziel ist der Betrieb **ohne Home Assistant**.
+Backend nur Python-Standardbibliothek, Frontend ES-Module ohne Build. Privates Repo
+`kayl-codes/Energy-Monitor`, proprietär (siehe `LICENSE`).
+
+Offene Punkte und Entscheidungen: `docs/ROADMAP.md`. Änderungen: `CHANGELOG.md`.
+Bedienung und Betrieb: `README.md` und `static/help.html`.
+
+## Befehle
+
+```
+python app.py                                   # Server starten
+python -m unittest discover -s tests -t .       # alle Tests
+ruff check . && ruff format .                   # Konfiguration in ruff.toml
+node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Modul
+```
+
+## Live-Server und Testinstanz
+
+- Port **8097** ist der Live-Server des Users. Er läuft aus einem eigenen Installationsordner
+  (nicht aus diesem Repo, Pfad steht im Projekt-Memory). Nur der User startet ihn neu.
+- Port **8098** ist die Testinstanz: eigene `config.json` im Scratchpad (`ENERGIE_CONFIG`),
+  eigene Datenbank und Backup-Ordner, `source: sim`. Nach der Prüfung immer beenden.
+- Die Testinstanz meldet sich sonst unter demselben mDNS-Namen: vorher die Einstellung
+  `system.hostname` in ihrer Datenbank auf einen anderen Namen setzen.
+
+## Aufbau
+
+| Datei | Aufgabe |
+|---|---|
+| `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
+| `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`) |
+| `energie/collector.py` | liest zyklisch, integriert Leistung zu Wh, speichert |
+| `energie/store.py` | SQLite: Zählerstände, Kanäle, Gruppen, Einstellungen |
+| `energie/periods.py`, `analysis.py`, `flows.py` | Zeiträume, Auswertung, Netz/PV/Batterie |
+| `energie/sources.py`, `units.py` | Messquellen (sim, ha, push), Einheitenfilter der Quellen |
+| `energie/connectors/` | `base.py` + `manager.py`; Typen: deye, esphome_vue, homeassistant, http_json, sma_em, sonnen |
+| `energie/alarms.py`, `notify.py`, `reports.py` | Schwellwerte, ntfy-Push, Berichte |
+| `energie/backup.py`, `export.py`, `ha_import.py` | Datensicherung, CSV, Import aus HA |
+| `energie/mdns.py` | `<name>.local` und Selbstschutz (Prüfung je Minute, max. 3 Neustarts) |
+| `energie/updater.py` | Auto-Update aus GitHub-Releases mit Rückfall |
+| `energie/about.py` | `VERSION`, Name, Autor |
+| `static/` | Oberfläche; `main.js`, `settings.js` (Einstellungs-Popup), Chart.js lokal in `vendor/` |
+
+## Regeln
+
+- Keine Fremdpakete im Backend, kein Build im Frontend, alles muss offline laufen.
+- Mindestens **Python 3.10** (CI prüft 3.10 und 3.14 unter Linux, 3.14 unter Windows). Zielsysteme: Windows und Linux-VM (systemd).
+- Oberfläche, Meldungen, Doku und Kommentare auf Deutsch (Englisch ist als zweite Sprache geplant).
+  Quelldateien beginnen mit der Copyright-Zeile.
+- Neuer Konnektor: Klasse mit `@register` in eigener Datei, Import in `connectors/__init__.py`,
+  `unit(name)` liefern, Test gegen eine nachgebaute Gegenstelle. Ungetestete Hardware so benennen.
+- Geheimnisse (Tokens, Passwörter) gibt die API nie zurück; leeres Feld behält den gespeicherten Wert.
+- Datenbank-Änderungen nur ergänzend (`ADDED_COLUMNS` in `store.py`): Nach einem Rückfall des
+  Updaters muss die **alte** Version die geänderte Datenbank weiter öffnen können.
+- Neue Funktion: Test, `README.md`, `static/help.html` und `CHANGELOG.md` mitziehen.
+- Keine persönlichen Daten (Namen, Heimnetz-Adressen, Pfade) ins Repo: Das Auto-Update verteilt
+  alle Dateien ohne führenden Punkt auf jede Installation.
+
+## Ablauf: Änderung und Release
+
+1. Branch vom `main`, Pull Request (Vorlage in `.github/`), Prüfpunkte in `.github/review-checklist.md`.
+2. Eintrag unter `[Unreleased]` in `CHANGELOG.md`.
+3. Release: `VERSION` in `energie/about.py` erhöhen, GitHub-Release mit passendem Tag
+   (`0.9.1` ↔ `v0.9.1`; Vorabversion als „Pre-release“). Passt beides nicht zusammen, lehnt der
+   Updater das Release ab.
+4. Installationen mit eingeschaltetem Auto-Update holen das Release selbst. Ein Release geht also
+   ohne weiteren Schritt auf laufende Server: nur auf ausdrücklichen Wunsch anlegen.

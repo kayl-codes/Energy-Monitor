@@ -1,0 +1,33 @@
+# Review-Checkliste
+
+Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
+
+## Update-Sicherheit
+
+- Datenbank-Änderungen sind ergänzend; die vorherige Version kann die Datenbank weiter öffnen.
+- Neue Laufzeit-Dateien oder -Ordner stehen in `KEEP` (`energie/updater.py`) oder liegen unter
+  `data/`, sonst löscht das Update sie.
+- Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
+- Keine persönlichen Daten in Dateien ohne führenden Punkt (sie werden mit ausgeliefert).
+
+## Geheimnisse und Eingaben
+
+- Tokens und Passwörter stehen in keiner API-Antwort, keinem Log und keiner Fehlermeldung.
+- Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
+- API-Eingaben werden geprüft; Fehler kommen als `ValueError` mit lesbarem deutschem Text.
+- Neue statische Dateitypen stehen in `CONTENT_TYPES`; kein Pfad-Ausbruch möglich.
+
+## Netzwerk und Geräte
+
+- Parser für Pakete und Antworten überstehen abgeschnittene und falsche Daten ohne Absturz.
+- Jede Verbindung hat ein Zeitlimit; Hintergrund-Threads überleben Ausnahmen und loggen sie.
+- Fehlende Werte werden als fehlend gezeigt, nicht still als 0 verrechnet.
+- Neustart-Auslöser sind begrenzt (keine Endlosschleife).
+
+## Code und Oberfläche
+
+- Nur Standardbibliothek; lauffähig ab Python 3.10 unter Windows und Linux.
+- Kein Build und keine externen Adressen im Frontend (offline, auch Schriften).
+- Fehler erreichen die Oberfläche; hell und dunkel sowie Handybreite bleiben benutzbar.
+- Neue Funktionen haben Tests, die das Ergebnis prüfen, nicht nur den Aufruf.
+- Kognitive Komplexität höchstens 15, keine wiederholten String-Literale (SonarQube).
