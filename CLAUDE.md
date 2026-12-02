@@ -50,6 +50,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 - Mindestens **Python 3.10** (CI prüft 3.10 und 3.14 unter Linux, 3.14 unter Windows). Zielsysteme: Windows und Linux-VM (systemd).
 - Oberfläche, Meldungen, Doku und Kommentare auf Deutsch (Englisch ist als zweite Sprache geplant).
   Quelldateien beginnen mit der Copyright-Zeile.
+- PR-Titel, PR-Beschreibungen und GitHub-Release-Notes auf **Englisch**.
 - Neuer Konnektor: Klasse mit `@register` in eigener Datei, Import in `connectors/__init__.py`,
   `unit(name)` liefern, Test gegen eine nachgebaute Gegenstelle. Ungetestete Hardware so benennen.
 - Geheimnisse (Tokens, Passwörter) gibt die API nie zurück; leeres Feld behält den gespeicherten Wert.
