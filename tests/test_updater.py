@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -313,6 +314,7 @@ class WatcherTest(TempDirTest):
             self.watcher.tick()
         self.assertEqual(self.restarts, [])
         self.assertIn("kaputt", self.watcher.warning())
+        self.watcher._last_run = float("-inf")  # Abstand abgelaufen
         with mock.patch("energie.updater.install") as again:
             self.watcher.tick()
         again.assert_not_called()
@@ -322,6 +324,185 @@ class WatcherTest(TempDirTest):
         self.releases = [release("v0.9.1"), release("v0.9.2")]
         self.watcher.tick()
         self.assertIn("0.9.2", self.read("energie/about.py"))
+
+    def test_check_happens_only_after_the_chosen_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.tick()
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.watcher._last_run -= updater.DEFAULT_CHECK_S  # Standard: stündlich
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_interval_is_validated_and_defaults_to_hourly(self):
+        self.assertEqual(self.watcher.status()["interval_s"], 3600)
+        self.watcher.save({"interval_s": 300})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+        for bad in (7, "60", None, 0):
+            with self.assertRaises(ValueError):
+                self.watcher.save({"interval_s": bad})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+
+    def age(self, seconds):
+        self.watcher._last_run -= seconds
+
+    def test_tick_uses_the_chosen_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 300})
+        self.watcher.tick()
+        self.age(290)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.age(10)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_saving_without_interval_keeps_it(self):
+        self.watcher.save({"interval_s": 300})
+        self.watcher.save({"rc": True})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+
+    def test_invalid_stored_interval_falls_back_to_default(self):
+        self.releases = [release("v0.9.0")]
+        self.store.data[updater.SETTING_KEY]["interval_s"] = "300"
+        self.assertEqual(self.watcher.status()["interval_s"], updater.DEFAULT_CHECK_S)
+        self.watcher.tick()
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_saved_settings_are_checked_at_the_next_tick(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.tick()
+        self.watcher.save({"rc": True})
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_settings_saved_during_a_check_are_not_swallowed(self):
+        self.releases = [release("v0.9.0")]
+
+        def fetch_and_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            return self.releases, "etag-1"
+
+        with mock.patch("energie.updater.fetch_releases", fetch_and_save):
+            self.watcher.tick()
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_manual_run_restarts_the_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.run(force=True)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_failed_checks_retry_early_until_the_warning_stands(self):
+        self.watcher.save({"interval_s": 86400})
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ) as fetch:
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+            self.assertIsNone(self.watcher.tick())
+            for _ in range(updater.ERROR_WARN_AFTER - 1):
+                self.age(updater.RETRY_S)
+                with self.assertRaises(UpdateError):
+                    self.watcher.tick()
+            self.age(updater.RETRY_S)
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(fetch.call_count, updater.ERROR_WARN_AFTER)
+        self.assertIn("kein Netz", self.watcher.warning())
+
+    def test_unexpected_error_reaches_the_status(self):
+        failing = mock.patch(
+            "energie.updater.fetch_releases", side_effect=OSError("voll")
+        )
+        with failing, self.assertLogs("energie", "ERROR"):
+            for _ in range(updater.ERROR_WARN_AFTER):
+                with self.assertRaises(UpdateError):
+                    self.watcher.run()
+        self.assertIn("OSError", self.watcher.status()["error"])
+        self.assertIn("OSError", self.watcher.warning())
+
+    def test_successful_check_waits_the_whole_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 86400})
+        self.watcher.tick()
+        self.age(updater.RETRY_S)
+        self.assertIsNone(self.watcher.tick())
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_short_interval_is_not_slowed_down_by_the_retry_delay(self):
+        self.watcher.save({"interval_s": 60})
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ):
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+            self.age(60)
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+
+    def test_a_tick_slightly_early_still_counts(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 60})
+        self.watcher.tick()
+        self.age(59.5)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_saving_clears_the_old_warning(self):
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ):
+            for _ in range(updater.ERROR_WARN_AFTER):
+                with self.assertRaises(UpdateError):
+                    self.watcher.run()
+        self.watcher.save({"rc": True})
+        self.assertIsNone(self.watcher.warning())
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_unchanged_list_after_saving_during_a_check_is_fetched_again(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.run()
+
+        def unchanged(_repo, _token, etag=None):
+            self.watcher.save({"rc": True})
+            return None, etag
+
+        with mock.patch("energie.updater.fetch_releases", unchanged):
+            self.watcher.run()
+        self.watcher.tick()
+        self.assertIsNone(self.fetches[-1][2])
+
+    def test_failure_of_a_check_with_old_settings_is_dropped(self):
+        def fail_after_save(_repo, _token, _etag=None):
+            self.watcher.save({"enabled": False})
+            raise UpdateError("altes Token")
+
+        failing = mock.patch("energie.updater.fetch_releases", fail_after_save)
+        with failing, self.assertRaises(UpdateError):
+            self.watcher.run()
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_page_offers_exactly_the_accepted_intervals(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "static", "settings.js")
+        with open(path, encoding="utf-8") as fh:
+            block = (
+                fh.read().split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
+            )
+        offered = [int(sec) for sec in re.findall(r"\[(\d+),", block)]
+        self.assertEqual(offered, list(updater.CHECK_CHOICES_S))
+
+    def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
+        def broken(*_args):
+            self.watcher.save({"rc": True})
+            raise InstallError("kaputt")
+
+        patched = mock.patch("energie.updater.install", broken)
+        with patched, self.assertLogs("energie", "ERROR") as logs:
+            status = self.watcher.run()
+        self.assertEqual(status["error"], "kaputt")
+        self.assertIn("kaputt", logs.output[0])
 
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})

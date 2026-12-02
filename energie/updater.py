@@ -1,8 +1,8 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Selbst-Update aus GitHub-Releases (auch aus einem privaten Repo).
 
-Ablauf: Jede Minute fragt der Server die Release-Liste des Repos ab (ETag, kostet kein
-Abruf-Limit). Gibt es ein neueres Release (Tag wie `v0.9.1`, mit Schalter auch `v1.0.0-rc1`),
+Ablauf: Im eingestellten Abstand (Standard stündlich) fragt der Server die Release-Liste des
+Repos ab (ETag, kostet kein Abruf-Limit). Gibt es ein neueres Release (Tag wie `v0.9.1`, mit Schalter auch `v1.0.0-rc1`),
 lädt er das Archiv, prüft es in einem Zwischenordner (Dateien, Version, Syntax, Import), tauscht
 die Programmdateien aus, merkt sich die alte Fassung und startet neu. `data/` und `config.json`
 bleiben unberührt.
@@ -37,7 +37,20 @@ SETTING_KEY = "update"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 TAG_PATTERN = re.compile(r"^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?$")
 VERSION_LINE = re.compile(r'^VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
-CHECK_INTERVAL_S = 60
+CHECK_INTERVAL_S = 60  # Takt des Wächters (Bestätigung einer neuen Version)
+DEFAULT_CHECK_S = 3600
+RETRY_S = 300  # früher erneut, solange noch keine Warnung steht
+CLOCK_SLACK_S = 1  # sonst verpasst „jede Minute“ gelegentlich einen Takt
+CHECK_CHOICES_S = (
+    86400,
+    43200,
+    3600,
+    1800,
+    900,
+    600,
+    300,
+    60,
+)  # Abstand der Release-Abfrage
 STATE_DIR = ".update"
 MARKER_FILE = "pending.json"
 FAILED_FILE = "failed.json"
@@ -99,6 +112,12 @@ def pick_release(releases, current, allow_rc, skip=None):
         if key > best_key:
             best, best_key = release, key
     return best
+
+
+def check_seconds(cfg):
+    """Abstand der Release-Abfrage aus den Einstellungen (Standard stündlich)."""
+    value = cfg.get("interval_s")
+    return value if value in CHECK_CHOICES_S else DEFAULT_CHECK_S
 
 
 def clean_repo(value):
@@ -370,7 +389,7 @@ def startup_guard(app_dir):
 
 
 class UpdateWatcher:
-    """Prüft jede Minute auf ein neues Release und bestätigt/verwirft die gerade installierte."""
+    """Prüft im eingestellten Abstand auf ein neues Release; bestätigt/verwirft die neue Fassung."""
 
     def __init__(self, store, app_dir, restart, health, interval=CHECK_INTERVAL_S):
         self.store = store
@@ -381,8 +400,10 @@ class UpdateWatcher:
         self.state = {"latest": None, "checked": None, "error": None}
         self._etag = None
         self._releases = None
+        self._last_run = float("-inf")  # monotone Zeit der letzten Release-Abfrage
         self._errors = 0
         self._unhealthy = 0
+        self._settings_rev = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -398,6 +419,7 @@ class UpdateWatcher:
             "repo": cfg.get("repo", ""),
             "rc": bool(cfg.get("rc")),
             "token_set": bool(cfg.get("token")),
+            "interval_s": check_seconds(cfg),
         }
 
     def save(self, data):
@@ -407,6 +429,9 @@ class UpdateWatcher:
         if data.get("clear_token"):
             token = ""
         enabled = bool(data.get("enabled", cfg.get("enabled")))
+        interval = data.get("interval_s", check_seconds(cfg))
+        if interval not in CHECK_CHOICES_S:
+            raise ValueError("Ungültiges Prüfintervall")
         if enabled and not (repo and token):
             raise ValueError(
                 "Für das Auto-Update werden Repo und Zugriffstoken gebraucht"
@@ -418,10 +443,19 @@ class UpdateWatcher:
                 "repo": repo,
                 "token": token,
                 "rc": bool(data.get("rc", cfg.get("rc"))),
+                "interval_s": interval,
             },
         )
-        self._etag = self._releases = None  # neue Einstellungen: Liste frisch holen
+        self._settings_rev += 1
+        self._forget_last_check()
         return self.status()
+
+    def _forget_last_check(self):
+        """Nach neuen Einstellungen: Liste frisch holen, alten Fehler vergessen, gleich prüfen."""
+        self._etag = self._releases = None
+        self._last_run = float("-inf")
+        self._errors = 0
+        self.state["error"] = None
 
     def status(self):
         failed = read_json(_state_path(self.app_dir, FAILED_FILE))
@@ -461,9 +495,19 @@ class UpdateWatcher:
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
         if read_json(_state_path(self.app_dir, MARKER_FILE)):
             return self._confirm_or_roll_back()
-        if self.settings().get("enabled"):
-            return self.run()
-        return None
+        cfg = self.settings()
+        if not cfg.get("enabled"):
+            return None
+        if time.monotonic() - self._last_run < self._wait_s(cfg) - CLOCK_SLACK_S:
+            return None
+        return self.run()
+
+    def _wait_s(self, cfg):
+        """Abstand bis zur nächsten Abfrage; nach den ersten Fehlern kürzer."""
+        interval = check_seconds(cfg)
+        if 0 < self._errors < ERROR_WARN_AFTER:
+            return min(interval, RETRY_S)
+        return interval
 
     def _confirm_or_roll_back(self):
         if self.health():
@@ -488,20 +532,37 @@ class UpdateWatcher:
         """Release suchen und, falls neuer, installieren (Neustart folgt) → Status."""
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Eine Update-Prüfung läuft bereits")
+        revision, install_error = self._settings_rev, None
         try:
             self._run(force)
         except UpdateError as exc:
-            self._errors += 1
-            self.state["error"] = str(exc)
+            self._note_error(str(exc))
             if not isinstance(exc, InstallError):
                 raise
+            install_error = str(exc)
+        except Exception as exc:
+            LOG.exception("Update-Prüfung: interner Fehler")
+            message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
+            self._note_error(message)
+            raise UpdateError(message) from exc
         else:
             self._errors = 0
             self.state["error"] = None
         finally:
             self.state["checked"] = int(time.time())
+            if revision == self._settings_rev:
+                self._last_run = time.monotonic()
+            else:  # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten
+                self._forget_last_check()
             self._lock.release()
-        return self.status()
+        status = self.status()
+        if install_error:  # auch zeigen, wenn währenddessen gespeichert wurde
+            status["error"] = install_error
+        return status
+
+    def _note_error(self, text):
+        self._errors += 1
+        self.state["error"] = text
 
     def _run(self, force):
         cfg = self.settings()
@@ -529,6 +590,7 @@ class UpdateWatcher:
             download(repo, tag, token, archive)
             install(archive, self.app_dir, tag)
         except InstallError as exc:
+            LOG.error("Update auf %s nicht installiert: %s", tag, exc)
             mark_failed(self.app_dir, tag, str(exc))
             raise
         finally:

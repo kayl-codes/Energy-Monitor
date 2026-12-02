@@ -4,6 +4,17 @@ import { $, el, api, fmt, setMsg, parseIso } from "./util.js";
 import { STATES } from "./holidays.js";
 import { ConnectorsTab } from "./connectors.js";
 
+const UPDATE_INTERVALS = [
+  [86400, "1 mal am Tag"],
+  [43200, "2 mal am Tag"],
+  [3600, "jede Stunde"],
+  [1800, "alle 30 Minuten"],
+  [900, "alle 15 Minuten"],
+  [600, "alle 10 Minuten"],
+  [300, "alle 5 Minuten"],
+  [60, "jede Minute"],
+];
+const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung geladen ist
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
 const PRICE = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -64,6 +75,10 @@ export class Settings {
     $("backup-form").addEventListener("submit", (ev) => this.saveBackup(ev));
     $("backup-run").addEventListener("click", () => this.runBackup());
     $("server-restart").addEventListener("click", () => void this.restartServer());
+    $("update-form").update_interval.replaceChildren(
+      ...UPDATE_INTERVALS.map(([sec, label]) => el("option", label, { value: String(sec) })),
+    );
+    $("update-form").update_interval.value = String(DEFAULT_INTERVAL_S);
     $("update-form").addEventListener("submit", (ev) => void this.saveUpdate(ev));
     $("update-run").addEventListener("click", () => void this.runUpdate());
     $("system-form").holiday_state.replaceChildren(...STATES.map(([code, name]) => el("option", name, { value: code })));
@@ -591,6 +606,7 @@ export class Settings {
     $("update-version").textContent = st.version;
     form.update_enabled.checked = st.enabled;
     form.update_repo.value = st.repo;
+    form.update_interval.value = String(st.interval_s);
     form.update_rc.checked = st.rc;
     form.update_clear.checked = false;
     form.update_token.value = "";
@@ -613,6 +629,7 @@ export class Settings {
         await api("/api/update", {
           enabled: form.update_enabled.checked,
           repo: form.update_repo.value,
+          interval_s: Number(form.update_interval.value),
           token: form.update_token.value,
           clear_token: form.update_clear.checked,
           rc: form.update_rc.checked,

@@ -10,7 +10,7 @@ Stand: 02.12.2026, Version 0.9.0 (noch kein GitHub-Release).
 - Konnektoren: SMA Energy Meter, sonnenBatterie, ESPHome-Vue, Home Assistant, HTTP/JSON, Deye
   (Solarman-Logger, Modbus TCP, Modbus RTU über TCP; Profile inkl. Hochvolt 3-phasig).
 - mDNS-Name mit Selbstschutz und Warnung auf der Seite.
-- Auto-Update aus GitHub-Releases mit Release-Candidate-Schalter und Rückfall.
+- Auto-Update aus GitHub-Releases mit Prüfintervall, Release-Candidate-Schalter und Rückfall.
 
 ## Noch nie gegen echte Hardware oder Dienste geprüft
 
@@ -32,4 +32,5 @@ Stand: 02.12.2026, Version 0.9.0 (noch kein GitHub-Release).
 
 - Ohne Home Assistant betreibbar; HA bleibt nur ein Konnektor unter anderen.
 - Auslöser für Updates ist ein **Release/Tag**, nie ein Push auf `main`.
+- Prüfintervall wählbar (1× täglich bis jede Minute), Standard jede Stunde.
 - Vue-Hauptwandler: Position (Unterverteilung oder Netzanschluss) ist je Installation einstellbar.

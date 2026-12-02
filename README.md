@@ -263,7 +263,10 @@ Einstellungen → System → „Auto-Update aus GitHub“: Repo (`besitzer/name`
 Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“ (Tags wie `v1.0.0-rc1`).
 
 - **Auslöser ist ein GitHub-Release** (Tag `vX.Y.Z`), nicht ein Push auf den Hauptzweig. Der Server
-  fragt jede Minute die Release-Liste ab (mit ETag, das zählt nicht gegen das Abruf-Limit).
+  fragt im gewählten Abstand die Release-Liste ab (1 mal am Tag bis jede Minute, Standard jede
+  Stunde; mit ETag, das zählt nicht gegen das Abruf-Limit). „Jetzt prüfen“ fragt sofort, nach dem
+  Speichern der Einstellungen prüft er innerhalb einer Minute, und nach einem Fehler versucht er es
+  anfangs schon nach 5 Minuten erneut.
 - **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
   „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
   und geht nur an `api.github.com`.

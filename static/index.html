@@ -352,10 +352,13 @@
       <form id="update-form" class="stack">
         <fieldset class="stack">
           <legend>Auto-Update aus GitHub</legend>
-          <p class="muted small">Installierte Version: <strong id="update-version"></strong>. Der Server prüft jede
-            Minute, ob im Repo ein neues Release erschienen ist, lädt es, prüft es und startet neu. Läuft die neue
+          <p class="muted small">Installierte Version: <strong id="update-version"></strong>. Der Server prüft im
+            gewählten Abstand, ob im Repo ein neues Release erschienen ist, lädt es, prüft es und startet neu. Läuft die neue
             Version nicht, stellt er die alte automatisch wieder her. Daten und Einstellungen bleiben unberührt.</p>
           <label class="choice"><input type="checkbox" name="update_enabled"> Automatisch aktualisieren</label>
+          <label>Auf neue Version prüfen
+            <select name="update_interval"></select>
+          </label>
           <label>GitHub-Repo (besitzer/name)
             <input type="text" name="update_repo" maxlength="201" autocomplete="off" spellcheck="false" placeholder="kayl-codes/Energy-Monitor">
           </label>

@@ -7,6 +7,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
+  nach Fehlern anfangs schon nach 5 Minuten erneut.
 - Projektunterlagen: CI, Pull-Request-Vorlage, Review-Checkliste, Roadmap.
 
 ## [0.9.0] - 2026-12-02
