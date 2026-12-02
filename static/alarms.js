@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Alarme: Hinweis oben und im Tab-Titel bei laufenden Alarmen, Verlauf als Tabelle,
 // Browser-Benachrichtigung bei neuen Alarmen (nur über https oder localhost möglich).
-import { $, el, api, fmt } from "./util.js";
+import { $, el, api, fmt, t } from "./util.js";
 
 const REFRESH_MS = 15_000;
 const BASE_TITLE = document.title;
@@ -110,8 +110,8 @@ export class AlarmView {
     if (!canNotify() || Notification.permission !== "granted") return;
     for (const a of fresh) {
       try {
-        const note = new Notification(`Alarm: ${a.name}`, {
-          body: `${fmt.w(a.value)}, Schwelle ${fmt.w(a.threshold)}`,
+        const note = new Notification(t("Alarm: {}", a.name), {
+          body: t("{}, Schwelle {}", fmt.w(a.value), fmt.w(a.threshold)),
           tag: `alarm-${a.id}`,
         });
         note.onclick = () => {
@@ -150,7 +150,7 @@ export class AlarmView {
   }
 
   async clear() {
-    if (!window.confirm("Alle abgeschlossenen Alarme löschen? Laufende bleiben.")) return;
+    if (!window.confirm(t("Alle abgeschlossenen Alarme löschen? Laufende bleiben."))) return;
     try {
       await api("/api/alarms/clear", {});
       await this.refresh();

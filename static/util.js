@@ -1,9 +1,12 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Gemeinsame Hilfen: API-Aufrufe, Formatierung, DOM-Erzeugung.
+import { EN, language, locale, t } from "./i18n.js";
 
-const NUM = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const EUR = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
-const INT = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
+export { t, locale, language };
+
+const NUM = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const EUR = new Intl.NumberFormat(locale(), { style: "currency", currency: "EUR" });
+const INT = new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 });
 
 export const fmt = {
   w: (v) => (v == null ? "–" : `${INT.format(v)} W`),
@@ -13,7 +16,7 @@ export const fmt = {
   dateTime: (ts) =>
     ts == null
       ? "–"
-      : new Date(ts * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }),
+      : new Date(ts * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }),
 };
 
 export const $ = (id) => document.getElementById(id);
@@ -62,8 +65,13 @@ export function addDays(text, n) {
   return isoDate(d);
 }
 
-export const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
-export const MONTHS_LONG = [
-  "Januar", "Februar", "März", "April", "Mai", "Juni",
-  "Juli", "August", "September", "Oktober", "November", "Dezember",
-];
+const english = language() === EN;
+export const MONTHS = english
+  ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  : ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+export const MONTHS_LONG = english
+  ? ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+  : ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+export const WEEKDAYS = english
+  ? ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+  : ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Zeitraumwahl: Tag | Monat | Jahr | Zeitraum (von–bis), ‹ › für vorher/nachher,
 // Kalender passend zum Zeitraum.
-import { $, el, isoDate, parseIso, addDays, MONTHS, MONTHS_LONG } from "./util.js";
+import { $, el, isoDate, parseIso, addDays, locale, MONTHS, MONTHS_LONG, WEEKDAYS } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 import { holidays } from "./holidays.js";
 
@@ -15,7 +15,6 @@ const TODAY_LABELS = {
 const DEFAULT_RANGE_DAYS = 7;
 // früheres von zwei ISO-Daten (Text-Vergleich)
 const earlier = (a, b) => (a.localeCompare(b) <= 0 ? a : b);
-const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 export class PeriodBar {
   constructor(onChange) {
@@ -80,7 +79,7 @@ export class PeriodBar {
 
   // Text des gewählten Zeitraums (für den Export)
   label() {
-    const day = (iso) => parseIso(iso).toLocaleDateString("de-DE");
+    const day = (iso) => parseIso(iso).toLocaleDateString(locale());
     const d = parseIso(this.anchor);
     if (this.period === "day") return `Tag ${day(this.anchor)}`;
     if (this.period === "month") return `Monat ${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
@@ -149,7 +148,7 @@ export class PeriodBar {
 
   // Ein Knopf mit „von – bis“, der den Kalender öffnet
   rangeButton() {
-    const day = (iso) => parseIso(iso).toLocaleDateString("de-DE");
+    const day = (iso) => parseIso(iso).toLocaleDateString(locale());
     const btn = el("button", `${day(this.anchor)} – ${day(this.end)}`, {
       type: "button",
       id: "month-btn",

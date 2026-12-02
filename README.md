@@ -242,10 +242,25 @@ Zeile je Eintrag) oder Verlauf (eine Zeile je Zeitabschnitt wie im Diagramm). Di
 über `/api/export.csv?period=…&anchor=…&parts=groups,energy&costs=1&price=1&mode=series`
 (mit angemeldeter Sitzung).
 
+## Sprache
+
+Die Oberfläche gibt es auf Deutsch und Englisch. Gewählt wird unter Einstellungen → System →
+„Sprache / Language“; die Wahl gilt für den ganzen Server, also für alle Geräte, für Push-
+Nachrichten, Berichte und den CSV-Export. Die Seite lädt danach einmal neu. Namen, die du selbst
+vergeben hast (Kreise, Gruppen, Konnektoren, Konten), bleiben unverändert. Der CSV-Export behält
+auch auf Englisch Semikolon und Dezimalkomma, damit Excel mit deutschen Einstellungen ihn liest.
+
+Für Entwickler: Der deutsche Text ist der Schlüssel. Englisch steht im Backend in
+`energie/lang_en.py`, in der Oberfläche in `static/lang/en.js` (Vorlagen mit `{}` für eingesetzte
+Werte), die Hilfe in `static/help.en.html`. `tests/test_i18n.py` schlägt fehl, wenn ein neuer
+Text keine englische Fassung hat. Im Code gehen Texte außerhalb des DOM (Diagrammnamen,
+`confirm`, Benachrichtigungen) durch `t()` aus `static/i18n.js`; alles im DOM übersetzt die
+Seite selbst.
+
 ## Anlage, Kalender, Neustart, Info
 
 - **Hilfe** (Knopf „?“ neben dem Zahnrad): Anleitung, Glossar und FAQ, geladen aus
-  `static/help.html`. Neue Funktionen bitte dort mit eintragen.
+  `static/help.html` (englisch `static/help.en.html`). Neue Funktionen bitte in beiden eintragen.
 - **Installierte Anlage** (Einstellungen → Quellen): PV-Leistung in kWp und Batteriekapazität in
   kWh. Die PV-Kachel zeigt dann den spezifischen Ertrag (kWh je kWp), die Batterie-Kachel die
   Kapazität und die Zyklen (entladene kWh geteilt durch Kapazität), der PV-Bericht den Ertrag je

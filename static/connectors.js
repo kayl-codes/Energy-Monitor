@@ -1,8 +1,8 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungen → Konnektoren: Geräte und APIs als Messquellen anbinden, testen, speichern.
-import { $, el, api, setMsg } from "./util.js";
+import { $, el, api, setMsg, locale, t } from "./util.js";
 
-const NUMBER = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
+const NUMBER = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 });
 const withUnit = (value, unit) => `${NUMBER.format(value)}${unit ? ` ${unit}` : ""}`;
 const DEFAULT_INTERVAL = 5;
 const REFRESH_MS = 2000;
@@ -279,7 +279,7 @@ export class ConnectorsTab {
   }
 
   async remove(item) {
-    if (!window.confirm(`Konnektor „${item.name}“ löschen?`)) return;
+    if (!window.confirm(t("Konnektor „{}“ löschen?", item.name))) return;
     try {
       await api("/api/connectors/delete", { id: item.id });
     } catch (err) {

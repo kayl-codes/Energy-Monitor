@@ -2,7 +2,7 @@
 // Verlaufsdiagramm: Tag als Linien (W), Monat/Jahr als Balken (kWh).
 // Höchstens 8 Reihen; jede Reihe behält ihren Farbplatz, solange sie sichtbar ist.
 /* global Chart */
-import { el, fmt, MONTHS } from "./util.js";
+import { el, fmt, locale, MONTHS } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 
 export const MAX_SERIES = 8;
@@ -31,12 +31,12 @@ function bucketLabels(info, buckets) {
   if (kind === "quarter") {
     return starts.map((d) =>
       multi && info.days > 1
-        ? `${d.toLocaleDateString("de-DE", DAY_MONTH)} ${d.toLocaleTimeString("de-DE", TIME)}`
-        : d.toLocaleTimeString("de-DE", TIME),
+        ? `${d.toLocaleDateString(locale(), DAY_MONTH)} ${d.toLocaleTimeString(locale(), TIME)}`
+        : d.toLocaleTimeString(locale(), TIME),
     );
   }
   if (kind === "day") {
-    return starts.map((d) => (multi ? d.toLocaleDateString("de-DE", DAY_MONTH) : String(d.getDate())));
+    return starts.map((d) => (multi ? d.toLocaleDateString(locale(), DAY_MONTH) : String(d.getDate())));
   }
   const years = new Set(starts.map((d) => d.getFullYear()));
   return starts.map((d) => (years.size > 1 ? `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(2)}` : MONTHS[d.getMonth()]));
@@ -167,6 +167,7 @@ export class SeriesChart {
     const grid = cssVar("--grid");
     return {
       responsive: true,
+      locale: locale(),
       maintainAspectRatio: false,
       animation: false,
       interaction: { mode: "index", intersect: false },

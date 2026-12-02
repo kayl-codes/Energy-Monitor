@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Energiefluss wie die HA-Energieverteilung: Netz, PV, Batterie und Haus als Kreise,
 // Linien mit laufenden Punkten je Fluss. Live in W oder für den Zeitraum in kWh.
-import { fmt } from "./util.js";
+import { fmt, locale } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -53,7 +53,7 @@ function short(value, units) {
     unit = units[i];
   }
   const digits = unit === "W" ? 0 : fractionDigits(Math.abs(scaled));
-  return `${scaled.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${unit}`;
+  return `${scaled.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${unit}`;
 }
 
 const shortPower = (w) => short(w, ["W", "kW", "MW"]);

@@ -1,0 +1,487 @@
+import ast
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
+from http.server import ThreadingHTTPServer
+
+from energie import export, i18n, reports
+from energie.collector import Collector
+from energie.config import load_config
+from energie.connectors import ConnectorManager
+from energie.lang_en import EN
+from energie.notify import Notifier, digest
+from energie.server import App, make_handler
+from energie.sources import make_reader
+from energie.store import Store
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC = os.path.join(ROOT, "static")
+GERMAN = re.compile(
+    r"[äöüÄÖÜß]|\b(der|die|das|und|nicht|kein|keine|ist|wird|bei|für|mit|oder|ein|eine|zu|"
+    r"von|im|auf|wurde|gültig|fehlt|Fehler|bitte|mehr|nur|mindestens|höchstens|erwartet|"
+    r"Wert|Eingang|Konto|Kreis|Gerät|Zugriff)\b"
+)
+LOG_CALLS = {"info", "warning", "error", "exception", "debug", "critical"}
+# Deutsch bleibt: Muster, Beispielwerte und Namen aus der Voreinstellung (Nutzereingaben)
+NOT_TEXT = {
+    "^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß ._-]{0,31}$",
+    "kein-konto",
+    "#03 Wäscheraum",
+    "#04 Büro",
+    "#07.1 Küche SD",
+}
+
+
+def backend_texts():
+    """Alle Textkonstanten im Backend (ohne Logs, Docstrings, Teilstücke von f-Strings).
+
+    Rückgabe: (alle Texte, Texte, die direkt an tr()/fmt() gehen) je mit Dateiname.
+    """
+    found, translated = {}, {}
+    for path in sorted(
+        glob.glob(os.path.join(ROOT, "energie", "**", "*.py"), recursive=True)
+    ):
+        if os.path.basename(path) == "lang_en.py":
+            continue
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        name = os.path.relpath(path, ROOT)
+        skip = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+                skip.add(id(body[0].value))  # Docstring
+            is_log = (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in LOG_CALLS
+            )
+            if is_log:
+                skip.update(id(child) for child in ast.walk(node))
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(v) for v in node.values if isinstance(v, ast.Constant))
+        for node in ast.walk(tree):
+            if id(node) in skip:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            elif isinstance(node, ast.JoinedStr):
+                parts = (
+                    v.value if isinstance(v, ast.Constant) else "{}"
+                    for v in node.values
+                )
+                text = "".join(parts)
+            else:
+                continue
+            found.setdefault(text, name)
+            if is_translated_call(tree, node) or is_raised(tree, node):
+                translated.setdefault(text, name)
+    return found, translated
+
+
+def is_translated_call(tree, node):
+    """Steht der Text als erstes Argument von tr() oder fmt()?"""
+    for call in ast.walk(tree):
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in {"tr", "fmt"}
+            and call.args
+            and call.args[0] is node
+        ):
+            return True
+    return False
+
+
+def is_raised(tree, node):
+    """Steht der Text als erstes Argument eines `raise …Error(...)`? Das sieht der Nutzer."""
+    return any(
+        isinstance(call, ast.Raise)
+        and isinstance(call.exc, ast.Call)
+        and call.exc.args
+        and call.exc.args[0] is node
+        for call in ast.walk(tree)
+    )
+
+
+def german_texts():
+    found, translated = backend_texts()
+    texts = {
+        t: p
+        for t, p in found.items()
+        if len(t) > 3
+        and GERMAN.search(t)
+        and t not in NOT_TEXT
+        and p != os.path.join("energie", "i18n.py")  # Monats- und Wochentagsnamen
+    }
+    return texts | translated
+
+
+class EnglishCase(unittest.TestCase):
+    def setUp(self):
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "de")
+
+
+class CatalogueTest(unittest.TestCase):
+    def test_every_german_text_of_the_backend_has_an_english_one(self):
+        missing = {t: p for t, p in german_texts().items() if t not in EN}
+        self.assertEqual(missing, {})
+
+    def test_placeholders_match_and_nothing_is_left_untranslated(self):
+        for german, english in EN.items():
+            self.assertEqual(german.count("{}"), english.count("{}"), german)
+            self.assertTrue(english.strip(), german)
+
+    def test_catalogue_has_no_dead_entries(self):
+        used = set(backend_texts()[0])
+        dead = [k for k in EN if k not in used]
+        self.assertEqual(dead, [], "Einträge ohne Verwendung im Code")
+
+
+class TranslateTest(EnglishCase):
+    def test_exact_and_pattern_texts(self):
+        self.assertEqual(i18n.tr("Konto nicht gefunden"), "Account not found")
+        self.assertEqual(
+            i18n.tr("Zu viele Fehlversuche, bitte 3 min warten"),
+            "Too many failed attempts, please wait 3 min",
+        )
+        self.assertEqual(i18n.tr("Wert 'x': Pfad fehlt"), "Value 'x': path is missing")
+
+    def test_unknown_text_and_non_text_stay(self):
+        self.assertEqual(i18n.tr("Etwas ganz anderes"), "Etwas ganz anderes")
+        self.assertEqual(i18n.tr(5), 5)
+
+    def test_german_is_untouched(self):
+        i18n.set_language("de")
+        self.assertEqual(i18n.tr("Konto nicht gefunden"), "Konto nicht gefunden")
+        self.assertEqual(i18n.fmt("Kosten: {}", "1 €"), "Kosten: 1 €")
+
+    def test_payload_translates_texts_but_not_user_fields(self):
+        payload = {
+            "error": "Konto nicht gefunden",
+            "list": [{"label": "Gerät", "name": "Gerät", "key": "Batterie"}],
+            "n": 3,
+        }
+        self.assertEqual(
+            i18n.translate(payload),
+            {
+                "error": "Account not found",
+                "list": [{"label": "Device", "name": "Gerät", "key": "Batterie"}],
+                "n": 3,
+            },
+        )
+
+    def test_unknown_language_is_refused_and_falls_back(self):
+        with self.assertRaisesRegex(ValueError, "language"):
+            i18n.clean_language("fr")
+        i18n.set_language("fr")
+        self.assertEqual(i18n.language(), "de")
+
+
+class OutputTest(EnglishCase):
+    def test_report_titles_and_lines(self):
+        day = dt.date(2026, 3, 4)  # Mittwoch
+        self.assertEqual(reports.title("day", day, day), "Daily report Wed 04.03.2026")
+        self.assertEqual(reports.title("month", day, day), "Monthly report March 2026")
+        self.assertEqual(
+            reports.title("now", day, day, "12:30"),
+            "Current status Wed 04.03.2026 12:30",
+        )
+        self.assertEqual(reports.de(1234.5), "1,234.5")
+        summary = {
+            "energy": None,
+            "totals": {"mains_kwh": 12.5, "mains_cost": 3.0},
+            "groups": [],
+            "channels": [],
+        }
+        self.assertEqual(
+            reports.lines(summary),
+            ["Consumption (sum of the main phases): 12.5 kWh", "Cost: 3.00 €"],
+        )
+
+    def test_csv_headers(self):
+        summary = {
+            "groups": [],
+            "channels": [
+                {
+                    "key": "c1",
+                    "kind": "circuit",
+                    "name": "Küche",
+                    "kwh": 1.0,
+                    "cost": 0.3,
+                }
+            ],
+            "energy": {
+                "kwh": {"house": 2.0},
+                "import_cost": 0.0,
+                "export_revenue": 0.0,
+                "net_cost": 0.6,
+            },
+        }
+        options = {"parts": ["circuits", "energy"], "costs": True, "price": True}
+        rows = export.summary_rows(summary, options)
+        self.assertEqual(
+            rows[0], ["Section", "Name", "kWh", "Cost (€)", "Price (€/kWh)"]
+        )
+        self.assertEqual(
+            [r[:2] for r in rows[1:]],
+            [["Circuit", "Küche"], ["Energy", "House consumption"]],
+        )
+
+
+class ServerCase(unittest.TestCase):
+    """Server mit eigener Datenbank im Ordner `folder` auf einem freien Port."""
+
+    def start(self, folder):
+        cfg = load_config(os.path.join(folder, "none.json"), folder)
+        store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+        self.addCleanup(store._db.close)
+        collector = Collector(
+            store,
+            make_reader(cfg),
+            cfg["channels"],
+            cfg["poll_seconds"],
+            cfg["retention_days"],
+            ConnectorManager(store),
+        )
+        app = App(store, collector, cfg)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, STATIC))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return app, server.server_address[1]
+
+    def get(self, port, path):
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}{path}", timeout=10
+        ) as resp:
+            return json.loads(resp.read())
+
+
+class SettingTest(ServerCase):
+    """Die Sprache wird gespeichert, gilt nach einem Neustart und kommt vor der Anmeldung an."""
+
+    def test_language_is_saved_and_restored(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, port = self.start(folder)
+        self.assertEqual(self.get(port, "/api/auth")["language"], "de")
+        result = app.save_system({"language": "en"})
+        self.assertEqual(result["language"], "en")
+        self.assertEqual(self.get(port, "/api/auth")["language"], "en")
+        with self.assertRaises(ValueError):
+            app.save_system({"language": "fr"})
+        self.assertEqual(i18n.language(), "en")
+        i18n.set_language("de")
+        again, port2 = self.start(folder)  # neuer Start liest die Einstellung
+        self.assertEqual(again.system_config({})["language"], "en")
+        self.assertEqual(self.get(port2, "/api/auth")["language"], "en")
+        self.assertEqual(i18n.tr("Konto nicht gefunden"), "Account not found")
+
+
+# Texte, die auf Englisch genauso lauten (Namen, Einheiten, Beispiele) und darum nicht im Katalog stehen
+SAME_IN_ENGLISH = {
+    "Energy Monitor", "Energy", "Monitor", "Live", "Phase", "Max", "Push", "FAQ", "Export",
+    "System", "Info", "ntfy", "Server", "Name", "Python", "Version", "Sprache / Language",
+    "python app.py --reset-password NAME", "https://ntfy.sh/energie-…", "kayl-codes/Energy-Monitor",
+    "-wal", "-shm", "kennung:wert", "Alarm: {}",
+}  # fmt: skip
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def frontend_catalogue():
+    """lang/en.js: eine Zeile je Eintrag, jede Zeile ist ein JSON-Paar."""
+    pairs = {}
+    for line in read("static", "lang", "en.js").splitlines():
+        line = line.strip()
+        if line.startswith('"'):
+            key, value = json.loads("{" + line.rstrip(",") + "}").popitem()
+            pairs[key] = value
+    return pairs
+
+
+class PageTexts(HTMLParser):
+    """Sichtbare Textknoten und Attribute einer HTML-Datei, Leerraum zusammengezogen."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.texts = set()
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.skip += tag in {"script", "style"}
+        for name, value in attrs:
+            if name in {"title", "placeholder", "aria-label", "alt"} and value:
+                self.texts.add(" ".join(value.split()))
+
+    def handle_endtag(self, tag):
+        self.skip -= tag in {"script", "style"}
+
+    def handle_data(self, data):
+        text = " ".join(data.split())
+        if not self.skip and re.search(r"[A-Za-zÄÖÜäöü]{2}", text):
+            self.texts.add(text)
+
+
+T_CALL = re.compile(r"""\bt\(\s*(["'`])((?:\\.|(?!\1).)*?)\1""")
+
+
+class FrontendCatalogueTest(unittest.TestCase):
+    def test_every_text_of_the_page_has_an_english_one(self):
+        page = PageTexts()
+        page.feed(read("static", "index.html"))
+        catalogue = frontend_catalogue()
+        missing = sorted(
+            t for t in page.texts if t not in catalogue and t not in SAME_IN_ENGLISH
+        )
+        self.assertEqual(missing, [])
+
+    def test_every_t_call_has_an_english_text(self):
+        catalogue = frontend_catalogue()
+        missing = {}
+        for path in sorted(glob.glob(os.path.join(STATIC, "*.js"))):
+            for match in re.finditer(
+                T_CALL,
+                read("static", os.path.basename(path)),
+            ):
+                text = " ".join(match.group(2).replace("${", "{").split())
+                text = re.sub(r"\{[^}]*\}", "{}", text)
+                if text not in catalogue and text not in SAME_IN_ENGLISH:
+                    missing[text] = os.path.basename(path)
+        self.assertEqual(missing, {})
+
+    def test_placeholders_match_and_no_entry_is_empty(self):
+        for german, english in frontend_catalogue().items():
+            self.assertEqual(german.count("{}"), english.count("{}"), german)
+            self.assertTrue(english.strip(), german)
+
+    def test_english_help_has_the_same_structure(self):
+        german, english = read("static", "help.html"), read("static", "help.en.html")
+        for tag in (
+            "<h3>",
+            "<li>",
+            "<dt>",
+            "<dd>",
+            "<details>",
+            "<summary>",
+            "<code>",
+            "<section",
+        ):
+            self.assertEqual(german.count(tag), english.count(tag), tag)
+
+
+class TemplateTest(unittest.TestCase):
+    def test_every_template_survives_a_round_trip(self):
+        """Mit eingesetzten Werten muss die richtige Vorlage greifen, nicht eine allgemeinere."""
+        self.addCleanup(i18n.set_language, "de")
+        i18n.set_language("en")
+        values = ("17", "x y", "3,5")
+        for german, english in EN.items():
+            if "{}" not in german:
+                continue
+            count = german.count("{}")
+            args = [values[i % 3] for i in range(count)]
+            self.assertEqual(
+                i18n.tr(german.format(*args)), english.format(*args), german
+            )
+
+    def test_user_text_with_a_catalogue_ending_stays(self):
+        self.addCleanup(i18n.set_language, "de")
+        i18n.set_language("en")
+        payload = {"name": "Garage, Schwelle 5", "msg": "Konto nicht gefunden"}
+        self.assertEqual(
+            i18n.translate(payload),
+            {"name": "Garage, Schwelle 5", "msg": "Account not found"},
+        )
+
+
+class PushTest(EnglishCase):
+    def notifier(self):
+        sent = []
+        push = Notifier.__new__(Notifier)
+        push.notify = lambda title, message, **kw: sent.append((title, message))
+        push.config = lambda: {"clear": True, "replace": False}
+        return push, sent
+
+    def test_alarm_and_all_clear_in_english(self):
+        push, sent = self.notifier()
+        push.alarm("Küche", 2500, 2000)
+        push.cleared("Küche", 2000, 2500, 90)
+        self.assertEqual(
+            sent,
+            [
+                ("Alarm Küche", "2,500 W, threshold 2,000 W"),
+                ("All clear Küche", "Back below 2,000 W after 1 min, peak 2,500 W"),
+            ],
+        )
+
+    def test_digest_plural_in_both_languages(self):
+        queue = [{"ts": 0, "title": "t", "message": "m"}] * 5
+        self.assertEqual(digest(queue[:1])[0], "1 message from quiet hours")
+        self.assertEqual(digest(queue)[0], "5 messages from quiet hours")
+        i18n.set_language("de")
+        self.assertEqual(digest(queue[:1])[0], "1 Meldung aus der Ruhezeit")
+        self.assertEqual(digest(queue)[0], "5 Meldungen aus der Ruhezeit")
+
+    def test_german_push_text_is_unchanged(self):
+        i18n.set_language("de")
+        push, sent = self.notifier()
+        push.alarm("Küche", 2500, 2000)
+        self.assertEqual(sent, [("Alarm Küche", "2.500 W, Schwelle 2.000 W")])
+
+
+class HttpErrorTest(ServerCase):
+    def post(self, port, path, body):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as err:
+            with err:
+                return err.code, json.loads(err.read())
+
+    def test_errors_follow_the_language(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        _app, port = self.start(folder)
+        status, body = self.post(port, "/api/auth/login", b"{kaputt")
+        self.assertEqual((status, body["error"]), (400, "ungültiges JSON"))
+        i18n.set_language("en")
+        status, body = self.post(port, "/api/auth/login", b"{kaputt")
+        self.assertEqual((status, body["error"]), (400, "invalid JSON"))
+
+    def test_language_is_kept_when_the_request_has_none(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.save_system({"language": "en"})
+        self.assertEqual(app.save_system({"hostname": "neuer-name"})["language"], "en")
+        with self.assertRaises(ValueError):
+            app.save_system({"language": ["en"]})
+        self.assertEqual(i18n.language(), "en")
+
+
+class CsvNumberTest(EnglishCase):
+    def test_csv_keeps_the_decimal_comma_for_excel(self):
+        self.assertEqual(export.number(1234.5, "kwh"), "1234,500")

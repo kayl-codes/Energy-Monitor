@@ -1,7 +1,8 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info |
 // Konto. Konten ohne Admin-Rechte sehen nur Export, Info und Konto.
-import { $, el, api, fmt, setMsg, parseIso } from "./util.js";
+import { $, el, api, fmt, setMsg, parseIso, locale, t } from "./util.js";
+import { adoptLanguage } from "./i18n.js";
 import { STATES } from "./holidays.js";
 import { ConnectorsTab } from "./connectors.js";
 import { AccountTab } from "./account.js";
@@ -19,9 +20,9 @@ const UPDATE_INTERVALS = [
 const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung geladen ist
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
-const PRICE = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const PRICE = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const priceText = (v) => PRICE.format(v);
-const dateText = (iso) => parseIso(iso).toLocaleDateString("de-DE");
+const dateText = (iso) => parseIso(iso).toLocaleDateString(locale());
 
 const PRICE_KINDS = [
   ["import", "Bezugspreis", "Was du je kWh aus dem Netz bezahlst."],
@@ -207,7 +208,7 @@ export class Settings {
   }
 
   async deleteGroup(group) {
-    if (!window.confirm(`Gruppe „${group.name}“ löschen?`)) return;
+    if (!window.confirm(t("Gruppe „{}“ löschen?", group.name))) return;
     try {
       await api("/api/group/delete", { id: group.id });
       await this.afterSave();
@@ -342,8 +343,8 @@ export class Settings {
   }
 
   async deletePrice(kind, p, msg) {
-    const label = p.from ? `ab ${dateText(p.from)}` : "ab Beginn";
-    if (!window.confirm(`Preis ${label} löschen?`)) return;
+    const label = p.from ? t("ab {}", dateText(p.from)) : t("ab Beginn");
+    if (!window.confirm(t("Preis {} löschen?", label))) return;
     try {
       await api("/api/price/delete", { kind, valid_from: p.valid_from });
       await this.afterSave();
@@ -417,7 +418,7 @@ export class Settings {
     const cfg = this.src.sources[role];
     const fromMains = role === "grid" && this.src.mains_position === "grid";
     const block = el("fieldset", null, { class: "role" });
-    block.append(el("legend", `${label} (${sign})`));
+    block.append(el("legend", `${t(label)} (${t(sign)})`));
     const value = this.roleValue(role);
     const socShare = value == null ? null : value / 100;
     const now = role === "soc" ? fmt.pct(socShare) : fmt.w(value);
@@ -665,6 +666,9 @@ export class Settings {
   showSystem(cfg) {
     $("system-form").hostname.value = cfg.hostname;
     $("system-form").holiday_state.value = cfg.holiday_state;
+    const lang = $("system-form").language;
+    lang.replaceChildren(...Object.entries(cfg.languages).map(([code, name]) => el("option", name, { value: code })));
+    lang.value = cfg.language;
     window.dispatchEvent(new CustomEvent("energie-system", { detail: cfg }));
     $("system-url").textContent = `${cfg.hostname}.local:${location.port || 80}`;
     const note = cfg.running
@@ -677,7 +681,13 @@ export class Settings {
     ev.preventDefault();
     try {
       const form = $("system-form");
-      this.showSystem(await api("/api/system", { hostname: form.hostname.value, holiday_state: form.holiday_state.value }));
+      const saved = await api("/api/system", {
+        hostname: form.hostname.value,
+        holiday_state: form.holiday_state.value,
+        language: form.language.value,
+      });
+      if (adoptLanguage(saved.language)) return; // Seite lädt in der neuen Sprache neu
+      this.showSystem(saved);
     } catch (err) {
       setMsg($("system-msg"), err.message, true);
     }
@@ -685,7 +695,7 @@ export class Settings {
 
   // Neustart: warten, bis der Server wieder antwortet, dann die Seite neu laden
   async restartServer() {
-    if (!window.confirm("Server jetzt neu starten?")) return;
+    if (!window.confirm(t("Server jetzt neu starten?"))) return;
     setMsg($("restart-msg"), "Starte neu …");
     try {
       await api("/api/system/restart", {});
@@ -716,7 +726,7 @@ export class Settings {
     const list = $("about-list");
     try {
       const info = await api("/api/about");
-      const date = info.last_change ? parseIso(info.last_change).toLocaleDateString("de-DE") : "–";
+      const date = info.last_change ? parseIso(info.last_change).toLocaleDateString(locale()) : "–";
       const rows = [
         ["Programm", info.name],
         ["Version", info.version],
@@ -745,7 +755,7 @@ export class Settings {
     form.backup_dir.placeholder = cfg.default_directory;
     $("backup-dir").textContent = cfg.directory;
     const last = cfg.last;
-    const when = last.ts ? new Date(last.ts * 1000).toLocaleString("de-DE") : null;
+    const when = last.ts ? new Date(last.ts * 1000).toLocaleString(locale()) : null;
     let text = "Noch keine Sicherung.";
     if (when) text = last.ok ? `Letzte Sicherung: ${when}` : `Letzte Sicherung fehlgeschlagen (${when}): ${last.error}`;
     $("backup-last").textContent = text;

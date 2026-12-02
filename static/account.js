@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungs-Reiter „Konto“: eigenes Passwort und Abmelden; für Admins Benutzer und Notfall-Token.
-import { $, el, api, setMsg } from "./util.js";
+import { $, el, api, setMsg, t } from "./util.js";
 import { ROLE_NAMES, onSubmit, repeated, tokenNodes } from "./auth.js";
 
 const USERS_URL = "/api/auth/users";
@@ -100,7 +100,7 @@ export class AccountTab {
   }
 
   async deleteUser(name) {
-    if (!window.confirm(`Konto „${name}“ löschen?`)) return;
+    if (!window.confirm(t("Konto „{}“ löschen?", name))) return;
     await this.change(`${USERS_URL}/delete`, { name });
   }
 
