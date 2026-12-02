@@ -1,0 +1,682 @@
+import contextlib
+import http.client
+import io
+import json
+import logging
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+import app as program
+from app import require_database, reset_password, server_answers
+from energie import auth_http
+from energie.auth import (
+    ADMIN,
+    LOCK_S,
+    MAX_FAILURES,
+    MAX_PASSWORD,
+    MAX_TRACKED,
+    MIN_PASSWORD,
+    SESSION_S,
+    USER,
+    Auth,
+    AuthError,
+    Throttle,
+    clean_password,
+    hash_secret,
+    new_emergency_token,
+    normalize_token,
+    verify_secret,
+)
+from energie.collector import Collector
+from energie.config import load_config
+from energie.connectors import ConnectorManager
+from energie.server import App, make_handler
+from energie.sources import make_reader
+from energie.store import Store
+
+PW = "geheim-123"
+NEW_PW = "anders-456"
+HERE = "192.168.1.5"
+STATIC = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"
+)
+
+
+def setUpModule():
+    logger = logging.getLogger("energie")
+    level = logger.level
+    logger.setLevel(logging.CRITICAL)  # Fehlversuche sind hier Absicht
+    unittest.addModuleCleanup(logger.setLevel, level)
+
+
+class SecretTest(unittest.TestCase):
+    def test_hash_verifies_only_the_same_secret_and_is_salted(self):
+        stored = hash_secret(PW)
+        self.assertTrue(verify_secret(PW, stored))
+        self.assertFalse(verify_secret(NEW_PW, stored))
+        self.assertNotEqual(stored, hash_secret(PW))
+        self.assertNotIn(PW, stored)
+
+    def test_broken_or_missing_hash_never_verifies(self):
+        for stored in (
+            None,
+            "",
+            "abc",
+            "scrypt$1$1$1$!!$!!",
+            "md5$16384$8$1$QQ==$QQ==",
+        ):
+            self.assertFalse(verify_secret(PW, stored), stored)
+
+    def test_lone_surrogate_is_refused_not_logged_as_defect(self):
+        lone = chr(0xD800)
+        self.assertFalse(verify_secret(lone, hash_secret(PW)))
+        with self.assertRaises(ValueError):
+            clean_password(lone * MIN_PASSWORD)
+
+    def test_unusable_stored_hash_is_logged(self):
+        for stored in (
+            "abc",
+            "md5$16384$8$1$QQ==$QQ==",
+            f"scrypt$16384${2**70}$1$QQ==$QQ==",
+        ):
+            with self.assertLogs("energie", "ERROR"):
+                self.assertFalse(verify_secret(PW, stored), stored)
+
+    def test_emergency_token_is_long_random_and_forgiving_on_input(self):
+        token = new_emergency_token()
+        self.assertEqual(len(normalize_token(token)), 32)  # 160 Bit
+        self.assertNotEqual(token, new_emergency_token())
+        typed = f" {token.lower().replace('-', ' ')} "
+        self.assertEqual(normalize_token(typed), normalize_token(token))
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(os.path.join(self.tmp.name, "a.db"), [], 0.3)
+        self.addCleanup(self.store._db.close)
+        self.now = 1_000_000.0
+        self.ticks = 0.0
+        self.auth = Auth(
+            self.store, Throttle(clock=lambda: self.ticks), clock=lambda: self.now
+        )
+
+    def admin(self):
+        return self.auth.setup("Chef", PW)
+
+
+class SetupAndLoginTest(StoreCase):
+    def test_setup_creates_admin_and_token_only_once(self):
+        self.assertTrue(self.auth.setup_required())
+        session, token = self.admin()
+        self.assertEqual(self.auth.user_for(session), {"name": "Chef", "role": ADMIN})
+        self.assertFalse(self.auth.setup_required())
+        self.assertNotIn(
+            normalize_token(token), str(self.store.setting("auth_emergency"))
+        )
+        with self.assertRaises(AuthError):
+            self.auth.setup("Zweiter", PW)
+
+    def test_invalid_input_creates_nothing(self):
+        for name, password in (("", PW), ("a/b", PW), ("ok", "kurz"), ("ok", None)):
+            with self.assertRaises(ValueError):
+                self.auth.setup(name, password)
+        self.assertTrue(self.auth.setup_required())
+        self.assertIsNone(self.store.setting("auth_emergency"))
+
+    def test_login_ignores_case_of_name_but_not_of_password(self):
+        self.admin()
+        self.assertTrue(self.auth.login(" chef ", PW, HERE))
+        with self.assertRaises(AuthError):
+            self.auth.login("Chef", PW.upper(), HERE)
+        with self.assertRaises(AuthError):
+            self.auth.login("Niemand", PW, HERE)
+
+    def test_session_expires_and_logout_ends_it(self):
+        session, _token = self.admin()
+        other = self.auth.login("Chef", PW, HERE)
+        self.auth.logout(other)
+        self.assertIsNone(self.auth.user_for(other))
+        self.assertIsNotNone(self.auth.user_for(session))
+        self.now += SESSION_S + 1
+        self.assertIsNone(self.auth.user_for(session))
+        self.assertIsNone(self.auth.user_for(None))
+
+    def test_session_survives_a_restart(self):
+        session, _token = self.admin()
+        again = Auth(self.store, clock=lambda: self.now)
+        self.assertIsNotNone(again.user_for(session))
+
+    def test_too_many_failures_lock_even_the_right_password_for_a_while(self):
+        self.admin()
+        for _ in range(MAX_FAILURES):
+            with self.assertRaises(AuthError):
+                self.auth.login("Chef", "falsch-000", HERE)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            self.auth.login("Chef", PW, HERE)
+        self.assertTrue(self.auth.login("Chef", PW, "192.168.1.6"))
+        self.ticks += LOCK_S + 1
+        self.assertTrue(self.auth.login("Chef", PW, HERE))
+
+    def test_success_and_waiting_reset_the_failure_count(self):
+        self.admin()
+
+        def fail(times):
+            for _ in range(times):
+                with self.assertRaisesRegex(AuthError, "falsch"):
+                    self.auth.login("Chef", "falsch-000", HERE)
+
+        fail(MAX_FAILURES - 1)
+        self.auth.login("Chef", PW, HERE)
+        fail(1)
+        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        fail(MAX_FAILURES)
+        self.ticks += LOCK_S + 1
+        fail(1)
+        self.assertTrue(self.auth.login("Chef", PW, HERE))
+
+    def test_sessions_are_stored_only_as_hash_and_expired_ones_are_removed(self):
+        session, _token = self.admin()
+
+        def keys():
+            return [row[0] for row in self.store._rows("SELECT key FROM session")]
+
+        self.assertNotIn(session, keys())
+        self.now += SESSION_S + 1
+        self.auth.login("Chef", PW, HERE)
+        self.assertEqual(len(keys()), 1)
+
+    def test_own_login_does_not_reset_the_count_for_another_account(self):
+        self.admin()
+        self.auth.add_user("Gast", USER, PW)
+        for _ in range(MAX_FAILURES):
+            with self.assertRaisesRegex(AuthError, "falsch"):
+                self.auth.login("Chef", "falsch-000", HERE)
+            self.auth.login("Gast", PW, HERE)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            self.auth.login("CHEF ", PW, HERE)
+
+    def test_tracking_table_stays_bounded_under_many_names(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        for number in range(MAX_TRACKED * 3):
+            throttle.attempt(("x", f"name{number}"))
+        self.assertLessEqual(len(throttle._tries), MAX_TRACKED)
+        with self.assertRaises(AuthError):  # der jüngste Name bleibt gesperrt
+            for _ in range(MAX_FAILURES):
+                throttle.attempt(("x", f"name{MAX_TRACKED * 3 - 1}"))
+
+    def test_unknown_account_still_costs_a_password_check(self):
+        self.admin()
+        with (
+            mock.patch("energie.auth.verify_secret", return_value=False) as check,
+            self.assertRaises(AuthError),
+        ):
+            self.auth.login("Niemand", PW, HERE)
+        check.assert_called_once()
+
+    def test_running_checks_already_count(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        for _ in range(MAX_FAILURES):  # alle noch ohne Ergebnis
+            throttle.attempt("gleichzeitig")
+        with self.assertRaises(AuthError):
+            throttle.attempt("gleichzeitig")
+
+    def test_failed_setup_leaves_nothing_behind(self):
+        self.store._write("DROP TABLE session")
+        with self.assertRaises(sqlite3.Error):
+            self.admin()
+        self.assertTrue(self.auth.setup_required())
+        self.assertIsNone(self.store.setting("auth_emergency"))
+
+
+class AccountTest(StoreCase):
+    def setUp(self):
+        super().setUp()
+        self.session, self.token = self.admin()
+        self.auth.add_user("Gast", USER, PW)
+
+    def test_own_password_change_needs_old_one_and_ends_other_sessions(self):
+        other = self.auth.login("Chef", PW, HERE)
+        with self.assertRaises(AuthError):
+            self.auth.change_password("Chef", "falsch-000", NEW_PW, self.session, HERE)
+        self.auth.change_password("Chef", PW, NEW_PW, self.session, HERE)
+        self.assertIsNone(self.auth.user_for(other))
+        self.assertIsNotNone(self.auth.user_for(self.session))
+        self.assertTrue(self.auth.login("Chef", NEW_PW, HERE))
+
+    def test_admin_reset_ends_sessions_of_that_account(self):
+        guest = self.auth.login("Gast", PW, HERE)
+        self.auth.reset_password("Gast", NEW_PW)
+        self.assertIsNone(self.auth.user_for(guest))
+        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+
+    def test_role_change_applies_to_running_sessions(self):
+        guest = self.auth.login("Gast", PW, HERE)
+        self.auth.set_role("Gast", ADMIN)
+        self.assertEqual(self.auth.user_for(guest)["role"], ADMIN)
+
+    def test_last_admin_and_own_account_are_protected(self):
+        with self.assertRaises(ValueError):
+            self.auth.set_role("Chef", USER)
+        with self.assertRaises(ValueError):
+            self.auth.delete_user("Chef", "Gast")
+        self.auth.add_user("Zweit", ADMIN, PW)
+        with self.assertRaises(ValueError):
+            self.auth.delete_user("chef", "Chef")
+        self.auth.delete_user("Chef", "Zweit")
+        self.assertIsNone(self.auth.user_for(self.session))
+
+    def test_duplicate_name_unknown_role_and_unknown_account_are_rejected(self):
+        for call in (
+            lambda: self.auth.add_user("gast", USER, PW),
+            lambda: self.auth.add_user("Neu", "root", PW),
+            lambda: self.auth.reset_password("Niemand", PW),
+            lambda: self.auth.delete_user("Niemand", "Chef"),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_user_list_has_no_hashes(self):
+        self.assertEqual(
+            {k for u in self.auth.users() for k in u}, {"name", "role", "created"}
+        )
+
+    def test_emergency_token_resets_admin_password_and_stays_valid(self):
+        with self.assertRaises(AuthError):
+            self.auth.emergency_reset(new_emergency_token(), "Chef", NEW_PW, HERE)
+        session = self.auth.emergency_reset(self.token.lower(), "Chef", NEW_PW, HERE)
+        self.assertEqual(self.auth.user_for(session)["role"], ADMIN)
+        self.assertIsNone(self.auth.user_for(self.session))  # alte Sitzungen enden
+        self.assertTrue(self.auth.emergency_reset(self.token, "Chef", PW, HERE))
+
+    def test_emergency_token_promotes_a_user_or_creates_the_account(self):
+        for name in ("Gast", "Retter"):
+            session = self.auth.emergency_reset(self.token, name, NEW_PW, HERE)
+            self.assertEqual(self.auth.user_for(session), {"name": name, "role": ADMIN})
+
+    def test_renewed_token_replaces_the_old_one_and_needs_the_password(self):
+        with self.assertRaises(AuthError):
+            self.auth.renew_emergency_token("Chef", "falsch-000", HERE)
+        fresh = self.auth.renew_emergency_token("Chef", PW, HERE)
+        with self.assertRaises(AuthError):
+            self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
+        self.assertTrue(self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE))
+
+    def test_guessing_is_throttled_for_token_and_own_password_too(self):
+        attempts = (
+            lambda pw, tk: self.auth.emergency_reset(tk, "Chef", PW, "a"),
+            lambda pw, tk: self.auth.change_password("Chef", pw, PW, self.session, "b"),
+            lambda pw, tk: self.auth.renew_emergency_token("Chef", pw, "c"),
+        )
+        for attempt in attempts:
+            for _ in range(MAX_FAILURES):
+                with self.assertRaisesRegex(AuthError, "falsch"):
+                    attempt("falsch-000", "falsch")
+            with self.assertRaisesRegex(AuthError, "Zu viele"):
+                attempt(PW, self.token)
+
+    def test_every_way_to_set_a_password_checks_its_length(self):
+        for bad in ("kurz", "x" * (MAX_PASSWORD + 1)):
+            for call in (
+                lambda pw: self.auth.add_user("Neu", USER, pw),
+                lambda pw: self.auth.reset_password("Gast", pw),
+                lambda pw: self.auth.change_password(
+                    "Chef", PW, pw, self.session, HERE
+                ),
+                lambda pw: self.auth.make_admin("Gast", pw),
+            ):
+                with self.assertRaises(ValueError):
+                    call(bad)
+        self.assertIsNone(self.store.account("Neu"))
+        self.assertIsNotNone(self.auth.user_for(self.session))
+        self.assertTrue(self.auth.login("Gast", PW, HERE))
+
+    def test_password_stays_if_old_sessions_cannot_be_ended(self):
+        self.store._write(
+            "CREATE TRIGGER stop BEFORE DELETE ON session "
+            "BEGIN SELECT RAISE(ABORT, 'kaputt'); END"
+        )
+        with self.assertRaises(sqlite3.Error):
+            self.auth.reset_password("Chef", NEW_PW)
+        self.assertTrue(self.auth.login("Chef", PW, HERE))
+
+    def test_without_token_the_emergency_way_says_so(self):
+        self.store._write("DELETE FROM setting WHERE key = 'auth_emergency'")
+        with self.assertRaisesRegex(AuthError, "kein Notfall-Token"):
+            self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
+
+    def test_deleted_account_takes_its_sessions_with_it(self):
+        self.auth.add_user("Zweit", ADMIN, PW)
+        self.auth.delete_user("Chef", "Zweit")
+        self.auth.add_user("Chef", USER, PW)
+        self.assertIsNone(self.auth.user_for(self.session))
+
+    def test_console_reset(self):
+        answers = iter([NEW_PW, NEW_PW])
+        with contextlib.redirect_stdout(io.StringIO()):
+            reset_password(self.store, "Gast", ask=lambda _p: next(answers))
+        self.assertEqual(self.store.account("Gast")["role"], ADMIN)
+        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+        for pair in ((NEW_PW, PW), ("kurz", "kurz")):
+            answers = iter(pair)
+            with self.assertRaises(SystemExit):
+                reset_password(self.store, "Gast", ask=lambda _p, a=answers: next(a))
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_reset_password_neither_runs_the_update_guard_nor_starts_the_server(self):
+        argv = ["app.py", "--reset-password", "Chef"]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(program.logging, "basicConfig"),
+            mock.patch.object(program, "startup_guard") as guard,
+            mock.patch.object(program, "load_config"),
+            mock.patch.object(program, "require_database") as required,
+            mock.patch.object(program, "Store") as store,
+            mock.patch.object(program, "reset_password") as reset,
+            mock.patch.object(program, "ConnectorManager") as connectors,
+        ):
+            program.main()
+        guard.assert_not_called()
+        connectors.assert_not_called()
+        reset.assert_called_once_with(store.return_value, "Chef")
+        required.assert_called_once()
+
+    def test_reset_refuses_to_create_a_new_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = os.path.join(folder, "weg.db")
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}),
+                self.assertRaisesRegex(SystemExit, "nicht gefunden"),
+            ):
+                require_database(os.path.join(folder, "config.json"), missing)
+            self.assertFalse(os.path.exists(missing))
+            open(missing, "wb").close()
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_CONFIG": "gesetzt"}),
+                self.assertRaisesRegex(SystemExit, "Konfiguration"),
+            ):
+                require_database(os.path.join(folder, "config.json"), missing)
+
+
+ADMINISTRATOR = {"name": "a", "role": ADMIN}
+GUEST = {"name": "g", "role": USER}
+
+
+class RuleTest(unittest.TestCase):
+    def test_unknown_routes_need_an_admin(self):
+        for method in ("GET", "POST"):
+            self.assertEqual(auth_http.refusal(method, "/api/neu", None)[0], 401)
+            self.assertEqual(auth_http.refusal(method, "/api/neu", GUEST)[0], 403)
+            self.assertIsNone(auth_http.refusal(method, "/api/neu", ADMINISTRATOR))
+
+    def test_public_and_user_routes_depend_on_the_method(self):
+        self.assertIsNone(auth_http.refusal("POST", "/api/ingest", None))
+        self.assertEqual(auth_http.refusal("GET", "/api/summary", None)[0], 401)
+        self.assertIsNone(auth_http.refusal("GET", "/api/system", GUEST))
+        self.assertEqual(auth_http.refusal("POST", "/api/system", GUEST)[0], 403)
+
+    def test_open_routes_are_exactly_these(self):
+        # Wer hier etwas ergänzt, öffnet eine Adresse: bewusst auch den Test ändern
+        self.assertEqual(auth_http.PUBLIC_GET, {"/api/health", "/api/auth"})
+        self.assertEqual(
+            auth_http.PUBLIC_POST,
+            {
+                "/api/auth/setup",
+                "/api/auth/login",
+                "/api/auth/logout",
+                "/api/auth/emergency",
+                "/api/ingest",
+            },
+        )
+        self.assertEqual(
+            auth_http.USER_GET,
+            {
+                "/api/summary",
+                "/api/series",
+                "/api/ui",
+                "/api/alarms",
+                "/api/about",
+                "/api/system",
+                "/api/export.csv",
+            },
+        )
+        self.assertEqual(auth_http.USER_POST, {"/api/ui", "/api/auth/password"})
+
+    def test_foreign_origin(self):
+        host = {"Host": "energymonitor.local:8097"}
+        self.assertFalse(auth_http.foreign_origin(host))
+        same = host | {"Origin": "http://energymonitor.local:8097"}
+        self.assertFalse(auth_http.foreign_origin(same))
+        self.assertTrue(
+            auth_http.foreign_origin(host | {"Origin": "http://boese.example"})
+        )
+        self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
+
+
+class HttpTest(unittest.TestCase):
+    """Echte Anfragen gegen den Handler."""
+
+    ADMIN_ONLY_GET = (
+        "/api/sources",
+        "/api/push",
+        "/api/alarm-settings",
+        "/api/connectors",
+        "/api/backup",
+        "/api/update",
+        "/api/auth/users",
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
+        cfg |= {"source": "push", "ingest_secret": "push-geheimnis"}
+        store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+        self.addCleanup(store._db.close)
+        collector = Collector(
+            store,
+            make_reader(cfg),
+            cfg["channels"],
+            cfg["poll_seconds"],
+            cfg["retention_days"],
+            ConnectorManager(store),
+        )
+        self.app = App(store, collector, cfg)
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(self.app, STATIC)
+        )
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.port = self.server.server_address[1]
+
+    def call(self, path, body=None, cookie=None, headers=None):
+        """(Status, Antwort, Set-Cookie)"""
+        sent = dict(headers or {})
+        if cookie:
+            sent["Cookie"] = cookie
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}", data=data, headers=sent
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                raw, status, found = resp.read(), resp.status, resp.headers
+        except urllib.error.HTTPError as exc:
+            with exc:
+                raw, status, found = exc.read(), exc.code, exc.headers
+        is_json = found.get("Content-Type", "").startswith("application/json")
+        return status, json.loads(raw) if is_json else raw, found.get("Set-Cookie")
+
+    def signed_in(self, path, body):
+        status, answer, cookie = self.call(path, body)
+        self.assertEqual(status, 200, answer)
+        return cookie.split(";")[0], answer
+
+    def test_without_login_only_shell_health_and_state_are_open(self):
+        self.assertEqual(self.call("/")[0], 200)
+        self.assertEqual(self.call("/api/health")[0], 200)
+        self.assertEqual(
+            self.call("/api/auth")[1], {"setup_required": True, "user": None}
+        )
+        for path in (
+            *self.ADMIN_ONLY_GET,
+            "/api/summary",
+            "/api/about",
+            "/api/export.csv",
+        ):
+            self.assertEqual(self.call(path)[0], 401, path)
+        self.assertEqual(self.call("/api/system/restart", {})[0], 401)
+
+    def test_update_health_check_works_with_password_protection(self):
+        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.assertTrue(server_answers(self.port))
+
+    def test_setup_cookie_roles_and_logout(self):
+        admin, answer = self.signed_in(
+            "/api/auth/setup", {"name": "Chef", "password": PW}
+        )
+        self.assertIn("emergency_token", answer)
+        self.assertTrue(admin.startswith(f"em_session_{self.port}="))
+        for path in self.ADMIN_ONLY_GET:  # 400: Backup ist hier nicht eingerichtet
+            self.assertNotIn(self.call(path, cookie=admin)[0], (401, 403), path)
+        for path in ("/api/summary", "/api/export.csv"):
+            self.assertEqual(self.call(path, cookie=admin)[0], 200, path)
+        new_user = {"name": "Gast", "role": USER, "password": PW}
+        self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
+
+        guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
+        for path in ("/api/summary", "/api/about", "/api/system", "/api/export.csv"):
+            self.assertEqual(self.call(path, cookie=guest)[0], 200, path)
+        for path in self.ADMIN_ONLY_GET:
+            self.assertEqual(self.call(path, cookie=guest)[0], 403, path)
+        self.assertEqual(self.call("/api/auth/users", new_user, guest)[0], 403)
+
+        status, _answer, cleared = self.call("/api/auth/logout", {}, guest)
+        self.assertEqual(status, 200)
+        self.assertIn("Max-Age=0", cleared)
+        self.assertEqual(self.call("/api/summary", cookie=guest)[0], 401)
+
+    ADMIN_ONLY_POST = (
+        "/api/group",
+        "/api/channel",
+        "/api/price",
+        "/api/sources",
+        "/api/push",
+        "/api/connectors",
+        "/api/connectors/test",
+        "/api/backup",
+        "/api/update",
+        "/api/update/run",
+        "/api/system",
+        "/api/system/restart",
+        "/api/alarms/clear",
+        "/api/auth/users",
+        "/api/auth/users/password",
+        "/api/auth/users/role",
+        "/api/auth/users/delete",
+        "/api/auth/token",
+    )
+
+    def two_accounts(self):
+        admin, answer = self.signed_in(
+            "/api/auth/setup", {"name": "Chef", "password": PW}
+        )
+        new_user = {"name": "Gast", "role": USER, "password": PW}
+        self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
+        guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
+        return admin, guest, answer["emergency_token"]
+
+    def test_changing_anything_needs_an_admin(self):
+        _admin, guest, _token = self.two_accounts()
+        for path in self.ADMIN_ONLY_POST:
+            self.assertEqual(self.call(path, {})[0], 401, path)
+            self.assertEqual(self.call(path, {}, guest)[0], 403, path)
+        self.assertEqual(self.call("/api/ui", {"visible": {}}, guest)[0], 200)
+
+    def test_account_routes_over_http(self):
+        admin, guest, _token = self.two_accounts()
+        change = {"old": PW, "new": NEW_PW}
+        self.assertEqual(self.call("/api/auth/password", change, guest)[0], 200)
+        self.assertEqual(self.call("/api/summary", cookie=guest)[0], 200)
+
+        self.assertEqual(
+            self.call("/api/auth/users/delete", {"name": "Chef"}, admin)[0], 400
+        )
+        reset = {"name": "Gast", "password": PW}
+        self.assertEqual(self.call("/api/auth/users/password", reset, admin)[0], 200)
+        self.assertEqual(self.call("/api/summary", cookie=guest)[0], 401)
+        role = {"name": "Gast", "role": ADMIN}
+        self.assertEqual(self.call("/api/auth/users/role", role, admin)[0], 200)
+        status, answer, _c = self.call(
+            "/api/auth/users/delete", {"name": "Gast"}, admin
+        )
+        self.assertEqual(
+            (status, [u["name"] for u in answer["users"]]), (200, ["Chef"])
+        )
+        status, answer, _c = self.call("/api/auth/token", {"password": PW}, admin)
+        self.assertEqual(status, 200)
+        self.assertIn("emergency_token", answer)
+
+    def test_emergency_reset_over_http_signs_in_without_a_session(self):
+        _admin, _guest, token = self.two_accounts()
+        data = {"token": token, "name": "Chef", "password": NEW_PW}
+        cookie, _answer = self.signed_in("/api/auth/emergency", data)
+        self.assertEqual(self.call("/api/connectors", cookie=cookie)[0], 200)
+
+    def test_cookie_is_hidden_from_scripts_and_other_sites(self):
+        _s, _a, cookie = self.call("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+
+    def test_wrong_password_is_refused_without_cookie(self):
+        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        status, answer, cookie = self.call(
+            "/api/auth/login", {"name": "Chef", "password": "falsch-000"}
+        )
+        self.assertEqual((status, cookie), (403, None))
+        self.assertIn("falsch", answer["error"])
+
+    def test_foreign_site_cannot_post(self):
+        status = self.call(
+            "/api/auth/setup",
+            {"name": "x", "password": PW},
+            headers={"Origin": "http://boese.example"},
+        )[0]
+        self.assertEqual(status, 403)
+        self.assertTrue(self.app.auth.setup_required())
+
+    def test_ingest_needs_its_secret_but_no_login(self):
+        status, answer, _c = self.call(
+            "/api/ingest", {"secret": "falsch", "values": {}}
+        )
+        self.assertEqual((status, answer["error"]), (403, "falsches Geheimnis"))
+        good = {"secret": "push-geheimnis", "values": {"sensor.x": 5}}
+        self.assertEqual(self.call("/api/ingest", good)[0], 200)
+
+    def test_foreign_cookies_of_the_same_host_do_not_log_out(self):
+        admin, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        cookies = f'x=hello world; a={{"b":1}}; bad@key=1; {admin}'
+        self.assertEqual(self.call("/api/summary", cookie=cookies)[0], 200)
+
+    def test_unusable_content_length_is_refused(self):
+        for value in ("-1", "viel"):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(connection.close)
+            connection.putrequest("POST", "/api/auth/login")
+            connection.putheader("Content-Length", value)
+            connection.endheaders()
+            self.assertEqual(connection.getresponse().status, 400, value)
+
+    def test_broken_cookie_is_treated_as_not_signed_in(self):
+        self.assertEqual(self.call("/api/summary", cookie='em_session_1="; ;=')[0], 401)

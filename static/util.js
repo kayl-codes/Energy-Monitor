@@ -33,6 +33,7 @@ export async function api(path, body) {
     : {};
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) window.location.reload(); // abgemeldet: zur Anmeldung
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }

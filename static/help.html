@@ -19,6 +19,12 @@
     unter Quellen als <code>kennung:wert</code> und werden wie jeder andere Eingang einer Rolle
     (Netz, PV, Batterie, Ladestand) zugeordnet.</p>
 
+  <h3>Anmeldung und Berechtigungen</h3>
+  <p>Beim ersten Aufruf legst du das <b>Administrator</b>-Konto an und bekommst einmal den
+    <b>Notfall-Token</b> angezeigt: aufschreiben oder als Datei speichern und sicher aufbewahren.
+    Unter Einstellungen → Konto legt der Administrator weitere Konten an. <b>Benutzer</b> sehen alle
+    Auswertungen, können exportieren und ihr Passwort ändern, aber nichts einstellen.</p>
+
   <h3>Einrichten: die Reihenfolge</h3>
   <ol>
     <li><b>Konnektoren</b> (Einstellungen → Konnektoren), nur wenn Werte nicht von Home Assistant
@@ -142,6 +148,18 @@
 </section>
 
 <section id="help-faq" role="tabpanel" class="help" hidden>
+  <details>
+    <summary>Ich habe mein Passwort vergessen.</summary>
+    <p>Benutzer: Der Administrator setzt unter Einstellungen → Konto ein neues. Administrator: auf der
+      Anmeldeseite „Passwort vergessen?“, Notfall-Token, Name und neues Passwort eingeben. Ist auch der
+      Token weg, hilft nur der Zugang zum Server: <code>python app.py --reset-password NAME</code> mit
+      derselben Konfiguration wie der laufende Server (siehe README).</p>
+  </details>
+  <details>
+    <summary>„Zu viele Fehlversuche“ – was tun?</summary>
+    <p>Nach fünf falschen Eingaben ist die Anmeldung von diesem Gerät 5 Minuten gesperrt. Warten und
+      noch einmal versuchen. Ein Neustart des Servers hebt die Sperre ebenfalls auf.</p>
+  </details>
   <details>
     <summary>Wie binde ich einen Shelly oder ein anderes Gerät an?</summary>
     <p>Einstellungen → Konnektoren → „Konnektor hinzufügen“, Typ „HTTP / JSON (allgemein)“. Bei einem

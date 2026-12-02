@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS setting (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    role TEXT NOT NULL,
+    pw TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session (
+    key TEXT PRIMARY KEY,
+    account TEXT NOT NULL COLLATE NOCASE,
+    expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS price (
     valid_from INTEGER PRIMARY KEY,
     price REAL NOT NULL
@@ -117,6 +128,14 @@ def _latest(rows):
     """Jüngster (ts, energy) aus mehreren Einzelabfragen, oder None."""
     found = [r for r in rows if r]
     return max(found, key=lambda r: r[0]) if found else None
+
+
+INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+INSERT_SESSION = "INSERT INTO session(key, account, expires) VALUES (?, ?, ?)"
+UPSERT_SETTING = (
+    "INSERT INTO setting(key, value) VALUES (?, ?) "
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+)
 
 
 class Store:
@@ -190,6 +209,63 @@ class Store:
             (name, phase, price, alarm_w, key),
         )
 
+    # ------------------------------------------------------------------ Konten und Sitzungen
+
+    def accounts(self):
+        rows = self._rows("SELECT name, role, created FROM account ORDER BY name")
+        return [{"name": n, "role": r, "created": c} for n, r, c in rows]
+
+    def account(self, name):
+        row = self._one("SELECT name, role, pw FROM account WHERE name = ?", (name,))
+        return {"name": row[0], "role": row[1], "pw": row[2]} if row else None
+
+    def add_account(self, name, role, pw, created):
+        self._write(INSERT_ACCOUNT, (name, role, pw, created))
+
+    def create_first_admin(self, account, setting, session):
+        """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht."""
+        with self._lock, self._db:
+            self._db.execute(INSERT_ACCOUNT, account)
+            self._db.execute(UPSERT_SETTING, setting)
+            self._db.execute(INSERT_SESSION, session)
+
+    def set_account_role(self, name, role):
+        self._write("UPDATE account SET role = ? WHERE name = ?", (role, name))
+
+    def set_password(self, name, pw, role=None, keep=""):
+        """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt."""
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?",
+                (pw, role, name),
+            )
+            self._db.execute(
+                "DELETE FROM session WHERE account = ? AND key != ?", (name, keep)
+            )
+
+    def delete_account(self, name):
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM session WHERE account = ?", (name,))
+            self._db.execute("DELETE FROM account WHERE name = ?", (name,))
+
+    def add_session(self, key, name, expires):
+        self._write(INSERT_SESSION, (key, name, expires))
+
+    def session_account(self, key, now):
+        """{name, role} einer gültigen Sitzung; die Rolle gilt immer so, wie sie jetzt ist."""
+        row = self._one(
+            "SELECT a.name, a.role FROM session s JOIN account a ON a.name = s.account "
+            "WHERE s.key = ? AND s.expires > ?",
+            (key, now),
+        )
+        return {"name": row[0], "role": row[1]} if row else None
+
+    def delete_session(self, key):
+        self._write("DELETE FROM session WHERE key = ?", (key,))
+
+    def purge_sessions(self, now):
+        self._write("DELETE FROM session WHERE expires <= ?", (now,))
+
     # ------------------------------------------------------------------ Einstellungen
 
     def setting(self, key, default=None):
@@ -197,11 +273,7 @@ class Store:
         return row[0] if row else default
 
     def set_setting(self, key, value):
-        self._write(
-            "INSERT INTO setting(key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
+        self._write(UPSERT_SETTING, (key, value))
 
     def prices(self, kind="import"):
         """Preisplan [(gültig_ab_ts, €/kWh)], aufsteigend; nie leer.

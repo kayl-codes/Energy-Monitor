@@ -1,8 +1,10 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
-// Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info.
+// Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info |
+// Konto. Konten ohne Admin-Rechte sehen nur Export, Info und Konto.
 import { $, el, api, fmt, setMsg, parseIso } from "./util.js";
 import { STATES } from "./holidays.js";
 import { ConnectorsTab } from "./connectors.js";
+import { AccountTab } from "./account.js";
 
 const UPDATE_INTERVALS = [
   [86400, "1 mal am Tag"],
@@ -68,8 +70,10 @@ function changedUpdate(form, shown) {
 
 export class Settings {
   // onSaved: Seite neu laden; getPeriod: {query, label} des gewählten Zeitraums für den Export
-  constructor(onSaved, getPeriod = () => ({ query: "", label: "" })) {
+  constructor(onSaved, getPeriod, user) {
     this.onSaved = onSaved;
+    this.firstTab = user.role === "admin" ? "groups" : "export";
+    this.account = new AccountTab(user);
     this.getPeriod = getPeriod;
     this.data = null;
     this.src = null;
@@ -118,7 +122,7 @@ export class Settings {
 
   open() {
     this.build();
-    this.showTab("groups");
+    this.showTab(this.firstTab);
     this.dialog.showModal();
   }
 
@@ -134,6 +138,7 @@ export class Settings {
     if (name === "alarm") void this.loadAlarm();
     if (name === "system") void this.loadSystem();
     if (name === "about") void this.loadAbout();
+    if (name === "account") void this.account.load();
     if (name === "export") $("export-period").textContent = this.getPeriod().label;
   }
 
@@ -710,7 +715,7 @@ export class Settings {
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, RESTART_POLL_MS));
       try {
-        await api("/api/system");
+        await fetch("/api/health"); // jede Antwort zählt, auch 404 einer älteren Version nach Rückfall
         window.location.reload();
         return;
       } catch {
@@ -796,7 +801,7 @@ export class Settings {
 
   // ---------------------------------------------------------------- Export
 
-  exportCsv(ev) {
+  async exportCsv(ev) {
     ev.preventDefault();
     const form = $("export-form");
     const parts = [...form.querySelectorAll('input[name="part"]:checked')].map((i) => i.value);
@@ -809,6 +814,16 @@ export class Settings {
     params.set("costs", form.costs.checked ? "1" : "0");
     params.set("price", form.price.checked ? "1" : "0");
     params.set("mode", form.mode.value);
+    // Der Download läuft an api() vorbei: vorher prüfen, ob die Sitzung noch gilt
+    try {
+      if (!(await api("/api/auth")).user) {
+        window.location.reload();
+        return;
+      }
+    } catch (err) {
+      setMsg($("export-msg"), err.message, true);
+      return;
+    }
     const link = el("a", null, { href: `/api/export.csv?${params}`, download: "" });
     document.body.append(link);
     link.click();
