@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - run: pip install ruff==0.16.2
+      - run: pip install --only-binary :all: ruff==0.16.2
       - run: ruff check .
       - run: ruff format --check .
       - name: JavaScript-Syntax prüfen
