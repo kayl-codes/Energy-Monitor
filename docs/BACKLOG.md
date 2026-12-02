@@ -19,8 +19,9 @@ Geprüft gegen den Code am 02.12.2026.
 ## Release und Betrieb
 
 8. Erstes Release (0.9.1) als erster echter Test des Auto-Updates.
-9. SonarCloud: Das Projekt ist angelegt, eine erste Analyse steht noch aus
-   (Konfiguration in `.sonarcloud.properties`).
+9. SonarCloud: Altbestand der ersten Fassung sichten und abbauen (Stand 02.12.2026 auf `main`:
+   1 Bug, 6 Vulnerabilities, 71 Code Smells). Die automatische Analyse läuft, auch auf Pull
+   Requests (Konfiguration in `.sonarcloud.properties`).
 10. Die Logo- und Banner-SVGs unter `docs/brand/` enthalten Text in der Schrift „Inter“; in Pfade
     wandeln, damit sie ohne die Schrift gleich aussehen.
 11. Dauerbetrieb auf einem eigenen Rechner (Mini-PC oder Linux-VM). Der Dienstbenutzer braucht
