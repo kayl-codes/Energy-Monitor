@@ -1,4 +1,6 @@
-# Energie-Monitor (Emporia Vue 3, lokal)
+![Energy Monitor](docs/brand/banner-wide.png)
+
+# Energy Monitor (Emporia Vue 3, lokal)
 
 Lokale Webseite für den Emporia Vue 3: Live-Werte, Verbrauch und Kosten je Zeitraum,
 Kreise benennen, Kreise zu Gruppen zusammenfassen (z. B. drei Phasen eines
@@ -332,7 +334,7 @@ des Batterie-Ladestands übernommen.
 - `app.py`: Startpunkt. `energie/`: Backend (Erfassung, Speicher, Auswertung, HTTP, Alarme, Push,
   mDNS, Auto-Update), `energie/connectors/`: Konnektor-Typen und Verwaltung.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
-  funktioniert also offline.
+  funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
 - [CLAUDE.md](CLAUDE.md) (Aufbau und Regeln), [docs/ROADMAP.md](docs/ROADMAP.md) (offene Punkte),
   [CHANGELOG.md](CHANGELOG.md).

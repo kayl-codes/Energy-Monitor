@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 480" width="1920" height="480"><defs><linearGradient id="arc" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22C55E"/><stop offset="0.55" stop-color="#EAB308"/><stop offset="1" stop-color="#F97316"/></linearGradient>
+<linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FEF08A"/><stop offset="1" stop-color="#FACC15"/></linearGradient>
+<filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter>
+<filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+<linearGradient id="bbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0E1A33"/><stop offset="1" stop-color="#05090F"/></linearGradient>
+<linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22C55E" stop-opacity="0.28"/><stop offset="1" stop-color="#22C55E" stop-opacity="0"/></linearGradient>
+<radialGradient id="hub" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#16243F"/><stop offset="1" stop-color="#0B1426"/></radialGradient>
+<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04"/></pattern></defs>
+<rect width="1920" height="480" fill="url(#bbg)"/><rect width="1920" height="480" fill="url(#grid)"/>
+<path d="M0 440 C80 440 80 452 160 452 C240 452 240 445 320 445 C400 445 400 436 480 436 C560 436 560 437 640 437 C720 437 720 441 800 441 C880 441 880 446 960 446 C1040 446 1040 443 1120 443 C1200 443 1200 429 1280 429 C1360 429 1360 429 1440 429 C1520 429 1520 445 1600 445 C1680 445 1680 449 1760 449 C1840 449 1840 441 1920 441 V480 H0 Z" fill="url(#area)"/><path d="M0 440 C80 440 80 452 160 452 C240 452 240 445 320 445 C400 445 400 436 480 436 C560 436 560 437 640 437 C720 437 720 441 800 441 C880 441 880 446 960 446 C1040 446 1040 443 1120 443 C1200 443 1200 429 1280 429 C1360 429 1360 429 1440 429 C1520 429 1520 445 1600 445 C1680 445 1680 449 1760 449 C1840 449 1840 441 1920 441" fill="none" stroke="#4ADE80" stroke-width="3" stroke-opacity="0.6"/>
+<line x1="400" y1="215" x2="210" y2="100" stroke="#EAB308" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="4 7"/>
+<line x1="400" y1="215" x2="590" y2="100" stroke="#F97316" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="4 7"/>
+<line x1="400" y1="215" x2="210" y2="330" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="4 7"/>
+<line x1="400" y1="215" x2="590" y2="330" stroke="#A78BFA" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="4 7"/>
+<circle cx="400" cy="215" r="153.0" fill="#FACC15" opacity="0.07" filter="url(#soft)"/>
+<circle cx="400" cy="215" r="143.0" fill="url(#hub)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(220.8,17.6) scale(0.7)"><path d="M126.1 365 A150 150 0 1 1 385.9 365" fill="none" stroke="url(#arc)" stroke-width="34" stroke-linecap="round" opacity="0.55" filter="url(#glow)"/>
+<path d="M126.1 365 A150 150 0 1 1 385.9 365" fill="none" stroke="url(#arc)" stroke-width="34" stroke-linecap="round"/>
+<g stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="6" stroke-linecap="round"><line x1="161" y1="207" x2="176" y2="219"/><line x1="256" y1="168" x2="256" y2="187"/><line x1="351" y1="207" x2="336" y2="219"/></g>
+<path d="M286 172 L206 300 L252 300 L230 400 L310 262 L264 262 Z" fill="#FACC15" opacity="0.45" filter="url(#glow)"/>
+<path d="M286 172 L206 300 L252 300 L230 400 L310 262 L264 262 Z" fill="url(#bolt)" stroke="#FFF7C2" stroke-width="4" stroke-linejoin="round"/></g>
+<circle cx="210" cy="100" r="50" fill="#EAB308" opacity="0.18" filter="url(#soft)"/>
+<circle cx="210" cy="100" r="42" fill="#0D182D" stroke="#EAB308" stroke-width="2.5"/>
+<g transform="translate(210,100) scale(1.1)" stroke="#EAB308"><path d="M-17 -15 H3 L18 0 L3 15 H-17 Z" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><text x="-4" y="7.5" font-family="Inter" font-weight="800" font-size="20" text-anchor="middle" fill="#EAB308" stroke="none">€</text></g>
+<text x="210" y="168" font-family="Inter" font-weight="600" font-size="19" fill="#CBD5E1" text-anchor="middle" letter-spacing="1">PRICE</text>
+<circle cx="590" cy="100" r="50" fill="#F97316" opacity="0.18" filter="url(#soft)"/>
+<circle cx="590" cy="100" r="42" fill="#0D182D" stroke="#F97316" stroke-width="2.5"/>
+<g transform="translate(590,100) scale(1.1)" stroke="#F97316"><path d="M0 -18 C-10 -18 -13 -10 -13 -2 V7 L-17 12 H17 L13 7 V-2 C13 -10 10 -18 0 -18 Z" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M-5 16 A5 5 0 0 0 5 16" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M-21 -12 Q-23 -4 -21 4 M21 -12 Q23 -4 21 4" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/></g>
+<text x="590" y="168" font-family="Inter" font-weight="600" font-size="19" fill="#CBD5E1" text-anchor="middle" letter-spacing="1">ALERTS</text>
+<circle cx="210" cy="330" r="50" fill="#38BDF8" opacity="0.18" filter="url(#soft)"/>
+<circle cx="210" cy="330" r="42" fill="#0D182D" stroke="#38BDF8" stroke-width="2.5"/>
+<g transform="translate(210,330) scale(1.1)" stroke="#38BDF8"><path d="M-7 -19 V-10 M7 -19 V-10" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="-13" y="-10" width="26" height="14" rx="4" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M0 4 V9 C0 15 -10 13 -10 19" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="14" cy="15" r="3.5" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M0 9 C4 9 8 11 11 13" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="210" y="398" font-family="Inter" font-weight="600" font-size="19" fill="#CBD5E1" text-anchor="middle" letter-spacing="1">CONNECTORS</text>
+<circle cx="590" cy="330" r="50" fill="#A78BFA" opacity="0.18" filter="url(#soft)"/>
+<circle cx="590" cy="330" r="42" fill="#0D182D" stroke="#A78BFA" stroke-width="2.5"/>
+<g transform="translate(590,330) scale(1.1)" stroke="#A78BFA"><path d="M0 -17 L18 -8 L0 1 L-18 -8 Z" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M-18 -1 L0 8 L18 -1" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M-18 6 L0 15 L18 6" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="590" y="398" font-family="Inter" font-weight="600" font-size="19" fill="#CBD5E1" text-anchor="middle" letter-spacing="1">GROUPS</text>
+<text x="760" y="225" font-family="Inter" font-weight="800" font-size="120" fill="#F8FAFC" letter-spacing="-3">Energy</text>
+<text x="764" y="302" font-family="Inter" font-weight="500" font-size="65" fill="#4ADE80" letter-spacing="15">MONITOR</text>
+<text x="766" y="362" font-family="Inter" font-size="30" fill="#94A3B8">Price · Alerts · Flexible connectors · Groups</text>
+</svg>

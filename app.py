@@ -91,7 +91,7 @@ def server_answers(port):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Energie-Monitor")
+    parser = argparse.ArgumentParser(description="Energy Monitor")
     parser.add_argument(
         "--import-ha",
         action="store_true",
@@ -158,7 +158,7 @@ def main():
     )
     app.updater.start()
     write_pidfile()
-    LOG.info("Energie-Monitor auf Port %s, Quelle: %s", cfg["port"], cfg["source"])
+    LOG.info("Energy Monitor auf Port %s, Quelle: %s", cfg["port"], cfg["source"])
     try:
         server.serve_forever()
     except KeyboardInterrupt:

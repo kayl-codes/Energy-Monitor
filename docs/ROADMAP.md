@@ -11,6 +11,7 @@ Stand: 02.12.2026, Version 0.9.0 (noch kein GitHub-Release).
   (Solarman-Logger, Modbus TCP, Modbus RTU über TCP; Profile inkl. Hochvolt 3-phasig).
 - mDNS-Name mit Selbstschutz und Warnung auf der Seite.
 - Auto-Update aus GitHub-Releases mit Prüfintervall, Release-Candidate-Schalter und Rückfall.
+- Logo, Icons, Banner (`static/assets/`, `docs/brand/`).
 
 ## Noch nie gegen echte Hardware oder Dienste geprüft
 
@@ -18,6 +19,7 @@ Stand: 02.12.2026, Version 0.9.0 (noch kein GitHub-Release).
   `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
 - **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt.
 - **mDNS-Selbstschutz:** der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
+- **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
 
 ## Offen
 
@@ -34,3 +36,4 @@ Stand: 02.12.2026, Version 0.9.0 (noch kein GitHub-Release).
 - Auslöser für Updates ist ein **Release/Tag**, nie ein Push auf `main`.
 - Prüfintervall wählbar (1× täglich bis jede Minute), Standard jede Stunde.
 - Vue-Hauptwandler: Position (Unterverteilung oder Netzanschluss) ist je Installation einstellbar.
+- Produktname in der Oberfläche: „Energy Monitor“.
