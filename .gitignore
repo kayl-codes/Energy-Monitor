@@ -1,0 +1,12 @@
+# Laufzeitdaten und Geheimnisse: nie ins Repo
+data/
+config.json
+*.db
+*.db-journal
+.update/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.env

@@ -1,0 +1,446 @@
+<!doctype html>
+<!-- Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE. -->
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Energie-Monitor</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Energie-Monitor</h1>
+    <nav class="periods" aria-label="Zeitraum">
+      <button type="button" id="today">Heute</button>
+      <div class="segmented">
+        <button type="button" data-period="day" aria-pressed="true">Tag</button>
+        <button type="button" data-period="month" aria-pressed="false">Monat</button>
+        <button type="button" data-period="year" aria-pressed="false">Jahr</button>
+        <button type="button" data-period="range" aria-pressed="false">Zeitraum</button>
+      </div>
+      <div class="stepper">
+        <button type="button" id="prev" class="icon" aria-label="Vorheriger Zeitraum">‹</button>
+        <div id="picker" class="picker"></div>
+        <button type="button" id="next" class="icon" aria-label="Nächster Zeitraum">›</button>
+        <div id="month-pop" class="popover" hidden></div>
+      </div>
+    </nav>
+    <button type="button" id="open-help" class="icon" aria-label="Hilfe" title="Hilfe: Anleitung, Glossar, FAQ">?</button>
+    <button type="button" id="open-settings" class="icon" aria-label="Einstellungen" title="Einstellungen">⚙</button>
+  </header>
+
+  <main>
+    <output id="alarm-banner" class="alarm-banner" hidden></output>
+
+    <section id="kpis" class="kpis" aria-label="Kennzahlen" data-view="overview"></section>
+
+    <section id="flow-card" class="card" data-view="overview" hidden>
+      <div class="card-head">
+        <h2><button type="button" class="collapse" aria-expanded="true" aria-controls="flow-body">Energiefluss</button></h2>
+        <div class="segmented small-seg">
+          <button type="button" data-flow="live" aria-pressed="true">Live</button>
+          <button type="button" data-flow="period" aria-pressed="false">Zeitraum</button>
+        </div>
+      </div>
+      <div id="flow-body" class="flow-layout">
+        <div id="flow" class="flow"></div>
+        <div id="flow-side" class="flow-side" aria-label="PV, Autarkie und Batterie"></div>
+      </div>
+    </section>
+
+    <section id="meter-card" class="card" data-view="overview" hidden>
+      <h2>Zählerstände</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr>
+            <th>Netzzähler</th><th class="num">Anfang</th><th class="num">Ende</th><th class="num">Differenz</th>
+          </tr></thead>
+          <tbody id="meters"></tbody>
+        </table>
+      </div>
+      <p class="muted small">Zählerstand zu Beginn und am Ende des gewählten Zeitraums, im laufenden Zeitraum der aktuelle Stand.</p>
+    </section>
+
+    <section class="card chart-card" data-view="chart">
+      <div class="card-head">
+        <h2><button type="button" class="collapse" aria-expanded="true" aria-controls="chart-body" data-desktop-only>Verlauf</button></h2>
+        <button type="button" id="toggle-table" class="ghost" aria-pressed="false">Tabelle</button>
+      </div>
+      <div id="chart-body" class="chart-body">
+        <div id="chips" class="chips"></div>
+        <output id="chart-note" class="note"></output>
+        <div class="chart-box"><canvas id="chart" aria-label="Verlaufsdiagramm, Werte auch über „Tabelle“"></canvas></div>
+        <div id="chart-table" class="table-wrap" hidden></div>
+      </div>
+    </section>
+
+    <section class="card" data-view="groups">
+      <h2>Gruppen</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Gruppe</th><th class="num">Live</th><th class="num">Verbrauch</th><th class="num">Kosten</th><th class="num">Alarm ab</th></tr></thead>
+          <tbody id="groups"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-label="Hauptphasen" data-view="phases">
+      <h2 class="section-title">Hauptphasen</h2>
+      <div id="phases" class="phases"></div>
+    </section>
+
+    <section class="card" data-view="circuits">
+      <h2>Kreise</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead id="circuit-head"><tr>
+            <th data-sort="name">Kreis</th><th data-sort="phase">Phase</th>
+            <th class="num" data-sort="live_w">Live</th><th class="num" data-sort="kwh">Verbrauch</th>
+            <th class="num" data-sort="cost">Kosten</th>
+          </tr></thead>
+          <tbody id="circuits"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" data-view="alarms">
+      <div class="card-head">
+        <h2>Alarme</h2>
+        <button type="button" id="alarm-clear" class="ghost">Abgeschlossene löschen</button>
+      </div>
+      <p id="alarm-notify-hint" class="muted small" hidden></p>
+      <button type="button" id="alarm-notify" class="ghost" hidden>Browser-Benachrichtigungen erlauben</button>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr>
+            <th>Kreis / Gruppe</th><th>Beginn</th><th>Ende</th><th class="num">Schwelle</th>
+            <th class="num">Bei Alarm</th><th class="num">Max</th><th class="num">Überschreitung</th>
+            <th class="num" title="Push: Alarm / Entwarnung (✓ gesendet, ✗ Fehler, - nicht gesendet)">Push</th>
+          </tr></thead>
+          <tbody id="alarm-log"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <output id="status" class="status">Lade …</output>
+  </main>
+
+  <nav class="tabbar" aria-label="Ansicht">
+    <button type="button" data-view-btn="overview"><span aria-hidden="true">◫</span>Übersicht</button>
+    <button type="button" data-view-btn="chart"><span aria-hidden="true">📈</span>Verlauf</button>
+    <button type="button" data-view-btn="groups"><span aria-hidden="true">▦</span>Gruppen</button>
+    <button type="button" data-view-btn="phases"><span aria-hidden="true">⚡</span>Phasen</button>
+    <button type="button" data-view-btn="circuits"><span aria-hidden="true">☰</span>Kreise</button>
+    <button type="button" data-view-btn="alarms"><span aria-hidden="true">⚠</span>Alarme<b id="alarm-badge" class="badge" hidden></b></button>
+  </nav>
+
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="dialog-head">
+      <h2 id="help-title">Hilfe</h2>
+      <button type="button" id="close-help" class="icon" aria-label="Schließen">✕</button>
+    </div>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="guide" aria-selected="true">Anleitung</button>
+      <button type="button" role="tab" data-tab="glossary" aria-selected="false">Glossar</button>
+      <button type="button" role="tab" data-tab="faq" aria-selected="false">FAQ</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <h2 id="settings-title">Einstellungen</h2>
+      <button type="button" id="close-settings" class="icon" aria-label="Schließen">✕</button>
+    </div>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="groups" aria-selected="true">Gruppen</button>
+      <button type="button" role="tab" data-tab="channels" aria-selected="false">Kreise</button>
+      <button type="button" role="tab" data-tab="prices" aria-selected="false">Preise</button>
+      <button type="button" role="tab" data-tab="connectors" aria-selected="false">Konnektoren</button>
+      <button type="button" role="tab" data-tab="sources" aria-selected="false">Quellen</button>
+      <button type="button" role="tab" data-tab="alarm" aria-selected="false">Alarme</button>
+      <button type="button" role="tab" data-tab="push" aria-selected="false">Push</button>
+      <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
+      <button type="button" role="tab" data-tab="system" aria-selected="false">System</button>
+      <button type="button" role="tab" data-tab="about" aria-selected="false">Info</button>
+    </div>
+
+    <section id="tab-groups" role="tabpanel">
+      <ul id="group-list" class="group-list"></ul>
+      <form id="group-form" class="stack">
+        <input type="hidden" name="group_id">
+        <label>Name der Gruppe
+          <input type="text" name="group_name" required maxlength="60">
+        </label>
+        <label>Alarm ab (W), leer = aus
+          <input type="text" name="group_alarm" inputmode="numeric" size="8" placeholder="aus">
+        </label>
+        <fieldset>
+          <legend>Kreise</legend>
+          <div id="group-choices" class="choices"></div>
+        </fieldset>
+        <div class="actions panel-actions">
+          <button type="submit" class="primary">Gruppe speichern</button>
+          <button type="button" id="group-reset" class="ghost">Neu</button>
+          <output id="group-msg" class="msg"></output>
+        </div>
+      </form>
+    </section>
+
+    <section id="tab-channels" role="tabpanel" hidden>
+      <div class="table-wrap">
+        <table class="data edit">
+          <thead><tr><th>Name</th><th>Phase</th><th>Preis €/kWh</th><th>Alarm ab W</th></tr></thead>
+          <tbody id="channel-rows"></tbody>
+        </table>
+      </div>
+      <p class="muted small">Änderungen werden beim Verlassen des Feldes gespeichert.
+        Leerer Preis = Standardpreis. Die Hauptphasen sind fest L1–L3.</p>
+      <p class="muted small">Alarm: Liegt die Live-Leistung über der Schwelle, gibt es einen Alarm. Er
+        gilt, bis die Leistung wieder darunter fällt, auch wenn das länger dauert. Leer = aus.</p>
+      <output id="channel-msg" class="msg panel-actions"></output>
+    </section>
+
+    <section id="tab-prices" role="tabpanel" hidden>
+      <p class="muted small">Ein Preis gilt ab seinem Datum bis zum Tag vor dem nächsten Eintrag.
+        Die Kosten werden für jeden Zeitraum mit dem jeweils gültigen Preis berechnet.</p>
+      <p class="muted small">Datum leer = ab Beginn. Ein Eintrag mit gleichem Datum wird überschrieben.</p>
+      <div id="prices-import" class="price-block"></div>
+      <div id="prices-export" class="price-block"></div>
+    </section>
+
+    <section id="tab-sources" role="tabpanel" hidden>
+      <p id="sources-push-hint" class="muted small" hidden>Vorschläge für Eingänge gibt es nur bei der Quelle „push“.
+        Eingänge lassen sich aber eintippen.</p>
+      <p class="muted small">Die Auswahl schlägt je Feld nur passende Eingänge vor: Leistung in W, Ladestand in %,
+        Zählerstand in kWh. Eingänge ohne bekannte Einheit stehen in jeder Liste; eintippen geht immer.</p>
+      <fieldset>
+        <legend>Lage der Vue-Hauptwandler</legend>
+        <label class="choice"><input type="radio" name="mains_position" value="sub">
+          Unterverteilung: Netz, PV und Batterie kommen aus eigenen Eingängen</label>
+        <label class="choice"><input type="radio" name="mains_position" value="grid">
+          Netzanschluss: die Hauptphasen sind der Netzbezug</label>
+      </fieldset>
+      <fieldset>
+        <legend>Woher kommen die Kreise und Hauptphasen des Vue?</legend>
+        <label>Quelle
+          <select id="channel-connector" name="channel_connector"></select>
+        </label>
+        <small class="muted">Ein Vue-Konnektor aus dem Reiter „Konnektoren“ liest den Vue direkt, ohne
+          Home Assistant. Gelistet sind alle eingerichteten Vue-Konnektoren.</small>
+      </fieldset>
+      <div id="source-roles" class="stack"></div>
+      <fieldset>
+        <legend>Zählerstände des Netzzählers (nur Anzeige, kWh)</legend>
+        <label>Zählerstand Bezug
+          <input type="text" name="meter_import" list="entity-list-energy" autocomplete="off" placeholder="Eingang wählen oder eintippen">
+        </label>
+        <label>Zählerstand Einspeisung
+          <input type="text" name="meter_export" list="entity-list-energy" autocomplete="off" placeholder="Eingang wählen oder eintippen">
+        </label>
+        <small class="muted">Wird mit aufgezeichnet und in der Übersicht als „Zählerstände“ je Zeitraum angezeigt
+          (Anfang, Ende, Differenz). Die App rechnet damit nicht.</small>
+      </fieldset>
+      <fieldset>
+        <legend>Kosten der Kreise und Gruppen</legend>
+        <label class="choice"><input type="radio" name="price_mode" value="mixed">
+          Mischpreis: Bezugskosten geteilt durch Hausverbrauch, PV-Strom ist kostenlos</label>
+        <label class="choice"><input type="radio" name="price_mode" value="import">
+          Bezugspreis: jede kWh zum Bezugspreis</label>
+      </fieldset>
+      <fieldset>
+        <legend>Installierte Anlage (wird bei PV und Batterie mit angezeigt)</legend>
+        <span class="time-pair">
+          <label>PV-Leistung (kWp) <input type="text" name="plant_pv" inputmode="decimal" autocomplete="off" placeholder="z. B. 9,8"></label>
+          <label>Batteriekapazität (kWh) <input type="text" name="plant_bat" inputmode="decimal" autocomplete="off" placeholder="z. B. 10"></label>
+        </span>
+      </fieldset>
+      <datalist id="entity-list-power"></datalist>
+      <datalist id="entity-list-percent"></datalist>
+      <datalist id="entity-list-energy"></datalist>
+      <div class="actions panel-actions">
+        <button type="button" id="save-sources" class="primary">Quellen speichern</button>
+        <output id="sources-msg" class="msg"></output>
+      </div>
+    </section>
+
+    <section id="tab-alarm" role="tabpanel" hidden>
+      <p class="muted small">Ein Alarm beginnt erst, wenn die Leistung so lange ununterbrochen über der
+        Schwelle lag. Kurze Spitzen, etwa vom Wasserkocher, lösen dann nichts aus. Als Beginn gilt
+        trotzdem der erste Wert über der Schwelle. Die Schwellen stehen unter Kreise und Gruppen.</p>
+      <form id="alarm-form" class="stack">
+        <label>Alarm erst nach (Sekunden), 0 = sofort
+          <input type="number" name="alarm_delay" min="0" max="3600" step="1" inputmode="numeric" required>
+        </label>
+        <output id="alarm-msg" class="msg"></output>
+      </form>
+    </section>
+
+    <section id="tab-push" role="tabpanel" hidden>
+      <p class="muted small">Alarme kommen als Push aufs Handy, über die kostenlose App
+        <strong>ntfy</strong> (Android und iOS). In der App das Thema abonnieren, das hier steht.</p>
+      <p class="muted small">Auf ntfy.sh kann jedes Thema lesen, wer seinen Namen kennt. Deshalb einen
+        langen, zufälligen Namen nehmen (Knopf „Zufälliges Thema“) oder einen eigenen ntfy-Server.</p>
+      <form id="push-form" class="stack">
+        <label>Adresse des Themas, leer = aus
+          <span class="entity-add">
+            <input type="text" name="push_url" inputmode="url" autocomplete="off" placeholder="https://ntfy.sh/energie-…">
+            <button type="button" id="push-random">Zufälliges Thema</button>
+          </span>
+        </label>
+        <label>Zugangstoken (nur bei geschütztem Server)
+          <input type="password" name="push_token" autocomplete="off">
+        </label>
+        <p id="push-token-hint" class="muted small" hidden>Ein Token ist gespeichert. Leer lassen = behalten.
+          <button type="button" id="push-token-clear" class="ghost">Token löschen</button></p>
+        <fieldset class="stack">
+          <legend>Entwarnung</legend>
+          <label class="choice"><input type="checkbox" name="opt_clear"> Entwarnung senden, wenn ein Alarm endet</label>
+          <label class="choice"><input type="checkbox" name="opt_replace"> Entwarnung ersetzt die Warnung auf dem Handy
+            <span class="muted small">(Server ab 2.16 und Android-App ab 1.22.2 oder Web-App; für die iOS-App ist es nicht belegt, dann kommen beide Meldungen)</span></label>
+        </fieldset>
+        <fieldset class="stack">
+          <legend>Ruhezeit</legend>
+          <label class="choice"><input type="checkbox" name="quiet_enabled"> In der Ruhezeit nichts senden</label>
+          <span class="time-pair">
+            <label>von <input type="time" name="quiet_start"></label>
+            <label>bis <input type="time" name="quiet_end"></label>
+          </span>
+          <label class="choice"><input type="checkbox" name="quiet_resend"> Danach die verpassten Meldungen gesammelt nachsenden</label>
+        </fieldset>
+        <fieldset class="stack">
+          <legend>Berichte</legend>
+          <label class="choice"><input type="checkbox" name="report_day"> Tagesbericht (der gestrige Tag)</label>
+          <label class="choice"><input type="checkbox" name="report_week"> Wochenbericht (die Woche Mo–So, montags)</label>
+          <label class="choice"><input type="checkbox" name="report_month"> Monatsbericht (der Vormonat, am 1.)</label>
+          <label class="choice"><input type="checkbox" name="report_now"> Aktueller Stand (heutiger Tag bis zur Uhrzeit, jeden Tag)</label>
+          <label>Uhrzeit der Berichte (auch für den aktuellen Stand) <input type="time" name="report_time"></label>
+        </fieldset>
+        <div class="actions panel-actions">
+          <button type="submit" class="primary">Speichern</button>
+          <button type="button" id="push-test">Test senden</button>
+          <output id="push-msg" class="msg"></output>
+        </div>
+      </form>
+    </section>
+    <section id="tab-system" role="tabpanel" hidden>
+      <form id="system-form" class="stack">
+        <fieldset class="stack">
+          <legend>Rechnername im Netzwerk (mDNS)</legend>
+          <p class="muted small">Unter diesem Namen ist die Seite im Heimnetz erreichbar:
+            <strong id="system-url"></strong>. Gilt sofort, Standard „EnergyMonitor“.</p>
+          <label>Name
+            <input type="text" name="hostname" maxlength="63" autocomplete="off" spellcheck="false" required>
+          </label>
+          <label>Feiertage im Kalender
+            <select name="holiday_state"></select>
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary">Speichern</button>
+            <output id="system-msg" class="msg"></output>
+          </div>
+        </fieldset>
+      </form>
+      <fieldset class="stack">
+        <legend>Server</legend>
+        <p class="muted small">Startet das Programm mit denselben Einstellungen neu, z. B. nach einem Update.
+          Die Seite lädt danach von selbst neu.</p>
+        <div class="actions">
+          <button type="button" id="server-restart" class="warn">Server neu starten</button>
+          <output id="restart-msg" class="msg"></output>
+        </div>
+      </fieldset>
+      <form id="update-form" class="stack">
+        <fieldset class="stack">
+          <legend>Auto-Update aus GitHub</legend>
+          <p class="muted small">Installierte Version: <strong id="update-version"></strong>. Der Server prüft jede
+            Minute, ob im Repo ein neues Release erschienen ist, lädt es, prüft es und startet neu. Läuft die neue
+            Version nicht, stellt er die alte automatisch wieder her. Daten und Einstellungen bleiben unberührt.</p>
+          <label class="choice"><input type="checkbox" name="update_enabled"> Automatisch aktualisieren</label>
+          <label>GitHub-Repo (besitzer/name)
+            <input type="text" name="update_repo" maxlength="201" autocomplete="off" spellcheck="false" placeholder="kayl-codes/Energy-Monitor">
+          </label>
+          <label>Zugriffstoken (nur Lesezugriff auf dieses Repo)
+            <input type="password" name="update_token" maxlength="255" autocomplete="new-password" spellcheck="false">
+          </label>
+          <label class="choice"><input type="checkbox" name="update_clear"> Gespeichertes Token löschen</label>
+          <label class="choice"><input type="checkbox" name="update_rc"> Auch Release Candidates installieren (Vorabversionen, z. B. v1.0.0-rc1)</label>
+          <div class="actions">
+            <button type="submit" class="primary">Speichern</button>
+            <button type="button" id="update-run">Jetzt prüfen</button>
+            <output id="update-msg" class="msg"></output>
+          </div>
+          <p id="update-status" class="muted small"></p>
+        </fieldset>
+      </form>
+      <form id="backup-form" class="stack">
+        <fieldset class="stack">
+          <legend>Datensicherung der Datenbank</legend>
+          <p class="muted small">Eine Kopie der gesamten Datenbank (Verlauf, Einstellungen, Alarme),
+            damit sich die Historie wiederherstellen lässt. Aktueller Ordner: <strong id="backup-dir"></strong></p>
+          <label>Ordner (leer = Standard; auch Netzlaufwerk, z. B. \\nas\freigabe\energie)
+            <input type="text" name="backup_dir" maxlength="400" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="choice"><input type="checkbox" name="backup_enabled"> Täglich sichern</label>
+          <span class="time-pair">
+            <label>Uhrzeit <input type="time" name="backup_time"></label>
+            <label>Letzte Sicherungen behalten <input type="number" name="backup_keep" min="1" max="365" step="1" inputmode="numeric"></label>
+          </span>
+          <div class="actions">
+            <button type="submit" class="primary">Speichern</button>
+            <button type="button" id="backup-run">Jetzt sichern</button>
+            <output id="backup-msg" class="msg"></output>
+          </div>
+          <p id="backup-last" class="muted small"></p>
+          <ul id="backup-files" class="muted small file-list"></ul>
+          <p class="muted small">Zurückspielen: Server beenden, eine Kopie über die Datenbankdatei
+            legen, die Dateien mit <code>-wal</code> und <code>-shm</code> am Ende löschen, Server starten.</p>
+        </fieldset>
+      </form>
+    </section>
+    <section id="tab-connectors" role="tabpanel" hidden>
+      <p class="muted small">Konnektoren binden Geräte und Schnittstellen als Messquelle an, z. B. einen Shelly oder die lokale
+        Schnittstelle einer Batterie. Ihre Werte erscheinen danach unter „Quellen“ als <code>kennung:wert</code> zur Auswahl.</p>
+      <ul id="conn-list" class="group-list"></ul>
+      <div class="actions">
+        <button type="button" id="conn-add">Konnektor hinzufügen</button>
+        <output id="conn-msg" class="msg"></output>
+      </div>
+      <form id="conn-form" class="stack" hidden></form>
+    </section>
+    <section id="tab-about" role="tabpanel" hidden>
+      <dl id="about-list" class="about"></dl>
+      <p class="muted small">Diagramme: Chart.js (MIT-Lizenz, Text im <a href="/license" target="_blank" rel="noopener">Lizenztext</a>), liegt lokal im Ordner static/vendor.</p>
+    </section>
+    <section id="tab-export" role="tabpanel" hidden>
+      <p class="muted small">CSV für Excel (Semikolon, Dezimalkomma). Exportiert wird der Zeitraum, der
+        oben in der Seite gewählt ist: <strong id="export-period"></strong></p>
+      <form id="export-form" class="stack">
+        <fieldset class="stack">
+          <legend>Inhalt</legend>
+          <label class="choice"><input type="checkbox" name="part" value="groups" checked> Gruppen</label>
+          <label class="choice"><input type="checkbox" name="part" value="circuits" checked> Kreise</label>
+          <label class="choice"><input type="checkbox" name="part" value="mains" checked> Hauptphasen</label>
+          <label class="choice"><input type="checkbox" name="part" value="energy" checked> Energie (Haus, Netz, PV, Batterie)</label>
+        </fieldset>
+        <fieldset class="stack">
+          <legend>Spalten</legend>
+          <label class="choice"><input type="checkbox" name="costs" checked> Kosten (€)</label>
+          <label class="choice"><input type="checkbox" name="price" checked> Preis je kWh (€/kWh)</label>
+        </fieldset>
+        <fieldset class="stack">
+          <legend>Art</legend>
+          <label class="choice"><input type="radio" name="mode" value="summary" checked> Summe des Zeitraums (eine Zeile je Eintrag)</label>
+          <label class="choice"><input type="radio" name="mode" value="series"> Verlauf (eine Zeile je Zeitabschnitt, wie im Diagramm)</label>
+        </fieldset>
+        <div class="actions panel-actions">
+          <button type="submit" class="primary">CSV herunterladen</button>
+          <output id="export-msg" class="msg"></output>
+        </div>
+      </form>
+    </section>
+  </dialog>
+
+  <script src="/vendor/chart.umd.js"></script>
+  <script type="module" src="/main.js"></script>
+</body>
+</html>

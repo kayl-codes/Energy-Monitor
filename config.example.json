@@ -1,0 +1,9 @@
+{
+  "source": "sim",
+  "poll_seconds": 5,
+  "port": 8080,
+  "db_path": "energie.db",
+  "default_price": 0.30,
+  "ha_url": "http://homeassistant.local:8123",
+  "ha_token_env": "HA_TOKEN"
+}

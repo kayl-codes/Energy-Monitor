@@ -1,0 +1,946 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""HTTP-Schicht: JSON-API und Auslieferung der statischen Oberfläche."""
+
+import hmac
+import json
+import logging
+import math
+import os
+import platform
+import sqlite3
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse, urlsplit
+
+from . import export, periods
+from .about import BASE_DIR, about_info
+from .alarms import DEFAULT_DELAY_S, KIND_CHANNEL, clean_delay
+from .alarms import SETTING_KEY as ALARM_SETTING_KEY
+from .analysis import (
+    bucket_costs,
+    bucket_values,
+    channel_row,
+    consumption_kwh,
+    forecast,
+    group_row,
+    phase_rows,
+    price_at,
+    price_changes,
+    price_list,
+    segmented_cost,
+    sum_known,
+    sum_series,
+    totals,
+)
+from .config import HOLIDAY_STATES, PHASES
+from .connectors import CATEGORIES, TYPES, type_infos
+from .flows import (
+    MAINS_POSITIONS,
+    MAINS_SUB,
+    METER_STORE_KEYS,
+    POWER_ROLES,
+    PRICE_MIXED,
+    PRICE_MODES,
+    ROLE_KEYS,
+    active_roles,
+    allocate,
+    battery_efficiency,
+    clean_meters,
+    clean_plant,
+    clean_sources,
+    empty_sources,
+    house_value,
+    plant_ratios,
+    ratios,
+    role_power,
+)
+from .mdns import DEFAULT_HOSTNAME, clean_hostname
+from .notify import DEFAULTS, Notifier, split_topic_url
+from .sources import PushReader, to_watts
+from .units import entity_hints
+from .updater import UpdateError
+
+LOG = logging.getLogger("energie")
+
+MAX_BODY = 1_000_000
+NAME_MAX = 60
+UI_MAX_SERIES = 8
+PRICE_KINDS = ("import", "export")
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
+
+
+TEXT_TYPE = "text/plain; charset=utf-8"
+LICENSE_URL = "/license"
+LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
+
+
+def _optional_price(value):
+    if value is None or not str(value).strip():
+        return None
+    price = float(str(value).replace(",", "."))
+    if not math.isfinite(price) or price < 0:
+        raise ValueError("Preis muss eine Zahl ab 0 sein")
+    return price
+
+
+def _optional_watts(value):
+    """Alarmschwelle in W; leer = keine Alarmierung."""
+    if value is None or not str(value).strip():
+        return None
+    watts = float(str(value).replace(",", "."))
+    if not math.isfinite(watts) or watts <= 0:
+        raise ValueError("Alarmschwelle muss eine Zahl über 0 W sein")
+    return watts
+
+
+def _require(value, kind, field):
+    if not isinstance(value, kind):
+        raise TypeError(f"Feld '{field}' fehlt oder hat den falschen Typ")
+    return value
+
+
+def _period_args(qs):
+    """(Zeitraum, Anfangsdatum, Enddatum); das Enddatum gibt es nur bei 'range'."""
+    period = qs.get("period", "day")
+    if period not in periods.PERIODS:
+        raise ValueError(periods.MSG_PERIOD)
+    anchor = periods.parse_anchor(qs.get("anchor"))
+    end = periods.parse_anchor(qs.get("end")) if period == "range" else None
+    return period, anchor, end
+
+
+def _price_kind(data):
+    kind = str(data.get("kind") or "import")
+    if kind not in PRICE_KINDS:
+        raise ValueError("Preisart muss import oder export sein")
+    return kind
+
+
+def _times(values, factors):
+    """Elementweise values × factors; None, wenn eines fehlt."""
+    return [
+        v * f if v is not None and f is not None else None
+        for v, f in zip(values, factors, strict=True)
+    ]
+
+
+def _all_known(values):
+    return all(v is not None for v in values)
+
+
+@dataclass
+class Span:
+    """Auswertungszeitraum [start, stop]; im laufenden Zeitraum endet er mit dem Live-Stand."""
+
+    start: float
+    stop: float
+    is_now: bool
+    energy_now: dict
+
+    def edges(self, store, key):
+        start_wh = store.energy_at(key, self.start)
+        if self.is_now:
+            return start_wh, self.energy_now.get(key)
+        return start_wh, store.energy_at(key, self.stop)
+
+
+class App:
+    def __init__(
+        self,
+        store,
+        collector,
+        cfg,
+        alarms=None,
+        notifier=None,
+        backup=None,
+        mdns=None,
+    ):
+        self.store = store
+        self.backup = backup
+        self.mdns = mdns
+        self.connectors = getattr(collector, "connectors", None)
+        self.restart = None  # von app.py gesetzt: startet den Server neu
+        self.mdns_watchdog = None  # von app.py gesetzt: meldet Namensprobleme
+        self.updater = None  # von app.py gesetzt: Auto-Update aus GitHub
+        self.collector = collector
+        self.alarms = alarms
+        self.notifier = notifier or Notifier(store)
+        self.source = cfg["source"]
+        self.config = {c["key"]: c for c in cfg["channels"]}
+        self.ingest_secret = cfg.get("ingest_secret", "")
+        energy = self.energy_config()
+        collector.configure(energy["sources"], energy["mains_position"])
+        collector.set_channel_connector(self.channel_connector())
+        collector.configure_meters(energy["meters"])
+
+    def channel_connector(self):
+        """Kennung des Konnektors, von dem Kreise und Hauptphasen kommen; '' = Reader (HA/Push)."""
+        return str(self.store.setting("channel_connector", "") or "")
+
+    def channel_list(self):
+        """Konfiguration (Entität, Typ) zusammengeführt mit den gespeicherten Namen und Phasen."""
+        return [
+            {**self.config[r["key"]], **r}
+            for r in self.store.channels()
+            if r["key"] in self.config
+        ]
+
+    def energy_config(self):
+        position = self.store.setting("mains_position", MAINS_SUB)
+        mode = self.store.setting("price_mode", PRICE_MIXED)
+        return {
+            "sources": empty_sources() | self.store.json_setting("sources", {}),
+            "mains_position": position if position in MAINS_POSITIONS else MAINS_SUB,
+            "price_mode": mode if mode in PRICE_MODES else PRICE_MIXED,
+            "plant": clean_plant(self.store.json_setting("plant", {})),
+            "meters": clean_meters(self.store.json_setting("meters", {})),
+        }
+
+    # ------------------------------------------------------------------ Kosten
+
+    def _scheduled_cost(self, key, span, schedule):
+        """Kosten eines Zählers im Zeitraum, getrennt an Preiswechseln."""
+        start_wh, end_wh = span.edges(self.store, key)
+        changes = price_changes(schedule, span.start, span.stop)
+        mids = [self.store.energy_at(key, ts) for ts in changes]
+        return segmented_cost(
+            [span.start, *changes], [start_wh, *mids, end_wh], schedule
+        )
+
+    def _bucket_cost(self, key, kwh, ctx, schedule):
+        """Kosten je Bucket; Buckets mit Preiswechsel werden aufgeteilt."""
+        boundaries = ctx["boundaries"]
+        changes = price_changes(schedule, boundaries[0], boundaries[-1])
+        if not changes:
+            prices = [price_at(schedule, b) for b in boundaries[:-1]]
+            return _times(kwh, prices)
+        stamps = sorted({*boundaries, *changes})
+        energies = self.store.energy_series(key, stamps, ctx["hourly"])
+        live_wh = ctx["energy_now"].get(key)
+        seg_kwh = bucket_values(energies, stamps, ctx["now"], live_wh, "kWh")
+        return bucket_costs(seg_kwh, stamps, boundaries, schedule)
+
+    # ------------------------------------------------------------------ Lesen
+
+    @staticmethod
+    def _forecast(info, now, tot, energy):
+        """Hochrechnung des Verbrauchs und der Kosten bis zum Ende des laufenden Monats/Jahres."""
+        if energy and energy["kwh"]["house"] is not None:
+            kwh, cost = energy["kwh"]["house"], energy["net_cost"]
+        else:
+            kwh, cost = tot["mains_kwh"], tot["mains_cost"]
+        return forecast(info["name"], info["start"], info["end"], now, kwh, cost)
+
+    def _soc_peak(self, span):
+        """Durchschnitt der Tageshöchststände des Ladestands (bei einem Tag also dessen
+        Höchststand); None, wenn keine Daten vorliegen."""
+        days = self.store.soc_days(
+            periods.iso_day(span.start), periods.iso_day(span.stop - 1)
+        )
+        if not days:
+            return None
+        return {"pct": sum(days) / len(days), "days": len(days)}
+
+    def _meter_readings(self, span, energy):
+        """Zählerstände (kWh) des Netzzählers am Anfang und Ende des Zeitraums; None ohne Daten."""
+        out = {}
+        for key, entity in energy["meters"].items():
+            if not entity:
+                continue
+            store_key = METER_STORE_KEYS[key]
+            # strict: vor der ersten Aufzeichnung gibt es keinen Stand (kein erfundener Anfang)
+            start_wh = self.store.energy_at(store_key, span.start, strict=True)
+            if span.is_now:
+                end_wh = span.energy_now.get(store_key)
+            else:
+                end_wh = self.store.energy_at(store_key, span.stop, strict=True)
+            if start_wh is None and end_wh is None:
+                continue
+            out[key] = {
+                "start": None if start_wh is None else start_wh / 1000,
+                "end": None if end_wh is None else end_wh / 1000,
+            }
+        return out or None
+
+    def _energy_summary(self, span, live, energy):
+        """Netz, PV, Batterie im Zeitraum; None, wenn keine Quelle zugeordnet ist."""
+        roles = active_roles(energy["sources"], energy["mains_position"])
+        if not roles:
+            return None
+        keys = [k for r in roles if r in ROLE_KEYS for k in ROLE_KEYS[r]]
+        since = min(
+            (t for k in keys if (t := self.store.first_ts_of(k)) is not None),
+            default=None,
+        )
+        has_live = span.is_now and any(live.get(k) is not None for k in keys)
+        if (since is None or since > span.stop) and not has_live:
+            return None  # in diesem Zeitraum gibt es noch keine Quellen-Daten
+        kwh = {k: consumption_kwh(*span.edges(self.store, k)) for k in keys}
+        live_w = {k: live.get(k) for k in keys}
+        live_ok = _all_known(live_w.values())
+        has_grid = "grid" in roles
+        house = house_value(kwh) if has_grid else None
+        import_cost = export_revenue = mixed = None
+        if has_grid:
+            import_cost = self._scheduled_cost(
+                "grid_import", span, self.store.prices("import")
+            )
+            export_revenue = self._scheduled_cost(
+                "grid_export", span, self.store.prices("export")
+            )
+            mixed = import_cost / house if house > 0 else None
+        return {
+            "roles": roles,
+            "since": since if since is not None and since > span.start else None,
+            "mains_position": energy["mains_position"],
+            "price_mode": energy["price_mode"],
+            "plant": energy["plant"],
+            **plant_ratios(energy["plant"], kwh),
+            "battery_efficiency": battery_efficiency(kwh, span.stop - span.start),
+            "meters": self._meter_readings(span, energy),
+            "kwh": kwh | {"house": house},
+            "live": live_w
+            | {
+                "house": house_value(live_w) if has_grid and live_ok else None,
+                "soc": live.get("soc"),
+            },
+            "soc_peak": self._soc_peak(span),
+            "import_cost": import_cost,
+            "export_revenue": export_revenue,
+            "net_cost": None if import_cost is None else import_cost - export_revenue,
+            "mixed_price": mixed,
+            "flows_kwh": allocate(kwh) if has_grid else None,
+            "flows_w": allocate(live_w) if has_grid and live_ok else None,
+        } | (ratios(kwh) if has_grid else {"autarky": None, "self_consumption": None})
+
+    def summary(self, qs):
+        period, anchor, end = _period_args(qs)
+        info = periods.describe(period, anchor, end=end)
+        now = time.time()
+        if info["start"] > now:
+            raise ValueError("Zeitraum liegt in der Zukunft")
+        is_now = info["end"] > now
+        energy_now, live = self.collector.snapshot()
+        span = Span(info["start"], min(info["end"], now), is_now, energy_now)
+        schedule = self.store.prices("import")
+        price_now = price_at(schedule, span.stop - 1)
+        rows = []
+        for c in self.channel_list():
+            kwh = consumption_kwh(*span.edges(self.store, c["key"]))
+            if c["price"] is not None:
+                cost = kwh * c["price"]
+            else:
+                cost = self._scheduled_cost(c["key"], span, schedule)
+            rows.append(channel_row(c, kwh, cost, live, price_now))
+        energy_cfg = self.energy_config()
+        energy = self._energy_summary(span, live, energy_cfg)
+        mixed = energy["mixed_price"] if energy else None
+        if mixed is not None and energy_cfg["price_mode"] == PRICE_MIXED:
+            for r in rows:
+                if not r["price_custom"]:
+                    r["cost"] = r["kwh"] * mixed
+        tot = totals(rows)
+        if (
+            energy
+            and energy["kwh"]["house"] is not None
+            and energy_cfg["mains_position"] == MAINS_SUB
+        ):
+            energy["kwh"]["outside_vue"] = max(
+                energy["kwh"]["house"] - tot["mains_kwh"], 0.0
+            )
+        by_key = {r["key"]: r for r in rows}
+        return {
+            "forecast": self._forecast(info, now, tot, energy),
+            "updated": now,
+            "source": self.source,
+            "period": info,
+            "is_now": is_now,
+            "first_ts": self.store.first_ts(),
+            "price_now": price_now,
+            "price_changed": bool(price_changes(schedule, span.start, span.stop)),
+            "prices": {
+                kind: price_list(self.store.prices(kind), periods.iso_day)
+                for kind in PRICE_KINDS
+            },
+            "channels": rows,
+            "groups": [group_row(g, by_key) for g in self.store.groups()],
+            "phases": phase_rows(rows),
+            "totals": tot,
+            "energy": energy,
+        }
+
+    def _source_series(self, ctx, roles):
+        """Verlauf der Quellen-Zähler und des Hausverbrauchs."""
+        keys = [k for r in roles if r in ROLE_KEYS for k in ROLE_KEYS[r]]
+        out = {key: self._kwh_entry(key, ctx) for key in keys}
+        for key, kind in (("grid_import", "import"), ("grid_export", "export")):
+            if key in out:
+                schedule = self.store.prices(kind)
+                out[key]["cost"] = self._bucket_cost(
+                    key, out[key]["kwh"], ctx, schedule
+                )
+        if "grid" in roles:
+            out["house"] = {
+                field: [
+                    house_value(dict(zip(keys, col, strict=True)))
+                    if _all_known(col)
+                    else None
+                    for col in zip(*(out[k][field] for k in keys), strict=True)
+                ]
+                for field in ("kwh", "w")
+                if all(field in out[k] for k in keys)
+            }
+        return out
+
+    def _kwh_entry(self, key, ctx):
+        boundaries, now = ctx["boundaries"], ctx["now"]
+        live_wh = ctx["energy_now"].get(key)
+        energies = self.store.energy_series(key, boundaries, hourly=ctx["hourly"])
+        entry = {"kwh": bucket_values(energies, boundaries, now, live_wh, "kWh")}
+        if ctx["watts"]:
+            entry["w"] = bucket_values(energies, boundaries, now, live_wh, "W")
+        return entry
+
+    def series(self, qs):
+        period, anchor, end = _period_args(qs)
+        info = periods.describe(period, anchor, end=end)
+        energy_now, _live = self.collector.snapshot()
+        fine = info["resolution"] == periods.QUARTER
+        # Ohne Minutenwerte (nur Stundenwerte, z. B. aus dem HA-Import) wären 15-Minuten-Buckets
+        # Spitzen jede Stunde: dann Stunden-Buckets
+        coarse = fine and not self.store.has_minutes(info["start"], info["end"])
+        ctx = {
+            "boundaries": periods.buckets(
+                period,
+                anchor,
+                end,
+                periods.HOUR_BUCKET_S if coarse else periods.DAY_BUCKET_S,
+            ),
+            "hourly": not fine or coarse,
+            "watts": fine,
+            "now": time.time(),
+            "energy_now": energy_now,
+        }
+        energy = self.energy_config()
+        sources = self._source_series(
+            ctx, active_roles(energy["sources"], energy["mains_position"])
+        )
+        mixed = None
+        if energy["price_mode"] == PRICE_MIXED and "house" in sources:
+            mixed = [
+                c / h if c is not None and h else None
+                for c, h in zip(
+                    sources["grid_import"]["cost"], sources["house"]["kwh"], strict=True
+                )
+            ]
+        schedule = self.store.prices("import")
+        out = {}
+        for ch in self.channel_list():
+            entry = self._kwh_entry(ch["key"], ctx)
+            if ch["price"] is not None:
+                entry["cost"] = [
+                    v * ch["price"] if v is not None else None for v in entry["kwh"]
+                ]
+            elif mixed is not None:
+                entry["cost"] = _times(entry["kwh"], mixed)
+            else:
+                entry["cost"] = self._bucket_cost(
+                    ch["key"], entry["kwh"], ctx, schedule
+                )
+            out[ch["key"]] = entry
+        for g in self.store.groups():
+            members = [out[k] for k in g["members"] if k in out]
+            out[f"g{g['id']}"] = {
+                field: sum_series([m[field] for m in members])
+                for field in ("kwh", "cost", "w")
+                if all(field in m for m in members) and members
+            }
+        return {
+            "period": info,
+            "buckets": ctx["boundaries"],
+            "coarse": coarse,
+            "series": out | sources,
+        }
+
+    def ui(self, _qs):
+        return self.store.ui()
+
+    def sources(self, _qs):
+        """Zuordnung der Quellen mit aktuell gemeldeten Eingängen und Live-Werten je Rolle."""
+        energy = self.energy_config()
+        reader = self.collector.reader
+        now = time.time()
+        available = reader.available(now) if isinstance(reader, PushReader) else {}
+        channels = self.collector.channels
+        known = {}
+        if self.connectors is not None:
+            available = available | self.connectors.available(now)
+            known = self.connectors.entity_info(now, {c["key"] for c in channels})
+        info = entity_hints(available, known, {c.get("entity") for c in channels})
+        _energy, live = self.collector.snapshot()
+        powers = {
+            r: role_power(energy["sources"][r], available)
+            for r in (*POWER_ROLES, "soc")
+        }
+        return energy | {
+            "available": available,
+            "available_info": info,
+            "role_values": powers,
+            "live": {k: live.get(k) for keys in ROLE_KEYS.values() for k in keys},
+            "push": isinstance(reader, PushReader),
+            "push_active": any(e not in known for e in available),
+            "channel_connector": self.channel_connector(),
+            "channel_connectors": [
+                {"id": spec["id"], "name": spec["name"]}
+                for spec in (self.connectors.specs() if self.connectors else [])
+                if TYPES[spec["type"]].provides_channels
+            ],
+        }
+
+    def connector_list(self, _qs):
+        """Verfügbare Typen mit Formularfeldern und die eingerichteten Konnektoren samt Stand."""
+        manager = self._connector_manager()
+        return {
+            "types": type_infos(),
+            "categories": CATEGORIES,
+            "items": manager.status(time.time()),
+        }
+
+    def _connector_manager(self):
+        if self.connectors is None:
+            raise ValueError("Konnektoren sind hier nicht verfügbar")
+        return self.connectors
+
+    def save_connector(self, data):
+        return {"ok": True, "item": self._connector_manager().save(data)}
+
+    def test_connector(self, data):
+        return self._connector_manager().test(data)
+
+    def delete_connector(self, data):
+        manager = self._connector_manager()
+        connector_id = str(data.get("id", ""))
+        used = [
+            role
+            for role, cfg in self.energy_config()["sources"].items()
+            if any(str(e).startswith(f"{connector_id}:") for e in cfg["entities"])
+        ]
+        if self.channel_connector() == connector_id:
+            used.append("Kreise und Hauptphasen")
+        if used:
+            raise ValueError(
+                f"Wird in den Quellen verwendet ({', '.join(used)}). Dort zuerst entfernen."
+            )
+        manager.delete(connector_id)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ Schreiben
+
+    def save_channels(self, data):
+        for item in _require(data.get("channels"), list, "channels"):
+            key = str(item.get("key", ""))
+            if key not in self.config:
+                raise ValueError(f"Unbekannter Kanal: {key}")
+            if self.config[key]["kind"] != "circuit":
+                raise ValueError(
+                    "Hauptphasen sind fest und können nicht bearbeitet werden"
+                )
+            name = str(item.get("name", "")).strip()[:NAME_MAX]
+            if not name:
+                raise ValueError("Name darf nicht leer sein")
+            phase = str(item.get("phase", "")).strip().upper()
+            if phase not in ("", *PHASES):
+                raise ValueError("Phase muss L1, L2, L3 oder leer sein")
+            self.store.update_channel(
+                key,
+                name,
+                phase,
+                _optional_price(item.get("price")),
+                _optional_watts(item.get("alarm_w")),
+            )
+        self._alarms_changed()
+        return {"ok": True}
+
+    def _alarms_changed(self):
+        if self.alarms is not None:
+            self.alarms.invalidate()
+
+    def save_group(self, data):
+        name = str(data.get("name", "")).strip()[:NAME_MAX]
+        if not name:
+            raise ValueError("Gruppenname fehlt")
+        members = sorted(
+            {str(k) for k in _require(data.get("members"), list, "members")}
+        )
+        unknown = [k for k in members if k not in self.config]
+        if unknown or not members:
+            raise ValueError("Mindestens ein bekannter Kreis muss gewählt sein")
+        raw_id = data.get("id")
+        group_id = int(raw_id) if raw_id not in (None, "") else None
+        alarm_w = _optional_watts(data.get("alarm_w"))
+        group_id = self.store.write_group(group_id, name, members, alarm_w)
+        self._alarms_changed()
+        return {"id": group_id}
+
+    def delete_group(self, data):
+        self.store.delete_group(int(data["id"]))
+        self._alarms_changed()
+        return {"ok": True}
+
+    def alarm_log(self, _qs):
+        """Alarmverlauf, neueste zuerst; laufende mit der aktuellen Leistung."""
+        _energy, live = self.collector.snapshot()
+        members = {str(g["id"]): g["members"] for g in self.store.groups()}
+        log = self.store.alarms()
+        for alarm in log:
+            if alarm["end_ts"] is None:
+                keys = (
+                    [alarm["ref"]]
+                    if alarm["kind"] == KIND_CHANNEL
+                    else members.get(alarm["ref"], [])
+                )
+                alarm["current_w"] = sum_known([live.get(k) for k in keys])
+        return {"log": log, "warnings": self.warnings()}
+
+    def warnings(self):
+        """Systemwarnungen für die Anzeige oben auf der Seite."""
+        found = [
+            watcher.warning()
+            for watcher in (self.mdns_watchdog, self.updater)
+            if watcher is not None
+        ]
+        return [text for text in found if text]
+
+    def _updater(self):
+        if self.updater is None:
+            raise ValueError("Auto-Update ist hier nicht verfügbar")
+        return self.updater
+
+    def update_config(self, _qs):
+        return self._updater().status()
+
+    def save_update(self, data):
+        return self._updater().save(data)
+
+    def run_update(self, _data):
+        """Jetzt auf ein neues Release prüfen und es bei Bedarf einspielen."""
+        try:
+            return self._updater().run(force=True)
+        except UpdateError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def clear_alarms(self, _data):
+        return {"deleted": self.store.delete_closed_alarms()}
+
+    def push_config(self, _qs):
+        """Push-Adresse; das Token wird nie zurückgegeben, nur ob eines gesetzt ist."""
+        cfg = self.notifier.config()
+        options = {k: cfg[k] for k in DEFAULTS}
+        return {"url": cfg["url"], "has_token": bool(cfg["token"]), "options": options}
+
+    def save_push(self, data):
+        token = data.get("token")
+        self.notifier.save(
+            data.get("url"),
+            None if token is None else str(token),
+            data.get("options"),
+        )
+        return self.push_config({})
+
+    def alarm_settings(self, _qs):
+        delay = self.alarms.delay_s() if self.alarms is not None else DEFAULT_DELAY_S
+        return {"delay_s": delay}
+
+    def save_alarm_settings(self, data):
+        delay = clean_delay(data.get("delay_s"))
+        self.store.set_json_setting(ALARM_SETTING_KEY, {"delay_s": delay})
+        self._alarms_changed()
+        return {"delay_s": delay}
+
+    def system_config(self, _qs):
+        """Rechnername für mDNS (<name>.local) und ob der Responder läuft."""
+        stored = self.store.json_setting("system", {})
+        name = stored.get("hostname", DEFAULT_HOSTNAME)
+        running = self.mdns is not None and self.mdns.address is not None
+        return {
+            "hostname": name,
+            "holiday_state": stored.get("holiday_state", ""),
+            "address": self.mdns.address if running else None,
+            "running": running and self.mdns.hostname == name,
+        }
+
+    def save_system(self, data):
+        stored = self.store.json_setting("system", {})
+        name = clean_hostname(data.get("hostname", stored.get("hostname")))
+        state = str(data.get("holiday_state", stored.get("holiday_state", "")))
+        if state and state not in HOLIDAY_STATES:
+            raise ValueError("Unbekanntes Bundesland")
+        self.store.set_json_setting(
+            "system", {"hostname": name, "holiday_state": state}
+        )
+        if self.mdns is not None and self.mdns.hostname != name:
+            self.mdns.rename(name)
+        return self.system_config({})
+
+    def about(self, _qs):
+        return about_info({"python": platform.python_version(), "pid": os.getpid()})
+
+    def restart_server(self, _data):
+        """Server neu starten (Antwort geht vorher raus, der Neustart folgt kurz danach)."""
+        if self.restart is None:
+            raise ValueError("Neustart ist hier nicht verfügbar")
+        self.restart()
+        return {"ok": True}
+
+    def backup_status(self, _qs):
+        if self.backup is None:
+            raise ValueError("Backup ist nicht eingerichtet")
+        return self.backup.status()
+
+    def save_backup(self, data):
+        if self.backup is None:
+            raise ValueError("Backup ist nicht eingerichtet")
+        self.backup.save(data)
+        return self.backup.status()
+
+    def run_backup(self, _data):
+        if self.backup is None:
+            raise ValueError("Backup ist nicht eingerichtet")
+        try:
+            self.backup.run()
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            raise ValueError(f"Backup fehlgeschlagen: {exc}") from exc
+        return self.backup.status()
+
+    def export_csv(self, qs):
+        """(Inhalt, Dateiname, Typ) des CSV-Exports für den gewählten Zeitraum."""
+        options = export.parse_options(qs)
+        summary = self.summary(qs)
+        if options["mode"] == "series":
+            rows = export.series_rows(summary, self.series(qs), options)
+        else:
+            rows = export.summary_rows(summary, options)
+        return export.to_csv(rows), export.filename(qs), "text/csv; charset=utf-8"
+
+    def test_push(self, _data):
+        try:
+            self.notifier.send(
+                "Test vom Energie-Monitor", "So sehen Alarme auf dem Handy aus."
+            )
+        except OSError as exc:
+            raise ValueError(f"Senden fehlgeschlagen: {exc}") from exc
+        base, topic = split_topic_url(self.notifier.config()["url"])
+        # nur das Ende des Themas: reicht zum Vergleich mit der App, ohne es offenzulegen
+        return {"ok": True, "server": urlsplit(base).netloc, "topic_end": topic[-6:]}
+
+    def save_price(self, data):
+        """Preis mit 'gültig ab' (YYYY-MM-DD); leeres Datum = ab Beginn."""
+        kind = _price_kind(data)
+        price = _optional_price(data.get("price"))
+        if price is None:
+            raise ValueError("Preis fehlt")
+        raw = str(data.get("valid_from") or "").strip()
+        valid_from = int(periods.local_ts(periods.parse_anchor(raw))) if raw else 0
+        self.store.set_price(valid_from, price, kind)
+        return {"ok": True}
+
+    def delete_price(self, data):
+        self.store.delete_price(int(data["valid_from"]), _price_kind(data))
+        return {"ok": True}
+
+    def save_sources(self, data):
+        """Rollen-Zuordnung, Lage der Vue-Hauptwandler und Preisart der Kreise."""
+        sources = clean_sources(_require(data.get("sources"), dict, "sources"))
+        position = str(data.get("mains_position") or MAINS_SUB)
+        if position not in MAINS_POSITIONS:
+            raise ValueError("Lage der Hauptwandler muss sub oder grid sein")
+        mode = str(data.get("price_mode") or PRICE_MIXED)
+        if mode not in PRICE_MODES:
+            raise ValueError("Preisart muss mixed oder import sein")
+        plant = clean_plant(data.get("plant"))
+        meters = clean_meters(data.get("meters"))
+        channel_connector = self._clean_channel_connector(data.get("channel_connector"))
+        self.store.set_json_setting("sources", sources)
+        self.store.set_json_setting("plant", plant)
+        self.store.set_json_setting("meters", meters)
+        self.store.set_setting("mains_position", position)
+        self.store.set_setting("price_mode", mode)
+        self.store.set_setting("channel_connector", channel_connector)
+        self.collector.configure(sources, position)
+        self.collector.set_channel_connector(channel_connector)
+        self.collector.configure_meters(meters)
+        return {"ok": True}
+
+    def _clean_channel_connector(self, raw):
+        """'' (Reader) oder die Kennung eines eingerichteten Konnektors."""
+        connector_id = str(raw or "").strip()
+        known = {s["id"] for s in self.connectors.specs()} if self.connectors else set()
+        if connector_id and connector_id not in known:
+            raise ValueError("Unbekannter Konnektor für die Kreise")
+        return connector_id
+
+    def save_ui(self, data):
+        """Sichtbare Diagrammreihen mit ihrem festen Farbplatz: {"visible": {key: slot}}."""
+        visible = _require(data.get("visible"), dict, "visible")
+        if len(visible) > UI_MAX_SERIES:
+            raise ValueError(f"Höchstens {UI_MAX_SERIES} Reihen gleichzeitig")
+        clean = {}
+        for key, slot in visible.items():
+            if (
+                not isinstance(slot, int)
+                or not 0 <= slot < UI_MAX_SERIES
+                or len(key) > 40
+            ):
+                raise ValueError("Ungültige Reihe oder Farbplatz")
+            clean[str(key)] = slot
+        if len(set(clean.values())) != len(clean):
+            raise ValueError("Jeder Farbplatz darf nur einmal vergeben sein")
+        self.store.set_ui({"visible": clean})
+        return {"ok": True}
+
+    def ingest(self, data):
+        """Nimmt Leistungswerte entgegen: {"secret": ..., "values": {entity: W}}."""
+        if not self.ingest_secret:
+            raise PermissionError("Ingest ist nicht konfiguriert")
+        if not hmac.compare_digest(str(data.get("secret", "")), self.ingest_secret):
+            raise PermissionError("falsches Geheimnis")
+        if not isinstance(self.collector.reader, PushReader):
+            raise PermissionError("Quelle ist nicht 'push'")
+        values = _require(data.get("values"), dict, "values")
+        clean = {str(entity)[:255]: to_watts(raw) for entity, raw in values.items()}
+        accepted = self.collector.reader.update(clean, time.time())
+        return {"ok": True, "accepted": accepted}
+
+
+def _static_path(static_dir, url_path):
+    """Datei unterhalb von static_dir oder None (kein Ausbruch per '..')."""
+    rel = "index.html" if url_path in ("", "/") else url_path.lstrip("/")
+    full = os.path.normpath(os.path.join(static_dir, rel))
+    if not full.startswith(os.path.normpath(static_dir) + os.sep):
+        return None
+    ext = os.path.splitext(full)[1]
+    if ext not in CONTENT_TYPES or not os.path.isfile(full):
+        return None
+    return full, CONTENT_TYPES[ext]
+
+
+def make_handler(app, static_dir):
+    get_routes = {
+        "/api/summary": app.summary,
+        "/api/series": app.series,
+        "/api/ui": app.ui,
+        "/api/sources": app.sources,
+        "/api/alarms": app.alarm_log,
+        "/api/push": app.push_config,
+        "/api/alarm-settings": app.alarm_settings,
+        "/api/system": app.system_config,
+        "/api/about": app.about,
+        "/api/connectors": app.connector_list,
+        "/api/backup": app.backup_status,
+        "/api/update": app.update_config,
+    }
+    file_routes = {"/api/export.csv": app.export_csv}
+    post_routes = {
+        "/api/channel": app.save_channels,
+        "/api/group": app.save_group,
+        "/api/group/delete": app.delete_group,
+        "/api/price": app.save_price,
+        "/api/price/delete": app.delete_price,
+        "/api/sources": app.save_sources,
+        "/api/ui": app.save_ui,
+        "/api/ingest": app.ingest,
+        "/api/alarms/clear": app.clear_alarms,
+        "/api/push": app.save_push,
+        "/api/push/test": app.test_push,
+        "/api/alarm-settings": app.save_alarm_settings,
+        "/api/system": app.save_system,
+        "/api/system/restart": app.restart_server,
+        "/api/backup": app.save_backup,
+        "/api/backup/run": app.run_backup,
+        "/api/update": app.save_update,
+        "/api/update/run": app.run_update,
+        "/api/connectors": app.save_connector,
+        "/api/connectors/test": app.test_connector,
+        "/api/connectors/delete": app.delete_connector,
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            route = get_routes.get(parsed.path)
+            if route is not None:
+                qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                return self._run(lambda: route(qs))
+            route = file_routes.get(parsed.path)
+            if route is not None:
+                qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                return self._run(lambda: route(qs), as_file=True)
+            if parsed.path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
+                found = (LICENSE_FILE, TEXT_TYPE)
+            else:
+                found = _static_path(static_dir, parsed.path)
+            if found is None:
+                return self._send_json({"error": "nicht gefunden"}, 404)
+            with open(found[0], "rb") as fh:
+                return self._respond(200, fh.read(), found[1])
+
+        def do_POST(self):
+            route = post_routes.get(urlparse(self.path).path)
+            if route is None:
+                return self._send_json({"error": "nicht gefunden"}, 404)
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > MAX_BODY:
+                return self._send_json({"error": "Anfrage zu groß"}, 413)
+            try:
+                data = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                return self._send_json({"error": "ungültiges JSON"}, 400)
+            if not isinstance(data, dict):
+                return self._send_json({"error": "JSON-Objekt erwartet"}, 400)
+            return self._run(lambda: route(data))
+
+        def _run(self, action, as_file=False):
+            try:
+                result = action()
+            except (ValueError, KeyError, TypeError) as exc:
+                return self._send_json({"error": str(exc)}, 400)
+            except PermissionError as exc:
+                return self._send_json({"error": str(exc)}, 403)
+            except sqlite3.Error as exc:
+                LOG.exception("Datenbankfehler")
+                return self._send_json({"error": f"Datenbankfehler: {exc}"}, 500)
+            if as_file:
+                return self._send_file(*result)
+            return self._send_json(result)
+
+        def _send_file(self, body, name, ctype):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_json(self, payload, status=200):
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._respond(status, body, "application/json; charset=utf-8")
+
+        def _respond(self, status, body, ctype):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            LOG.debug(fmt, *args)
+
+    return Handler

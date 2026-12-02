@@ -1,0 +1,109 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Konfiguration: Standardkanäle des Vue 3 und Laden der config.json."""
+
+import json
+import os
+
+HOLIDAY_STATES = (
+    "BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV",
+    "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH",
+)  # fmt: skip
+
+PHASES = ("L1", "L2", "L3")
+
+# Kreisnummern und Namen aus der Emporia-Integration in Home Assistant
+CIRCUIT_NAMES = {
+    1: "#01 Schlafzimmer",
+    2: "#02 Bad",
+    3: "#03 Wäscheraum",
+    4: "#04 Büro",
+    5: "#05 Flur/WC/Dach",
+    6: "#06 Wohnzimmer",
+    7: "#07.1 Küche SD",
+    8: "#07.2 GS / BO",
+    9: "#08 Aussen",
+    10: "#09 Garage",
+    11: "#11 Klima L3",
+    12: "#12 Klima L1 (Reserve)",
+    13: "#13 Klima L2 (Reserve)",
+    14: "#14 Rolladen",
+    15: "#15 Comexio",
+    16: "#16 Licht",
+}
+
+# Phasen-Zuordnung der Kreise aus den HA-Labels "Phase L1/L2/L3" (Gerät Emporia Vue 3)
+CIRCUIT_PHASES = {
+    1: "L1",
+    4: "L1",
+    8: "L1",
+    12: "L1",
+    14: "L1",
+    3: "L2",
+    6: "L2",
+    7: "L2",
+    10: "L2",
+    13: "L2",
+    15: "L2",
+    2: "L3",
+    5: "L3",
+    9: "L3",
+    11: "L3",
+    16: "L3",
+}
+
+DEFAULTS = {
+    "source": "sim",
+    "poll_seconds": 5,
+    "port": 8080,
+    "db_path": "energie.db",
+    "backup_dir": "backups",  # relativ zum Ordner der Datenbank
+    "default_price": 0.30,
+    "retention_days": 35,
+    "ha_url": "http://homeassistant.local:8123",  # NOSONAR S5332: HA läuft im lokalen Netz ohne TLS, bewusst
+    "ha_token_env": "HA_TOKEN",
+}
+
+
+def default_channels():
+    """Drei Hauptphasen und 16 Branch-Kreise der Vue-3-Entitäten in Home Assistant."""
+    mains = [
+        {
+            "key": f"main_{p}",
+            "entity": f"sensor.emporiavue3_phase_{p}_power",
+            "name": f"Hauptphase {p.upper()}",
+            "kind": "main",
+            "phase": p.upper(),
+        }
+        for p in ("l1", "l2", "l3")
+    ]
+    circuits = [
+        {
+            "key": f"c{n:02d}",
+            "entity": f"sensor.emporiavue3_circuit_{n}_power",
+            "name": name,
+            "kind": "circuit",
+            "phase": CIRCUIT_PHASES.get(n, ""),
+        }
+        for n, name in CIRCUIT_NAMES.items()
+    ]
+    return mains + circuits
+
+
+def load_config(path, base_dir):
+    cfg = dict(DEFAULTS)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            cfg |= json.load(fh)
+    cfg["channels"] = cfg.get("channels") or default_channels()
+    cfg["ha_token"] = os.environ.get(cfg["ha_token_env"], "")
+    cfg["ingest_secret"] = os.environ.get(
+        "ENERGIE_INGEST_SECRET", cfg.get("ingest_secret", "")
+    )
+    if not os.path.isabs(cfg["db_path"]):
+        cfg["db_path"] = os.path.join(base_dir, cfg["db_path"])
+    if not os.path.isabs(cfg["backup_dir"]):
+        cfg["backup_dir"] = os.path.join(
+            os.path.dirname(cfg["db_path"]), cfg["backup_dir"]
+        )
+    cfg["backup_dir"] = os.path.normpath(cfg["backup_dir"])
+    return cfg

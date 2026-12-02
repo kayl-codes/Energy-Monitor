@@ -1,0 +1,347 @@
+# Energie-Monitor (Emporia Vue 3, lokal)
+
+Lokale Webseite für den Emporia Vue 3: Live-Werte, Verbrauch und Kosten je Zeitraum,
+Kreise benennen, Kreise zu Gruppen zusammenfassen (z. B. drei Phasen eines
+3-Phasen-Verbrauchers), Hauptphasen mit Aufteilung in Kreise und „Nicht erfasst“.
+
+Keine Abhängigkeiten, nur Python 3.10 oder neuer.
+
+## Starten
+
+```
+python app.py
+```
+
+Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
+(Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite).
+
+Dann im Browser: `http://<Rechner>:8080`
+
+## Quellen
+
+- `sim`: erzeugt Testwerte, zum Ausprobieren der Oberfläche ohne Vue 3.
+- `ha`: liest die Vue-3-Entitäten aus Home Assistant (`sensor.emporiavue3_circuit_N_power`,
+  `sensor.emporiavue3_phase_lN_power`). Token als Langzeit-Zugriffstoken in HA anlegen und
+  in der Umgebungsvariable `HA_TOKEN` setzen.
+
+## Wie gerechnet wird
+
+- Jede Messung (Standard 5 s) integriert die Leistung zu kWh. Lücken über 60 s zählen
+  nur 60 s, damit Ausfälle nicht hochgerechnet werden.
+- Jede Minute wird der Zählerstand gespeichert, zur vollen Stunde zusätzlich ein Stundenwert.
+  Minutenwerte bleiben `retention_days` (Standard 35) Tage, danach nur Stundenwerte.
+  Der Verbrauch eines Zeitraums ist der Zählerstand am Ende minus am Anfang, Kosten sind kWh × Preis.
+- Zeiträume: Tag (Verlauf in W, 15-Minuten-Raster), Monat und Jahr (Balken in kWh) und
+  „Zeitraum“ mit frei gewähltem Von- und Bis-Datum. Dessen Auflösung richtet sich nach der
+  Länge: bis 2 Tage 15 Minuten, bis 62 Tage Tage, darüber Monate. Vor/Zurück springt um die
+  Länge des Zeitraums.
+- Preis: Standardpreis, pro Kreis überschreibbar.
+- Vor der ersten Aufzeichnung zählt der Verbrauch ab dem ersten gespeicherten Stand.
+
+## Auf einer Linux-VM betreiben
+
+```
+sudo useradd -r -s /usr/sbin/nologin energie
+sudo mkdir -p /opt/energie-web && sudo cp -r app.py energie static config.example.json /opt/energie-web/
+sudo cp /opt/energie-web/config.example.json /opt/energie-web/config.json
+sudo chown -R energie: /opt/energie-web
+sudo cp energie.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now energie
+```
+
+Für die Quelle `ha` zusätzlich `/etc/energie.env` mit `HA_TOKEN=...` anlegen (Rechte 600).
+
+## Konnektoren
+
+Einstellungen → Konnektoren bindet Geräte und Schnittstellen als Messquelle an, ohne Home
+Assistant. Ein Konnektor übersetzt ein Gerät in die einheitliche Form der App: benannte Zahlen
+(Leistung in W, Ladestand in %). Jede Instanz hat eine Kennung (aus dem Namen, z. B.
+`shelly-buero`), ihre Werte heißen `kennung:wert` und stehen unter „Quellen“ zur Auswahl wie jeder
+andere Eingang. Formular: Typ wählen, Verbindungsdaten eintragen, „Verbindung testen“ (ein
+Abruf, zeigt die gelesenen Werte), speichern. Jeder Konnektor wird im eigenen Takt abgefragt
+(Standard 5 s). Werte, die älter als 15 s sind (mindestens das Dreifache des Intervalls),
+gelten als fehlend. Ein Konnektor, der in den Quellen verwendet wird, lässt sich nicht löschen.
+Passwörter und Tokens liegen im Klartext in der Datenbank und erscheinen in der Oberfläche nur
+als Platzhalter.
+
+**HTTP / JSON (allgemein):** ruft eine Adresse ab (GET, optional Basic-Login oder Bearer-Token) und
+liest Zahlen aus der JSON-Antwort. Je Wert: Name, Pfad (`apower`, `meters[0].power`,
+`a.b.0.c`) und Faktor (z. B. 1000 für kW → W). Beispiele: Shelly Gen2
+`http://<IP>/rpc/Switch.GetStatus?id=0` → `apower`; Shelly Gen1 `http://<IP>/status` →
+`meters[0].power`.
+
+**SMA Energy Meter / Sunny Home Manager 2.0 (Speedwire):** liest den Zähler ohne Anmeldung per
+UDP-Multicast (239.12.255.254, Port 9522, etwa ein Paket pro Sekunde). Werte in W: `grid`
+(Bezug positiv, Einspeisung negativ, also direkt die Konvention der App, ohne „Vorzeichen
+umkehren“), `consume`, `supply` sowie `l1`, `l2`, `l3` (Netzleistung je Phase). Der Rechner muss
+im selben Netz wie der Zähler sein; unter Windows UDP 9522 eingehend für Python zulassen. Optional:
+Seriennummer (bei mehreren Zählern) und die Adresse der Netzwerkkarte (bei mehreren Karten, z. B.
+VPN). Hinweis: Die Entität `sensor.sma_energy_meter_grid_power` aus HA hat das umgekehrte
+Vorzeichen (Bezug negativ), daher dort „Vorzeichen umkehren“.
+
+**Emporia Vue 3 (ESPHome `web_server`):** liest die 16 Kreise und 3 Hauptphasen direkt vom Vue, ohne
+Home Assistant. In der ESPHome-Konfiguration des Vue muss `web_server:` aktiv sein. Der Konnektor fragt
+jeden Sensor einzeln ab (`GET /sensor/<Anzeigename>`, etwa 1,5 s für alle 19) und liefert die Werte
+`c01` bis `c16` und `main_l1` bis `main_l3` in W. Die Sensornamen sind einstellbar (Vorgabe
+„Circuit {n} Power“ und „Phase L{n} Power“), optional mit Benutzer und Passwort (`auth:`). Damit die
+Werte in der App ankommen, unter Einstellungen → Quellen „Woher kommen die Kreise und Hauptphasen des
+Vue?“ auf den Konnektor stellen. Ist er dort gewählt, aber aus, gelöscht oder nicht erreichbar, zeigt
+die App für die Kreise keine Werte (kein stiller Rückfall auf Home Assistant). Beim Anlegen filtert die
+Kategorie (Wechselrichter, Batterie, Energy Meter, Gerät) die Typliste.
+
+**sonnenBatterie (lokale JSON-API):** liest `http://<IP>/api/v2/status` (sonnen eco, sonnenBatterie 10).
+Werte: `battery` (Entladen positiv, Laden negativ), `soc` (nutzbarer Ladestand, USOC, wie in der
+sonnen-App), `soc_total` (RSOC), `grid` (Bezug positiv; die Batterie meldet Einspeisung positiv, der
+Konnektor dreht das um), `pv`, `consumption`, `consumption_avg`, `frequency` (Hz), `ac_voltage` und
+`battery_voltage` (V), `remaining_wh` (Wh) sowie `backup_buffer` (%). Die Liste der Konnektoren zeigt
+die Einheit hinter jedem Wert. Die lokale Schnittstelle muss in der Batterie freigegeben
+sein; neuere Geräte verlangen einen Auth-Token (Header `Auth-Token`), ältere antworten ohne.
+
+**Home Assistant (REST):** liest Sensor-Zustände über `GET /api/states/<entität>` mit einem
+langlebigen Zugriffstoken (HA: Profil → Sicherheit). Je Wert ein Name, die Entität und ein Faktor.
+Vorzeichen und Einheit bleiben wie in HA; Werte wie `unavailable` oder Text gelten als fehlend. Der
+Typ gehört zur Kategorie „Smart-Home-Zentrale“ und ist für alle gedacht, die Home Assistant behalten.
+Der bisherige Push (`/api/ingest`) bleibt als Weg für die Kreise bestehen. In der Auswahl „Woher kommen
+die Kreise und Hauptphasen des Vue?“ steht er („Home Assistant (Push)“) nur, solange er gewählt ist;
+ohne eingehende Werte heißt der Eintrag „Keine Quelle gewählt“. Pushed Werte erscheinen in den
+Vorschlagslisten der Quellen nur, solange sie aktuell eintreffen.
+
+**Deye Hybrid-Wechselrichter (Solarman-Logger):** liest den Wechselrichter über den WLAN-Logger-Stick
+(TCP-Port 8899, Modbus im Solarman-V5-Rahmen, nur Standardbibliothek, keine Zusatzpakete). Eingaben:
+IP-Adresse des Loggers, Seriennummer des Loggers (zehn Ziffern) und das Modell (3-phasig mit
+Niedervolt-Batterie, z. B. SG04LP3, 1-phasig, oder Hochvolt 3-phasig SG01HP3, z. B. SUN-25K). Eine
+Anfrage liest den Registerblock mit allen Messwerten. Werte: `pv` (Summe), `pv1`, `pv2` (Hochvolt auch
+`pv3`, `pv4`), `battery` (Entladen positiv), `soc`, `battery_voltage`, `grid` (Bezug positiv) und
+`load`. Das Hochvolt-Profil rechnet Leistungen in 10-W-Schritten und setzt Netz und Verbrauch aus
+je zwei Registern zusammen (niedriges Wort zuerst); `load` ist dort Wechselrichterleistung plus Netz.
+Die Registerlisten stammen aus den Gerätebeschreibungen der Solarman-Integrationen für Home
+Assistant (für SG01HP3 dort als „getestet mit 25K-SG01HP3“ geführt). Der Logger erlaubt nur eine
+Verbindung gleichzeitig. Getestet ist der Konnektor gegen einen nachgebauten Logger, nicht gegen ein
+echtes Gerät; Faktor 10 und Vorzeichen beim ersten Einrichten prüfen. Weitere Modelle: Eintrag in
+`PROFILES` in `energie/connectors/deye.py`.
+
+**Deye über ein RS485-Gateway (Modbus TCP):** Neuere Deye-Logger (Modul „DYDA_WiBLE“, Seriennummer
+mit „D“) lassen sich lokal vermutlich nicht über Solarman lesen. Der Konnektor kennt deshalb zwei
+weitere Verbindungsarten mit denselben Registern und Profilen: *Modbus TCP* (ein RS485-zu-LAN/WLAN-
+Gateway am RS485-Anschluss des Wechselrichters wandelt selbst) und *Modbus RTU über TCP* (das
+Gateway reicht die Bytes unverändert durch). Standard-Port ist dort 502, ein anderer steht hinter
+einem Doppelpunkt in der Adresse. Eine Seriennummer braucht nur der Solarman-Logger. Getestet gegen
+nachgebaute Gegenstellen, nicht gegen ein echtes Gateway.
+
+**Auswahl in den Quellen:** Die Vorschlagslisten zeigen je Feld nur passende Eingänge: bei Netz, PV und
+Batterie Leistung (W, kW), beim Ladestand %, bei den Zählerständen kWh. Die Einheit kennt die App von
+den Konnektoren (Sonnen, SMA, Vue, Deye fest; Home Assistant meldet sie selbst; bei „HTTP / JSON“ ist
+sie ein optionales Feld je Wert). Fehlt die Einheit (Push aus Home Assistant, JSON-Werte ohne
+Einheit), schätzt die App sie aus dem Namen (`energie/units.py`): das letzte passende Wort zählt,
+etwa `power`, `leistung`, `inout` für W, `energy`, `kwh` für kWh, `percentage`, `soc` für %. Passt
+nichts, steht der Eingang in jeder Liste. Die kreisbezogenen Eingänge des Vue (aus dem Konnektor und
+aus dem Push) stehen in keiner Liste. Eintippen geht immer.
+
+**Eigene Typen** (für Geräte, die kein JSON per HTTP sprechen, etwa Multicast oder Modbus):
+ein Modul in `energie/connectors/` mit einer Unterklasse von `Connector` (`type`, `label`,
+`category`, `fields`, `clean()`, `read()`), das sich mit `@register` anmeldet und in `__init__.py` importiert
+wird. Die Oberfläche baut das Formular aus `fields`.
+
+## Netz, PV und Batterie
+
+In den Einstellungen unter „Quellen“ werden Eingänge den Rollen Netz, PV, Batterie und
+Ladestand zugeordnet. Mehrere Eingänge je Rolle werden summiert, „Vorzeichen umkehren“ passt
+abweichende Konventionen an. Nach der Umrechnung gilt: Netz positiv = Bezug, PV positiv =
+Erzeugung, Batterie positiv = Entladen. Der Wert „Aktuell“ im Dialog zeigt, ob das stimmt.
+
+- Lage der Vue-Hauptwandler: *Unterverteilung* (Hausverbrauch = Bezug − Einspeisung + PV +
+  Entladen − Laden, der Rest erscheint als „außerhalb der Vue“) oder *Netzanschluss* (die Summe
+  der Hauptphasen ist der Netzbezug).
+- Preise: Bezugspreis und Einspeisevergütung, jeweils mit „gültig ab“.
+- Kosten der Kreise: Mischpreis (Bezugskosten / Hausverbrauch) oder Bezugspreis.
+- Ladestand: gespeichert wird je Tag der Höchststand. In vergangenen Zeiträumen zeigt die
+  Batterie-Kachel diesen Höchststand (bei mehreren Tagen den Durchschnitt der Tageshöchststände),
+  blass und schräg gestreift. Der HA-Import trägt ihn für frühere Tage nach.
+- Werte mit Vorzeichen werden in getrennte Zähler integriert (`grid_import`/`grid_export`,
+  `bat_discharge`/`bat_charge`).
+
+## Alarme
+
+Je Kreis (Einstellungen → Kreise) und je Gruppe lässt sich eine Schwelle in W setzen. Liegt die
+Live-Leistung darüber, beginnt ein Alarm; er endet mit dem ersten Wert, der nicht mehr darüber
+liegt. Eine Überschreitung ergibt einen Eintrag, egal wie lange sie dauert, mit Beginn, Ende,
+Schwelle, Wert bei Alarm, Höchstwert und Überschreitung. Geprüft wird im Server bei jeder
+Messung, auch ohne offene Seite. Laufende Alarme stehen oben auf der Seite und im Tab-Titel;
+Browser-Benachrichtigungen gibt es nur über https oder localhost.
+
+**Push aufs Handy** (Einstellungen → Push): über die App [ntfy](https://ntfy.sh) (Android/iOS).
+Adresse des Themas eintragen, z. B. `https://ntfy.sh/energie-<zufall>`, und dasselbe Thema in
+der App abonnieren. Auf ntfy.sh liest jeder mit, der den Themennamen kennt, daher einen
+zufälligen Namen nehmen oder einen eigenen ntfy-Server (dann optional mit Zugangstoken).
+Gesendet wird einmal je Alarm, beim Überschreiten.
+
+- **Alarm erst nach X Sekunden** (Einstellungen → Alarme, Standard 60 s, 0 = sofort): Der Wert
+  muss so lange ununterbrochen über der Schwelle liegen. Kurze Spitzen lösen nichts aus; als
+  Beginn gilt trotzdem der erste Wert über der Schwelle.
+- **Entwarnung** (Einstellungen → Push): Endet ein Alarm, kommt eine Entwarnung. Sie ersetzt
+  die Warnung auf dem Handy (ntfy-Sequenz-ID; braucht einen ntfy-Server ab 2.16 und die
+  Android-App ab 1.22.2 oder die ntfy-Web-App; die iOS-App ist in der ntfy-Doku dafür nicht
+  aufgeführt, dort kommen beide Meldungen. Zum Trennen „Entwarnung ersetzt die Warnung“ aus). Beides lässt sich abschalten.
+  Jeder Alarm hat seine eigene Sequenz: Die Entwarnung ersetzt nur die Warnung desselben
+  Alarms, ein späterer Alarm derselben Quelle erscheint als neue Meldung mit Ton.
+- **Ruhezeit** (von/bis, darf über Mitternacht gehen): In dieser Zeit wird nichts gesendet.
+  Auf Wunsch kommen die verpassten Meldungen danach als eine Sammelmeldung (höchstens 50
+  gemerkt, 15 Zeilen im Text).
+- **Berichte**: Tages- (gestern), Wochen- (Vorwoche Mo–So) und Monatsbericht (Vormonat)
+  sowie der **aktuelle Stand** (heutiger Tag bis zur eingestellten Uhrzeit, jeden Tag, z. B.
+  um 12 Uhr), einzeln einschaltbar, ab einer einstellbaren Uhrzeit, je Zeitraum einmal. Ein neu
+  eingeschalteter Bericht startet mit dem nächsten Zeitraum. Läuft der Server zur Zeit nicht,
+  kommt der Bericht beim nächsten Start. Der aktuelle Stand gilt schon am Tag des Einschaltens. Alle Zeilen sind beschriftet (Hausverbrauch, Kosten
+  mit Netzbezug minus Einspeisung, PV-Ertrag, Autarkie, größte Verbraucher).
+
+## Hochrechnung
+
+Für den laufenden Monat und das laufende Jahr zeigt die Seite eine Kachel „Hochrechnung“:
+Verbrauch und Kosten bis zum Ende, linear mit dem Tagesschnitt bisher. Sie erscheint erst nach
+einigen Tagen im Zeitraum und nicht für Tage und freie Zeiträume.
+
+## CSV-Export
+
+Einstellungen → Export lädt den gewählten Zeitraum als CSV (Semikolon, Dezimalkomma, UTF-8 mit
+BOM, öffnet sich direkt in Excel). Wählbar: Gruppen, Kreise, Hauptphasen, Energie (Haus, Netz,
+PV, Batterie), mit oder ohne Kosten und Preis je kWh, und die Art: Summe des Zeitraums (eine
+Zeile je Eintrag) oder Verlauf (eine Zeile je Zeitabschnitt wie im Diagramm). Direkt auch
+über `/api/export.csv?period=…&anchor=…&parts=groups,energy&costs=1&price=1&mode=series`.
+
+## Anlage, Kalender, Neustart, Info
+
+- **Hilfe** (Knopf „?“ neben dem Zahnrad): Anleitung, Glossar und FAQ, geladen aus
+  `static/help.html`. Neue Funktionen bitte dort mit eintragen.
+- **Installierte Anlage** (Einstellungen → Quellen): PV-Leistung in kWp und Batteriekapazität in
+  kWh. Die PV-Kachel zeigt dann den spezifischen Ertrag (kWh je kWp), die Batterie-Kachel die
+  Kapazität und die Zyklen (entladene kWh geteilt durch Kapazität), der PV-Bericht den Ertrag je
+  kWp.
+- **Energiefluss:** Live-Werte gibt es nur für den heutigen Tag, dort schaltet „Live / Zeitraum“
+  um. Jeder andere Tag, Monat, Jahr und Zeitraum zeigt seine kWh, der Umschalter ist dann
+  ausgeblendet. Die Batterie-Kachel hat in beiden Ansichten dieselbe Größe.
+- **Kalender** des frei gewählten Zeitraums: Samstag und Sonntag sind hell hinterlegt,
+  gesetzliche Feiertage rot (Name als Tooltip). Das Bundesland steht unter Einstellungen → System
+  („Nur bundesweite Feiertage“ ist die Vorgabe). Regional nur teilweise geltende Tage, etwa
+  Mariä Himmelfahrt in Bayern, fehlen.
+- **Server neu starten** (Einstellungen → System): startet das Programm mit denselben
+  Einstellungen neu. Die Seite lädt danach selbst neu. Setzt man `ENERGIE_PIDFILE`, schreibt der
+  Server seine Prozess-Nr. nach jedem Start in diese Datei (`data\start-live.ps1` tut das).
+- **Info** (Einstellungen → Info): Version, letzte Änderung (neueste Quelldatei), Autor, Lizenz
+  (mit Link auf den Lizenztext), Python-Version und Prozess-Nr. (PID).
+  Version, Autor und Lizenz stehen in `energie/about.py`.
+- **Batterie lädt mehr als sie abgibt:** Das ist normal. Gemessen wird auf der Wechselstromseite,
+  und jede Ladung und Entladung verliert etwas im Wechselrichter und in der Batterie, dazu
+  kommt der Eigenverbrauch der Batterie. Ein Verhältnis Entladen zu Laden von 80 bis 90 % über
+  einen Monat ist ein üblicher Wirkungsgrad. Der Monatswechsel kann höchstens eine Kapazität
+  ausmachen. Der **Wirkungsgrad** (entladen ÷ geladen) steht in der Batterie-Kachel, aber nur für
+  Zeiträume ab 7 Tagen mit mindestens 5 kWh Ladung: bei einem einzelnen Tag verfälscht der
+  Ladestand zu Beginn und Ende den Wert, sonst steht dort „–“.
+- **Kennzahlen unter PV und Batterie:** „kWh/kWp“ ist der spezifische Ertrag (PV-Ertrag im
+  Zeitraum geteilt durch die installierte Leistung, zum Vergleich von Anlagen und Monaten).
+  „Zyklen“ sind die entladenen kWh im Zeitraum geteilt durch die Kapazität. Beides rechnet die
+  App aus den Leistungswerten, die sie selbst zu kWh aufsummiert.
+
+## Rechnername (mDNS)
+
+Der Server meldet sich im Heimnetz als `<Name>.local` (Standard `EnergyMonitor`, also z. B.
+`http://EnergyMonitor.local:8097`). Der Name ist unter Einstellungen → System änderbar und gilt
+sofort. Das ist ein kleiner Responder in der Standardbibliothek (UDP 5353, nur IPv4-A-Antwort,
+kein Dienst-Eintrag). Windows, macOS, Linux mit Avahi/systemd-resolved und Android lösen
+`.local` darüber auf. Unter Windows muss die Firewall UDP 5353 eingehend für Python zulassen,
+auf der Linux-VM darf kein anderer Dienst den Port exklusiv belegen.
+
+**Selbstschutz:** Einmal pro Minute fragt der Server seinen eigenen Namen wie ein Client im Netz
+ab. Kommt keine Antwort oder eine andere Adresse als die des Rechners (z. B. nach
+Netzwechsel/Ruhezustand), startet er sich neu, höchstens 3-mal hintereinander. Der Zähler steht
+in der Umgebungsvariable `ENERGIE_MDNS_RESTARTS` und bleibt über den Neustart erhalten. Sobald der
+Name wieder auflösbar ist, wird er auf 0 gesetzt. Nach dem dritten erfolglosen Neustart bleibt
+eine Fehlermeldung im Log, weitere Neustarts gibt es nicht.
+
+## Auto-Update aus GitHub
+
+Einstellungen → System → „Auto-Update aus GitHub“: Repo (`besitzer/name`), Zugriffstoken und der
+Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“ (Tags wie `v1.0.0-rc1`).
+
+- **Auslöser ist ein GitHub-Release** (Tag `vX.Y.Z`), nicht ein Push auf den Hauptzweig. Der Server
+  fragt jede Minute die Release-Liste ab (mit ETag, das zählt nicht gegen das Abruf-Limit).
+- **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
+  „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
+  und geht nur an `api.github.com`.
+- **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
+  `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
+  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, Punkt-Dateien des Repos
+  (`.github` usw.) werden nicht installiert.
+- **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
+  (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
+  `/api/about`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
+  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht.
+- **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
+  `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
+  stürzt die neue Version vor dem ersten Start ab, bleibt er aus. Der Importtest vor dem Tausch
+  fängt das meiste ab.
+- **Release anlegen:** `VERSION` in `energie/about.py` erhöhen, auf GitHub einen Release mit
+  gleichem Tag erstellen (`VERSION = "0.9.1"` ↔ Tag `v0.9.1`; für Vorabversionen „Pre-release“
+  ankreuzen).
+
+## Datensicherung
+
+Einmal täglich (Standard 03:00, Einstellungen → System) entsteht im Backup-Ordner eine Kopie `energie-JJJJMMTT-HHMMSS.db`, erzeugt
+mit dem SQLite-Backup (auch bei laufendem Server konsistent) und mit `quick_check` geprüft.
+Der Ordner ist einstellbar, auch ein Netzlaufwerk (am besten als UNC-Pfad, z. B.
+`\\nas\freigabe\energie`; zugeordnete Laufwerksbuchstaben gelten nur in der eigenen
+Benutzersitzung). Ohne Angabe gilt `backup_dir` der `config.json`, Standard `backups` neben
+der Datenbank. Gesichert wird zuerst lokal und geprüft, dann ins Ziel kopiert. Die jüngsten 14
+bleiben (einstellbar), andere Dateien im Ordner werden nie gelöscht. Verpasst
+der Server die Uhrzeit, läuft die Sicherung beim nächsten Start. Schlägt sie fehl, kommt ein
+Push. „Jetzt sichern“ legt sofort eine an.
+
+Zurückspielen: Server beenden, die gewünschte Kopie über die Datenbankdatei legen, die Dateien
+`<db>-wal` und `<db>-shm` löschen, Server starten. Der Backup-Ordner sollte zusätzlich auf
+einem anderen Datenträger gesichert werden, sonst schützt er nicht vor einem Plattenausfall.
+
+## Verlauf aus Home Assistant übernehmen
+
+Wer vorher schon HA hatte, kann die Vergangenheit aus der HA-Langzeitstatistik nachtragen
+(Stundenmittel aller zugeordneten Leistungssensoren: Vue-Kanäle, Netz, PV, Batterie):
+
+```
+$env:HA_TOKEN = "<Langzeit-Token aus HA → Profil → Sicherheit>"
+python app.py --import-ha            # alles, was HA hat
+python app.py --import-ha --since 2026-01-01
+python app.py --import-ha --ha-db "X:\home-assistant_v2.db"   # ohne Token, direkt aus der Recorder-Datenbank
+```
+
+Aufrufen im Projektordner (dort liegt `app.py`), bei Bedarf mit `$env:ENERGIE_CONFIG` auf die
+verwendete Konfiguration. Beim Import aus der Recorder-Datenbank wird auch der Tageshöchststand
+des Batterie-Ladestands übernommen.
+
+- Die Adresse kommt aus `ha_url` in `config.json` (nur ohne `--ha-db`). Die Quellen-Zuordnung muss vorher in
+  den Einstellungen stehen, denn der Import nutzt dieselben Eingänge und Vorzeichen.
+- Geschrieben wird nur vor dem ersten eigenen Zählerstand, nahtlos angeschlossen. Ein
+  zweiter Lauf ergänzt nur noch Älteres. Vorher wird die Datenbank als
+  `<db>.vor-import-<Datum>` gesichert.
+- Auflösung: Stunden. Bezug und Einspeisung derselben Stunde werden verrechnet.
+- Die Kosten richten sich nach den Preisen mit „gültig ab“. Für alte Zeiträume also die
+  früheren Tarife eintragen.
+
+## Aufbau
+
+- `app.py`: Startpunkt. `energie/`: config, periods, store, collector, analysis, sources, server, notify, alarms, reports, export, backup, mdns, `connectors/` (Konnektor-Typen und Verwaltung).
+- `static/`: Oberfläche als ES-Module ohne Build (`main.js`, `period.js`, `charts.js`, `settings.js`),
+  Chart.js liegt lokal unter `static/vendor/`, funktioniert also offline.
+- Tests: `python -m unittest discover -s tests -t .`
+
+## Hinweise
+
+- Keine Anmeldung. Nur im lokalen Netz betreiben, nicht ins Internet freigeben.
+- Die Preise sind Platzhalter (Standard 0,30 €/kWh), bitte den echten Tarif eintragen.
+
+## Lizenz
+
+Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, Text: [LICENSE](LICENSE) (auch im Programm
+unter Einstellungen → Info → „Lizenztext lesen“). Nutzung nur mit ausdrücklicher Erlaubnis des
+Urhebers, kein Kopieren, Ändern oder Weitergeben.
+
+Fremdcode: nur Chart.js in `static/vendor` (MIT-Lizenz, voller Text im Anhang von
+[LICENSE](LICENSE)). Das Backend nutzt ausschließlich die Python-Standardbibliothek, alles andere
+ist selbst geschrieben.

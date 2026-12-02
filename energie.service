@@ -1,0 +1,18 @@
+[Unit]
+Description=Energie-Monitor (Emporia Vue 3, lokal)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=energie
+WorkingDirectory=/opt/energie-web
+Environment=ENERGIE_CONFIG=/opt/energie-web/config.json
+# Token für die Quelle "ha": in /etc/energie.env als HA_TOKEN=... ablegen (Rechte 600)
+EnvironmentFile=-/etc/energie.env
+ExecStart=/usr/bin/python3 /opt/energie-web/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

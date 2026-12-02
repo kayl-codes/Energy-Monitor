@@ -1,0 +1,279 @@
+<!-- Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE. -->
+<!-- Hilfe-Inhalt: wird von help.js beim ersten Öffnen in den Hilfe-Dialog geladen. -->
+<section id="help-guide" role="tabpanel" class="help">
+  <h3>So arbeitet der Energie-Monitor</h3>
+  <p>Eine Quelle (Home Assistant, ein Testgenerator oder direkt ein Gerät) liefert alle paar Sekunden
+    Leistungswerte in Watt. Der Server rechnet sie laufend zu Kilowattstunden (kWh) auf und
+    speichert jede Minute einen Zählerstand, zur vollen Stunde zusätzlich einen Stundenwert. Der
+    Verbrauch eines Zeitraums ist der Zählerstand am Ende minus der am Anfang, die Kosten sind
+    kWh × Preis. Alles läuft im Server, auch ohne geöffnete Seite: Aufzeichnung, Alarme,
+    Berichte und Datensicherung. Die Webseite zeigt nur an. Es wird kein Internet gebraucht, nur
+    die Push-Meldungen gehen über ntfy (ein eigener ntfy-Server im Haus bleibt ebenfalls lokal).</p>
+
+  <h3>Konnektoren: woher die Werte kommen</h3>
+  <p>Ein <b>Konnektor</b> ist der Anschluss zu einem Gerät oder einer Schnittstelle. Er holt die
+    Daten in der Sprache des Geräts ab und gibt sie in einer einheitlichen Form an den Monitor
+    weiter: benannte Zahlen in Watt (bzw. Prozent beim Ladestand). Der Monitor kümmert sich nur
+    um diese Zahlen. Unter Einstellungen → Konnektoren legst du einen Konnektor an: Typ wählen,
+    Verbindungsdaten eintragen, „Verbindung testen“, speichern. Seine Werte erscheinen dann
+    unter Quellen als <code>kennung:wert</code> und werden wie jeder andere Eingang einer Rolle
+    (Netz, PV, Batterie, Ladestand) zugeordnet.</p>
+
+  <h3>Einrichten: die Reihenfolge</h3>
+  <ol>
+    <li><b>Konnektoren</b> (Einstellungen → Konnektoren), nur wenn Werte nicht von Home Assistant
+      kommen: Gerät anbinden und testen.</li>
+    <li><b>Quellen</b> (Einstellungen → Quellen), nötig: Die Eingänge den Rollen <i>Netz</i>,
+      <i>PV</i>, <i>Batterie</i> und <i>Ladestand</i> zuordnen. Der Wert „Aktuell“ im Dialog zeigt,
+      ob das Vorzeichen stimmt: Netz positiv = Bezug, PV positiv = Erzeugung, Batterie positiv =
+      Entladen. Sonst „Vorzeichen umkehren“. Außerdem die <i>Lage der Vue-Hauptwandler</i>
+      wählen (Unterverteilung oder Netzanschluss) und optional die installierte Anlage
+      (kWp und kWh) eintragen.</li>
+    <li><b>Preise</b>, nötig: Bezugspreis und Einspeisevergütung, jeweils mit „gültig ab“. Eine
+      Preisänderung gilt nicht rückwirkend. Bis dahin rechnet die App mit einem Platzhalter von
+      0,30 €/kWh.</li>
+    <li><b>Kreise</b>: Namen vergeben, Phase prüfen, bei Bedarf einen eigenen Preis oder eine
+      Alarmschwelle (W) setzen.</li>
+    <li><b>Gruppen</b>: Kreise zusammenfassen, z. B. die drei Phasen eines Drehstrom-Verbrauchers.
+      Alles, was in keiner Gruppe ist, erscheint als „Außerhalb der Gruppen“.</li>
+    <li>Optional: <b>Alarme</b> (Verzögerung), <b>Push</b> (Handy-Meldungen, Entwarnung, Ruhezeit,
+      Berichte), <b>System</b> (Rechnername, Bundesland für Feiertage, Datensicherung, Neustart).</li>
+  </ol>
+
+  <h3>Die Ansichten</h3>
+  <ul>
+    <li><b>Übersicht</b>: Kennzahlen, Energiefluss, Hochrechnung.</li>
+    <li><b>Verlauf</b>: Diagramm des Zeitraums (Tag in Watt, Monat und Jahr in kWh). Die Chips
+      blenden Reihen ein und aus, die Auswahl wird gespeichert.</li>
+    <li><b>Gruppen, Phasen, Kreise</b>: Tabellen mit kWh, Kosten und Anteil.</li>
+    <li><b>Alarme</b>: Protokoll aller Überschreitungen. Die Spalte „Push“ zeigt mit zwei
+      Zeichen, ob die Warnung und die Entwarnung gesendet wurden (✓ gesendet, ✗ fehlgeschlagen,
+      - noch nicht gesendet).</li>
+  </ul>
+
+  <h3>Zeitraum wählen</h3>
+  <p>Oben: Tag, Monat, Jahr oder „Zeitraum“ mit frei gewähltem Von- und Bis-Datum. Die Pfeile
+    springen um die Länge des Zeitraums, „Heute“ kehrt zurück. <b>Live-Werte gibt es nur für den
+    heutigen Tag</b>; jeder andere Zeitraum zeigt seine kWh. Im Kalender sind Samstag und
+    Sonntag hell hinterlegt und gesetzliche Feiertage rot.</p>
+
+  <h3>Sichern und Wiederherstellen</h3>
+  <p>Alle Daten liegen in einer einzigen SQLite-Datei. Einmal täglich legt der Server eine
+    geprüfte Kopie im Backup-Ordner an (einstellbar, auch ein Netzlaufwerk). Zurückspielen:
+    Server beenden, die Kopie über die Datenbankdatei legen, die Dateien mit <code>-wal</code> und
+    <code>-shm</code> löschen, Server starten. Die genaue Anleitung steht in der README.</p>
+</section>
+
+<section id="help-glossary" role="tabpanel" class="help" hidden>
+  <dl class="glossary">
+    <dt>Leistung (W, kW)</dt>
+    <dd>Wie viel gerade fließt, ein Momentwert. 1 kW = 1000 W.</dd>
+    <dt>Energie (kWh)</dt>
+    <dd>Leistung über Zeit: 1 kW eine Stunde lang = 1 kWh. Verbrauch und Kosten werden in kWh gerechnet.</dd>
+    <dt>Live / Zeitraum</dt>
+    <dd>„Live“ zeigt die aktuellen Watt (nur für heute). „Zeitraum“ zeigt die kWh des gewählten Zeitraums.</dd>
+    <dt>Konnektor</dt>
+    <dd>Anschluss zu einem Gerät oder einer Schnittstelle (z. B. Shelly). Er übersetzt dessen Daten in
+      die einheitliche Form, die der Monitor erwartet.</dd>
+    <dt>Kennung / Wert (kennung:wert)</dt>
+    <dd>Jeder Konnektor hat eine Kennung, aus dem Namen gebildet (aus „Shelly Büro“ wird
+      <code>shelly-buero</code>). Seine Werte heißen <code>kennung:wert</code>, z. B.
+      <code>shelly-buero:leistung</code>, und werden in den Quellen ausgewählt.</dd>
+    <dt>Pfad und Faktor (HTTP / JSON)</dt>
+    <dd>Der Pfad sagt, wo in der Antwort des Geräts die Zahl steht, z. B. <code>apower</code> oder
+      <code>meters[0].power</code>. Der Faktor rechnet um, z. B. 1000 für kW in W.</dd>
+    <dt>Kreis</dt>
+    <dd>Ein einzelner Messkanal des Emporia Vue, z. B. ein Sicherungskreis.</dd>
+    <dt>Gruppe</dt>
+    <dd>Mehrere Kreise, die zusammengerechnet werden (z. B. die drei Phasen einer Wärmepumpe).</dd>
+    <dt>Hauptphase (L1, L2, L3)</dt>
+    <dd>Der Hauptwandler einer Phase. Er misst alles, was auf dieser Phase hängt.</dd>
+    <dt>Nicht erfasst / Außerhalb der Gruppen</dt>
+    <dd>Der Teil der Hauptphase, der in keinem Kreis (Nicht erfasst) oder in keiner Gruppe
+      (Außerhalb der Gruppen) steckt.</dd>
+    <dt>Unterverteilung / Netzanschluss</dt>
+    <dd>Wo die Vue-Hauptwandler sitzen. In der Unterverteilung messen sie nur einen Teil des
+      Hauses, der Rest erscheint als „außerhalb der Vue“. Am Netzanschluss messen sie das ganze Haus.</dd>
+    <dt>Netzbezug / Einspeisung</dt>
+    <dd>Energie, die aus dem Netz kommt bzw. ins Netz geht.</dd>
+    <dt>Hausverbrauch</dt>
+    <dd>Bezug − Einspeisung + PV + Entladen − Laden: alles, was im Haus verbraucht wurde, egal woher es kam.</dd>
+    <dt>PV-Ertrag</dt>
+    <dd>Erzeugte Energie der Photovoltaik im Zeitraum.</dd>
+    <dt>Eigenverbrauch</dt>
+    <dd>Anteil des PV-Ertrags, der nicht ins Netz ging: (PV − Einspeisung) ÷ PV.</dd>
+    <dt>Autarkie</dt>
+    <dd>Anteil des Hausverbrauchs, der nicht aus dem Netz kam: 1 − Bezug ÷ Hausverbrauch.</dd>
+    <dt>kWp</dt>
+    <dd>Nennleistung der PV-Anlage (Kilowatt-Peak), steht im Datenblatt der Module.</dd>
+    <dt>kWh/kWp (spezifischer Ertrag)</dt>
+    <dd>PV-Ertrag ÷ kWp. Zeigt, wie viel jedes installierte kWp im Zeitraum geliefert hat, und
+      macht Monate und Anlagen vergleichbar.</dd>
+    <dt>Kapazität / Zyklen</dt>
+    <dd>Kapazität: nutzbare kWh der Batterie. Ein Zyklus ist einmal die ganze Kapazität
+      entladen: entladene kWh ÷ Kapazität.</dd>
+    <dt>Wirkungsgrad (Batterie)</dt>
+    <dd>Entladene ÷ geladene kWh. Gemessen auf der Wechselstromseite, also mit allen Verlusten
+      von Wechselrichter und Batterie, üblich sind 80 bis 90 %. Er erscheint erst ab 7 Tagen
+      Zeitraum und 5 kWh Ladung, sonst „–“.</dd>
+    <dt>Ladestand / Höchststand</dt>
+    <dd>Füllstand der Batterie in %. Gespeichert wird je Tag der Höchststand. Vergangene Zeiträume
+      zeigen ihn (bei mehreren Tagen den Durchschnitt).</dd>
+    <dt>Mischpreis</dt>
+    <dd>Bezugskosten ÷ Hausverbrauch. Der PV-Anteil kostet nichts und senkt den Preis je kWh.</dd>
+    <dt>Hochrechnung</dt>
+    <dd>Verbrauch und Kosten bis Monats- oder Jahresende, linear mit dem bisherigen Tagesschnitt.</dd>
+    <dt>Alarm / Schwelle</dt>
+    <dd>Liegt die Leistung eines Kreises oder einer Gruppe länger als die Verzögerung über der
+      Schwelle, beginnt ein Alarm. Er endet mit dem ersten Wert darunter.</dd>
+    <dt>Entwarnung / Ruhezeit</dt>
+    <dd>Entwarnung: Meldung, wenn ein Alarm endet. Ruhezeit: Zeitfenster ohne Push-Meldungen.</dd>
+    <dt>ntfy</dt>
+    <dd>Dienst und App für Push-Meldungen aufs Handy. Der Server schickt an ein „Thema“, das die App abonniert.</dd>
+    <dt>mDNS (Rechnername)</dt>
+    <dd>Der Server meldet sich im Heimnetz als <code>&lt;Name&gt;.local</code>, damit man keine IP-Adresse merken muss. Ist der Name nicht mehr auflösbar, startet sich der Server selbst neu (Prüfung jede Minute, höchstens 3-mal).</dd>
+    <dt>Auto-Update</dt>
+    <dd>Der Server holt neue Versionen selbst aus einem GitHub-Release (Einstellungen → System). Bei einem Fehler stellt er die alte Version wieder her und zeigt oben eine Warnung.</dd>
+    <dt>Release Candidate</dt>
+    <dd>Vorabversion (Tag z. B. <code>v1.0.0-rc1</code>), die erst mit dem Schalter „Auch Release Candidates“ installiert wird.</dd>
+    <dt>PID (Prozess-Nr.)</dt>
+    <dd>Nummer, unter der das Betriebssystem den laufenden Server führt. Nötig, um ihn gezielt zu beenden.</dd>
+  </dl>
+</section>
+
+<section id="help-faq" role="tabpanel" class="help" hidden>
+  <details>
+    <summary>Wie binde ich einen Shelly oder ein anderes Gerät an?</summary>
+    <p>Einstellungen → Konnektoren → „Konnektor hinzufügen“, Typ „HTTP / JSON (allgemein)“. Bei einem
+      Shelly Gen2 z. B. die Adresse <code>http://&lt;IP&gt;/rpc/Switch.GetStatus?id=0</code> und den Wert
+      <code>apower</code>, bei Gen1 <code>http://&lt;IP&gt;/status</code> und <code>meters[0].power</code>.
+      „Verbindung testen“ zeigt, was das Gerät liefert. Danach unter Quellen dem Eingang
+      eine Rolle zuordnen.</p>
+  </details>
+  <details>
+    <summary>Wie binde ich den SMA Energy Meter an?</summary>
+    <p>Einstellungen → Konnektoren → Typ „SMA Energy Meter / Home Manager 2.0 (Speedwire)“. Ohne
+      weitere Angaben speichern und „Verbindung testen“. Der Zähler sendet an alle im Netz, es
+      braucht keine Anmeldung. Danach unter Quellen <code>kennung:grid</code> als Netz zuordnen.
+      Bezug ist positiv, „Vorzeichen umkehren“ ist dann nicht nötig. Kommt nichts an: Rechner im
+      selben Netz wie der Zähler? Windows-Firewall: UDP 9522 eingehend für Python erlauben.</p>
+  </details>
+  <details>
+    <summary>Wie lese ich den Emporia Vue 3 direkt, ohne Home Assistant?</summary>
+    <p>Im Vue muss in der ESPHome-Konfiguration <code>web_server:</code> aktiv sein (danach einmal neu
+      installieren). Dann: Einstellungen → Konnektoren → Kategorie „Energy Meter“ → „Emporia Vue 3
+      (ESPHome web_server)“, Adresse des Vue eintragen (Rechnername oder IP), „Verbindung testen“ und
+      speichern. Die Sensornamen müssen zur ESPHome-Konfiguration passen (Vorgabe „Circuit 1 Power“ und
+      „Phase L1 Power“). Danach unter Quellen bei „Woher kommen die Kreise und Hauptphasen des Vue?“
+      diesen Konnektor wählen und speichern. Bis dahin liefert weiter Home Assistant.</p>
+  </details>
+  <details>
+    <summary>Wie binde ich die sonnenBatterie an?</summary>
+    <p>Einstellungen → Konnektoren → Kategorie „Batterie“ → „sonnenBatterie (lokale JSON-API)“, IP der
+      Batterie eintragen, „Verbindung testen“, speichern. Weitere Werte: Netzfrequenz, Spannungen, Restenergie. Danach unter Quellen <code>kennung:battery</code>
+      bei Batterie (Entladen positiv, Laden negativ, „Vorzeichen umkehren“ aus) und
+      <code>kennung:soc</code> beim Ladestand zuordnen. Meldet die Batterie „Unauthorized“, ist die lokale
+      Schnittstelle freizugeben bzw. ein Auth-Token einzutragen.</p>
+  </details>
+  <details>
+    <summary>Wie hole ich Werte aus Home Assistant?</summary>
+    <p>In Home Assistant unter Profil → Sicherheit ein „Langlebiges Zugriffstoken“ erstellen. Dann
+      Einstellungen → Konnektoren → Kategorie „Smart-Home-Zentrale“ → „Home Assistant (REST)“, Adresse
+      (z. B. <code>http://homeassistant.local:8123</code>) und Token eintragen und je Wert einen Namen und
+      die Entität, z. B. <code>sensor.sma_energy_meter_grid_power</code>. Die Werte erscheinen unter Quellen
+      als <code>kennung:name</code>. Vorzeichen und Einheit übernimmt die App so, wie HA sie meldet:
+      meldet HA kW, Faktor 1000 eintragen; hat die Entität das umgekehrte Vorzeichen, dort
+      „Vorzeichen umkehren“ wählen.</p>
+  </details>
+  <details>
+    <summary>Wie binde ich einen Deye-Wechselrichter an?</summary>
+    <p>Voraussetzung ist der WLAN-Logger-Stick im Wechselrichter (Solarman). Einstellungen → Konnektoren →
+      Kategorie „Wechselrichter“ → „Deye Hybrid-Wechselrichter (Solarman-Logger oder RS485-Gateway)“. Eintragen: die
+      IP-Adresse des Loggers (aus dem Router), die zehnstellige Seriennummer des Loggers (steht auf dem Stick
+      und in der Solarman-App, nicht die des Wechselrichters; eine Nummer mit Buchstaben wie „D…“
+      gehört zu einem Logger, der sich lokal vermutlich nicht auslesen lässt) und das Modell. Hochvolt-Geräte wie das
+      SUN-25K-SG01HP3 brauchen das Modell „Hochvolt 3-phasig (SG01HP3)“; sie liefern auch <code>pv3</code>
+      und <code>pv4</code>. Das Niedervolt-Modell würde dort um den Faktor 10 zu kleine Leistungen zeigen.
+      „Verbindung testen“ zeigt
+      PV, Batterie, Ladestand, Netz und Verbrauch. Danach unter Quellen zuordnen: <code>kennung:pv</code>,
+      <code>kennung:battery</code>, <code>kennung:soc</code> und <code>kennung:grid</code>. Der Logger
+      lässt nur eine Verbindung gleichzeitig zu: Solarman-App oder Home Assistant parallel können die
+      Abfrage stören. Ein Abfrage-Intervall ab 10 Sekunden ist sinnvoll. Prüfe nach dem ersten Einrichten
+      die Vorzeichen: Beim Laden der Batterie muss <code>battery</code> negativ sein, beim Netzbezug
+      <code>grid</code> positiv, sonst bei der Zuordnung „Vorzeichen umkehren“ wählen.</p>
+    <p>Neuere Logger (Modul „DYDA_WiBLE“, Seriennummer mit „D…“) bieten Solarman lokal vermutlich nicht an.
+      Dann liest ein RS485-zu-WLAN/LAN-Gateway (z. B. Elfin EW11A oder USR-DR164) am RS485-Anschluss des
+      Wechselrichters dieselben Register. Im Konnektor bei „Verbindung“ den Gateway-Modus wählen und die
+      IP-Adresse des Gateways eintragen; die Seriennummer entfällt. Im Gateway: 9600 Baud, 8N1, TCP-Server
+      auf Port 502 und entweder die Umsetzung Modbus RTU ↔ TCP (dann „Modbus TCP“) oder die Durchleitung
+      ohne Umsetzung (dann „RTU über TCP“). Am Wechselrichter muss die RS485-Schnittstelle auf 9600 Baud
+      und die Modbus-Adresse auf 1 stehen. Das Gateway braucht eine eigene Stromversorgung (5–36 V),
+      der RS485-Anschluss liefert keine.</p>
+  </details>
+  <details>
+    <summary>Der Konnektor zeigt einen Fehler oder „–“ statt eines Werts.</summary>
+    <p>„Keine Verbindung“: Adresse, Port und Netz prüfen. „HTTP 401“: Benutzer und Passwort oder Token
+      eintragen. „… nicht in der Antwort“: Der Pfad stimmt nicht. Die Antwort des Geräts im Browser
+      öffnen und den Pfad dort nachsehen. „keine Zahl“: Der Pfad zeigt auf Text statt auf eine
+      Zahl. Werte, die älter als 15 Sekunden (mindestens das Dreifache des Abfrage-Intervalls) sind,
+      zählen als fehlend.</p>
+  </details>
+  <details>
+    <summary>Braucht der Energie-Monitor Internet?</summary>
+    <p>Nein. Die Webseite, die Diagramme und die Datenbank sind lokal. Nur Push-Meldungen laufen
+      über ntfy; bei ntfy.sh ist das das Internet, bei einem eigenen ntfy-Server im Haus nicht.</p>
+  </details>
+  <details>
+    <summary>Warum nimmt die Batterie mehr auf, als sie abgibt?</summary>
+    <p>Das ist normal. Jede Ladung und Entladung verliert Energie im Wechselrichter und in der
+      Batterie, dazu kommt ihr Eigenverbrauch. Entladen ÷ Laden von 80 bis 90 % über einen Monat
+      ist ein üblicher Wirkungsgrad. Der Monatswechsel kann höchstens eine Batteriekapazität
+      ausmachen, nicht mehr.</p>
+  </details>
+  <details>
+    <summary>Warum steht beim Wirkungsgrad „–“?</summary>
+    <p>Er wird nur für Zeiträume ab 7 Tagen mit mindestens 5 kWh Ladung angezeigt. Bei einem
+      einzelnen Tag verfälscht der Ladestand zu Beginn und Ende die Zahl. Nach einem
+      Programm-Update muss der Server außerdem einmal neu gestartet werden.</p>
+  </details>
+  <details>
+    <summary>Warum gibt es Live-Werte nur für heute?</summary>
+    <p>Live bedeutet „jetzt“. Für jeden anderen Tag, Monat oder Zeitraum zeigt der Energiefluss
+      die kWh dieses Zeitraums.</p>
+  </details>
+  <details>
+    <summary>Die Summe der Kreise passt nicht zur Hauptphase. Ist das ein Fehler?</summary>
+    <p>Nein. Die Hauptphase misst alles auf der Phase, die Kreise nur das, was ein Wandler
+      erfasst. Die Differenz heißt „Nicht erfasst“ (z. B. Licht, das an keinem Kreis hängt oder
+      sich zwischen den Phasen verteilt).</p>
+  </details>
+  <details>
+    <summary>Ich habe keine Push-Meldung bekommen.</summary>
+    <p>Prüfen: Einstellungen → Push, Adresse eingetragen? „Test senden“ ausprobieren. Liegt der
+      Alarm in der Ruhezeit? Dann kommt er (je nach Einstellung) erst danach. In der Alarm-Tabelle
+      zeigt die Spalte „Push“, ob der Server gesendet hat. Die Entwarnung ersetzt die Warnung nur,
+      wenn ntfy-Server (ab 2.16) und App das unterstützen. Auf iOS kommen beide Meldungen.</p>
+  </details>
+  <details>
+    <summary>Was passiert, wenn der Server oder die Quelle ausfällt?</summary>
+    <p>Lücken über 60 Sekunden zählen nur 60 Sekunden, damit ein Ausfall nicht hochgerechnet
+      wird. Die Daten davor bleiben unverändert. Berichte und Datensicherung, die in die
+      Ausfallzeit fielen, werden beim nächsten Start nachgeholt.</p>
+  </details>
+  <details>
+    <summary>Wo liegen meine Daten, und wie sichere ich sie?</summary>
+    <p>In einer SQLite-Datei (bei dir <code>data\live.db</code>). Einstellungen → System → Datensicherung
+      legt täglich eine geprüfte Kopie an. Der Ordner sollte auf einem anderen Datenträger oder
+      Netzlaufwerk liegen, sonst schützt er nicht vor einem Plattenausfall.</p>
+  </details>
+  <details>
+    <summary>Nach einem Update fehlen Funktionen oder zeigen „undefined“.</summary>
+    <p>Die Webseite wird sofort neu geladen, der Server aber nicht. Er muss einmal neu gestartet
+      werden: Einstellungen → System → „Server neu starten“ (oder das Startskript).</p>
+  </details>
+  <details>
+    <summary>Darf ich das Programm weitergeben?</summary>
+    <p>Nein, es gilt „Alle Rechte vorbehalten“. Der Lizenztext steht unter Einstellungen → Info
+      → „Lizenztext lesen“.</p>
+  </details>
+</section>

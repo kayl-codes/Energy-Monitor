@@ -1,0 +1,391 @@
+import io
+import os
+import shutil
+import tarfile
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from energie import updater
+from energie.server import App
+from energie.updater import (
+    FAILED_FILE,
+    MARKER_FILE,
+    STATE_DIR,
+    InstallError,
+    UpdateError,
+    UpdateWatcher,
+    clean_repo,
+    extract,
+    install,
+    pick_release,
+    read_json,
+    startup_guard,
+    validate,
+    version_key,
+    write_json,
+)
+
+NEW_TAG = "v0.9.1"
+
+
+def release(tag, prerelease=False, draft=False):
+    return {"tag_name": tag, "prerelease": prerelease, "draft": draft}
+
+
+class VersionTest(unittest.TestCase):
+    def test_order_release_candidate_before_release(self):
+        keys = [version_key(t) for t in ("v1.0.0-rc1", "v1.0.0", "v1.0.1", "0.9.0")]
+        self.assertEqual(sorted(keys), [keys[3], keys[0], keys[1], keys[2]])
+        self.assertLess(version_key("v1.0.0-rc1"), version_key("v1.0.0-rc2"))
+        self.assertLess(version_key("v0.9.9"), version_key("v0.10.0"))
+
+    def test_no_version_gives_none(self):
+        for tag in ("latest", "v1", "v1.2.3.4", "v1.2.3-beta", "", None):
+            self.assertIsNone(version_key(tag))
+
+    def test_pick_newest_release_only(self):
+        rels = [
+            release("v0.9.1"),
+            release("v0.9.3"),
+            release("v0.9.2"),
+            release("v0.8.0"),
+        ]
+        self.assertEqual(pick_release(rels, "0.9.0", False)["tag_name"], "v0.9.3")
+        self.assertIsNone(pick_release(rels, "0.9.3", False))
+
+    def test_candidates_need_switch(self):
+        rels = [release("v1.0.0-rc1", True), release("v0.9.1")]
+        self.assertEqual(pick_release(rels, "0.9.0", False)["tag_name"], "v0.9.1")
+        self.assertEqual(pick_release(rels, "0.9.0", True)["tag_name"], "v1.0.0-rc1")
+
+    def test_prerelease_flag_counts_even_without_rc_in_tag(self):
+        self.assertIsNone(
+            pick_release([release("v0.9.1", prerelease=True)], "0.9.0", False)
+        )
+
+    def test_drafts_failed_and_foreign_tags_are_skipped(self):
+        rels = [release("v0.9.2", draft=True), release("v0.9.1"), release("nightly")]
+        self.assertEqual(pick_release(rels, "0.9.0", True)["tag_name"], "v0.9.1")
+        self.assertIsNone(pick_release(rels, "0.9.0", True, skip="v0.9.1"))
+
+    def test_repo_validation(self):
+        self.assertEqual(
+            clean_repo(" kayl-codes/Energy-Monitor "), "kayl-codes/Energy-Monitor"
+        )
+        self.assertEqual(clean_repo(""), "")
+        for bad in ("nur-name", "a/b/c", "https://github.com/a/b", "a/b c"):
+            with self.assertRaises(ValueError):
+                clean_repo(bad)
+
+
+def make_archive(path, files, root="owner-repo-abc123"):
+    with tarfile.open(path, "w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(f"{root}/{name}" if root else name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+def program(version, extra=None):
+    files = {
+        "app.py": "import energie.about\n",
+        "energie/__init__.py": "",
+        "energie/about.py": f'VERSION = "{version}"\n',
+        "static/index.html": f"<p>{version}</p>",
+    }
+    return {**files, **(extra or {})}
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = os.path.join(self.tmp, "app")
+        os.makedirs(os.path.join(self.app, "data"))
+        self.put(self.app, program("0.9.0"))
+        self.put(
+            self.app, {"config.json": "{}", "data/energie.db": "DB", "old_only.py": "x"}
+        )
+
+    @staticmethod
+    def put(base, files):
+        for name, text in files.items():
+            path = os.path.join(base, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def read(self, rel):
+        with open(os.path.join(self.app, *rel.split("/")), encoding="utf-8") as fh:
+            return fh.read()
+
+    def archive(self, files, root="owner-repo-abc123"):
+        path = os.path.join(self.tmp, "release.tar.gz")
+        make_archive(path, files, root)
+        return path
+
+
+class InstallTest(TempDirTest):
+    def test_install_swaps_program_and_keeps_data_and_config(self):
+        install(self.archive(program(NEW_TAG.lstrip("v"))), self.app, NEW_TAG)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.read("data/energie.db"), "DB")
+        self.assertEqual(self.read("config.json"), "{}")
+        self.assertFalse(os.path.exists(os.path.join(self.app, "old_only.py")))
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
+        self.assertFalse(
+            [
+                n
+                for n in os.listdir(os.path.join(self.app, STATE_DIR))
+                if n.startswith("new-")
+            ]
+        )
+
+    def test_version_must_match_tag(self):
+        with self.assertRaises(InstallError) as ctx:
+            install(self.archive(program("0.9.5")), self.app, NEW_TAG)
+        self.assertIn("passt nicht", str(ctx.exception))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_syntax_error_is_rejected_before_swap(self):
+        files = program("0.9.1", {"energie/broken.py": "def (:\n"})
+        with self.assertRaises(InstallError):
+            install(self.archive(files), self.app, NEW_TAG)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_import_error_is_rejected_before_swap(self):
+        files = program("0.9.1", {"app.py": "import gibt_es_nicht\n"})
+        with self.assertRaises(InstallError) as ctx:
+            install(self.archive(files), self.app, NEW_TAG)
+        self.assertIn("Importtest", str(ctx.exception))
+
+    def test_archive_without_program_is_rejected(self):
+        with self.assertRaises(InstallError):
+            install(self.archive({"README.md": "x"}), self.app, NEW_TAG)
+
+    def test_path_traversal_and_links_are_rejected(self):
+        for name in ("../evil.py", "/abs.py"):
+            path = os.path.join(self.tmp, "bad.tar.gz")
+            make_archive(path, {name: "x"}, root="")
+            with self.assertRaises(InstallError):
+                extract(path, os.path.join(self.tmp, "out"))
+        link = os.path.join(self.tmp, "link.tar.gz")
+        with tarfile.open(link, "w:gz") as tar:
+            info = tarfile.TarInfo("root/l")
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(info)
+        with self.assertRaises(InstallError):
+            extract(link, os.path.join(self.tmp, "out2"))
+
+    def test_corrupt_archive_is_rejected(self):
+        path = os.path.join(self.tmp, "x.tar.gz")
+        with open(path, "wb") as fh:
+            fh.write(b"kein archiv")
+        with self.assertRaises(InstallError):
+            install(path, self.app, NEW_TAG)
+
+    def test_dotfiles_of_the_release_are_not_installed(self):
+        files = program("0.9.1", {".github/workflows/ci.yml": "x", ".gitignore": "x"})
+        install(self.archive(files), self.app, NEW_TAG)
+        self.assertFalse(os.path.exists(os.path.join(self.app, ".github")))
+        self.assertFalse(os.path.exists(os.path.join(self.app, ".gitignore")))
+
+    def test_failed_swap_restores_everything(self):
+        real_move = shutil.move
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) == 4:  # mitten im Einspielen
+                raise OSError("gesperrt")
+            return real_move(src, dst)
+
+        with (
+            mock.patch("energie.updater.shutil.move", flaky),
+            self.assertRaises(InstallError),
+        ):
+            install(self.archive(program("0.9.1")), self.app, NEW_TAG)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
+        self.assertEqual(self.read("data/energie.db"), "DB")
+
+    def test_validate_returns_without_pycache_left(self):
+        tree = os.path.join(self.tmp, "tree")
+        self.put(tree, program("0.9.1"))
+        validate(tree, NEW_TAG)
+        left = [d for _r, dirs, _f in os.walk(tree) for d in dirs if d == "__pycache__"]
+        self.assertEqual(left, [])
+
+
+class RollbackTest(TempDirTest):
+    def installed(self):
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
+
+    def test_first_starts_are_counted_and_keep_new_version(self):
+        self.installed()
+        self.assertFalse(startup_guard(self.app))
+        self.assertFalse(startup_guard(self.app))
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_third_start_without_confirmation_rolls_back(self):
+        self.installed()
+        startup_guard(self.app)
+        startup_guard(self.app)
+        self.assertTrue(startup_guard(self.app))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
+        self.assertEqual(self.read("data/energie.db"), "DB")
+        state = os.path.join(self.app, STATE_DIR)
+        self.assertEqual(read_json(os.path.join(state, FAILED_FILE))["tag"], NEW_TAG)
+        self.assertFalse(os.path.exists(os.path.join(state, MARKER_FILE)))
+        self.assertFalse(startup_guard(self.app))  # danach keine Marke mehr
+
+    def test_no_marker_means_nothing_to_do(self):
+        self.assertFalse(startup_guard(self.app))
+
+
+class FakeStore:
+    def __init__(self):
+        self.data = {}
+
+    def json_setting(self, key, default):
+        return self.data.get(key, default)
+
+    def set_json_setting(self, key, value):
+        self.data[key] = value
+
+
+class WatcherTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.store = FakeStore()
+        self.restarts = []
+        self.healthy = True
+        self.watcher = UpdateWatcher(
+            self.store, self.app, lambda: self.restarts.append(1), lambda: self.healthy
+        )
+        self.watcher.save(
+            {"enabled": True, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
+        )
+        self.fetches = []
+        self.releases = [release(NEW_TAG)]
+
+        def fetch(repo, token, etag=None):
+            self.fetches.append((repo, token, etag))
+            return self.releases, "etag-1"
+
+        def fake_download(_repo, tag, _token, target):
+            make_archive(target, program(tag.lstrip("v")))
+
+        for name, fn in (("fetch_releases", fetch), ("download", fake_download)):
+            patcher = mock.patch(f"energie.updater.{name}", fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_new_release_is_installed_and_restart_requested(self):
+        self.watcher.tick()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertTrue(self.watcher.status()["pending"])
+
+    def test_installed_version_is_confirmed_when_server_answers(self):
+        self.watcher.tick()
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(self.watcher.status()["pending"])
+
+    def test_unhealthy_new_version_is_rolled_back_after_three_ticks(self):
+        self.watcher.tick()
+        self.healthy = False
+        self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(len(self.restarts), 2)
+        self.assertIn(NEW_TAG, self.watcher.warning())
+
+    def test_failed_release_is_not_tried_again(self):
+        self.releases = [release("v0.9.1")]
+        with mock.patch("energie.updater.install", side_effect=InstallError("kaputt")):
+            self.watcher.tick()
+        self.assertEqual(self.restarts, [])
+        self.assertIn("kaputt", self.watcher.warning())
+        with mock.patch("energie.updater.install") as again:
+            self.watcher.tick()
+        again.assert_not_called()
+
+    def test_newer_release_after_failure_is_tried(self):
+        updater.mark_failed(self.app, "v0.9.1", "kaputt")
+        self.releases = [release("v0.9.1"), release("v0.9.2")]
+        self.watcher.tick()
+        self.assertIn("0.9.2", self.read("energie/about.py"))
+
+    def test_disabled_does_not_check(self):
+        self.watcher.save({"enabled": False})
+        self.watcher.tick()
+        self.assertEqual(self.fetches, [])
+
+    def test_manual_run_works_when_disabled_and_ignores_etag(self):
+        self.watcher.save({"enabled": False})
+        self.watcher.run(force=True)
+        self.assertEqual(self.fetches[0][2], None)
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_network_errors_warn_only_after_repeats_and_clear_again(self):
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ):
+            for _ in range(updater.ERROR_WARN_AFTER):
+                self.assertIsNone(self.watcher.warning())
+                with self.assertRaises(UpdateError):
+                    self.watcher.run()
+            self.assertIn("kein Netz", self.watcher.warning())
+        self.releases = []
+        self.watcher.run()
+        self.assertIsNone(self.watcher.warning())
+
+    def test_etag_is_sent_and_304_reuses_last_list(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.run()
+        self.assertEqual(self.fetches[-1][2], None)
+        self.watcher.run()
+        self.assertEqual(self.fetches[-1][2], "etag-1")
+
+    def test_rc_switch_applies_to_cached_list(self):
+        self.releases = [release("v1.0.0-rc1", True)]
+        self.watcher.run()
+        self.assertEqual(self.restarts, [])
+        self.watcher.save({"rc": True})
+        self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_token_is_never_reported_and_kept_when_empty(self):
+        self.assertTrue(self.watcher.status()["token_set"])
+        self.assertNotIn("T0K", repr(self.watcher.status()))
+        self.watcher.save({"repo": "kayl-codes/Energy-Monitor", "token": ""})
+        self.assertEqual(self.store.data["update"]["token"], "T0K")
+        self.watcher.save({"enabled": False, "clear_token": True})
+        self.assertFalse(self.watcher.status()["token_set"])
+
+    def test_enabling_needs_repo_and_token(self):
+        fresh = UpdateWatcher(FakeStore(), self.app, lambda: None, lambda: True)
+        with self.assertRaises(ValueError):
+            fresh.save({"enabled": True, "repo": "a/b"})
+
+    def test_app_reports_update_warning(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt")
+        app = SimpleNamespace(mdns_watchdog=None, updater=self.watcher)
+        self.assertEqual(len(App.warnings(app)), 1)
+
+
+class JsonTest(TempDirTest):
+    def test_garbage_json_reads_as_none(self):
+        path = os.path.join(self.tmp, "x.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[1]")
+        self.assertIsNone(read_json(path))
+        write_json(path, {"a": 1})
+        self.assertEqual(read_json(path), {"a": 1})

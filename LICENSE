@@ -1,0 +1,68 @@
+Energie-Monitor
+Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten.
+
+Diese Software (Quelltext, Programmdateien, Oberfläche, Dokumentation und alle Teile davon,
+ausgenommen die unten genannten Fremdkomponenten) ist urheberrechtlich geschützt. Es wird
+keine Lizenz gewährt, außer der ausdrücklich unten beschriebenen.
+
+1. Nutzungserlaubnis
+   Nutzen darf die Software nur, wem der Urheber (kayl-codes) die Nutzung ausdrücklich erlaubt
+   hat (Lizenznehmer). Die Erlaubnis ist persönlich, nicht übertragbar, nicht unterlizenzierbar
+   und gilt nur für den eigenen, nicht gewerblichen Gebrauch an der vom Urheber benannten
+   Anlage. Sie kann vom Urheber jederzeit widerrufen werden.
+
+2. Verbote
+   Ohne vorherige schriftliche Zustimmung des Urhebers ist es untersagt,
+   a) die Software oder Teile davon zu kopieren, zu vervielfältigen, zu verbreiten, weiterzugeben,
+      zu veröffentlichen, öffentlich zugänglich zu machen oder Dritten zur Nutzung zu überlassen,
+      auch nicht als Dienstleistung (Hosting) oder als Teil eines anderen Produkts;
+   b) die Software zu verändern, zu bearbeiten, zu übersetzen oder daraus abgeleitete Werke zu
+      erstellen oder zu verwenden;
+   c) Urheberrechts-, Autoren- und Lizenzhinweise sowie Lizenz- oder Freischaltprüfungen zu
+      entfernen, zu verändern, zu umgehen oder unwirksam zu machen;
+   d) Lizenzschlüssel, Lizenzdateien oder deren Prüfverfahren nachzubauen, zu fälschen oder
+      weiterzugeben;
+   e) die Software oder ihren Quelltext zum Training oder zur Verbesserung von Verfahren des
+      maschinellen Lernens oder zum Aufbau eines vergleichbaren Produkts zu verwenden.
+   Zwingende gesetzliche Rechte (z. B. §§ 69d, 69e UrhG) bleiben unberührt.
+
+3. Eigentum
+   Alle Rechte an der Software, auch an künftigen Änderungen und Erweiterungen, verbleiben beim
+   Urheber. Eine Mitteilung des Quelltextes an den Lizenznehmer überträgt keine Rechte.
+
+4. Fremdkomponenten
+   Die Datei static/vendor/chart.umd.js ist Chart.js (c) Chart.js Contributors und steht unter
+   der MIT-Lizenz; ihr Lizenzhinweis steht am Dateianfang und muss erhalten bleiben. Für diese
+   Komponente gilt allein die MIT-Lizenz.
+
+5. Haftung
+   Die Software wird ohne Mängelgewähr und ohne Zusicherung der Eignung für einen bestimmten
+   Zweck überlassen. Die Haftung ist, soweit gesetzlich zulässig, auf Vorsatz und grobe
+   Fahrlässigkeit beschränkt. Zählerstände, Kosten und Alarme sind Hilfen und ersetzen weder
+   Zähler noch Abrechnungen noch Schutzeinrichtungen.
+
+6. Verstöße
+   Wer gegen diese Bedingungen verstößt, verliert die Nutzungserlaubnis sofort und haftet nach
+   den gesetzlichen Vorschriften (u. a. Unterlassung und Schadensersatz).
+
+----------------------------------------------------------------------------------------------
+Anhang: Lizenztext der Fremdkomponente Chart.js (static/vendor/chart.umd.js)
+
+The MIT License (MIT)
+
+Copyright (c) 2014-2024 Chart.js Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -1,0 +1,171 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Lokale Energie-Webseite für den Emporia Vue 3 – Startpunkt.
+
+Liest die Leistung je Kanal (Testwerte, Home Assistant oder Push), integriert sie zu
+kWh und speichert die Zählerstände in SQLite. Nur Python-Standardbibliothek.
+Die Logik liegt im Paket 'energie'.
+"""
+
+import argparse
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from energie.alarms import AlarmMonitor
+from energie.backup import BackupManager, BackupScheduler
+from energie.collector import Collector
+from energie.config import load_config
+from energie.connectors import ConnectorManager
+from energie.ha_import import open_statistics, run_import
+from energie.mdns import DEFAULT_HOSTNAME, MdnsResponder, MdnsWatchdog
+from energie.notify import Notifier
+from energie.reports import ReportScheduler
+from energie.server import App, make_handler
+from energie.sources import make_reader
+from energie.store import Store
+from energie.updater import UpdateWatcher, startup_guard
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+LOG = logging.getLogger("energie")
+
+
+def import_ha(store, cfg, args):
+    """Stundenwerte aus der HA-Statistik nachtragen und Ergebnis ausgeben."""
+    # Datum in Ortszeit, wie die Zeiträume der Oberfläche
+    since = (
+        int(time.mktime(time.strptime(args.since, "%Y-%m-%d"))) if args.since else None
+    )
+    summary = run_import(store, cfg, open_statistics(cfg, args.ha_db), since)
+    if not summary:
+        LOG.info("Nichts zu importieren")
+        return
+    for key, (hours, first, kwh) in sorted(summary.items()):
+        LOG.info(
+            "%-14s %6d Stunden ab %s, %10.2f kWh",
+            key,
+            hours,
+            time.strftime("%d.%m.%Y %H:%M", time.localtime(first)),
+            kwh,
+        )
+
+
+def write_pidfile():
+    """Prozess-Nr. für Start-/Stopp-Skripte (nur wenn ENERGIE_PIDFILE gesetzt ist)."""
+    path = os.environ.get("ENERGIE_PIDFILE")
+    if path:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+
+
+def respawn():
+    """Das Programm mit denselben Argumenten neu starten (beendet diesen Prozess)."""
+    args = [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
+    if os.name == "nt":  # execv würde dort nur einen neuen Prozess starten
+        subprocess.Popen(args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang
+        os._exit(0)
+    os.execv(sys.executable, args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang
+
+
+def restart_process(server, mdns):
+    """Port freigeben und das Programm mit denselben Argumenten neu starten."""
+    LOG.info("Neustart")
+    server.server_close()
+    mdns.stop()
+    respawn()
+
+
+def server_answers(port):
+    """True, wenn der eigene Server auf Port `port` antwortet (Bestätigung nach Update)."""
+    url = f"http://127.0.0.1:{port}/api/about"  # NOSONAR S5332: nur Loopback
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return resp.status == 200
+    except OSError:
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Energie-Monitor")
+    parser.add_argument(
+        "--import-ha",
+        action="store_true",
+        help="Stundenwerte aus der Home-Assistant-Statistik nachtragen und beenden",
+    )
+    parser.add_argument("--since", help="Import ab Datum JJJJ-MM-TT (Standard: alles)")
+    parser.add_argument(
+        "--ha-db",
+        help="Recorder-Datenbank home-assistant_v2.db direkt lesen (statt API mit Token)",
+    )
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
+    if not args.import_ha and startup_guard(BASE_DIR):
+        respawn()
+    cfg = load_config(
+        os.environ.get("ENERGIE_CONFIG", os.path.join(BASE_DIR, "config.json")),
+        BASE_DIR,
+    )
+    store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+    if args.import_ha:
+        import_ha(store, cfg, args)
+        return
+    connectors = ConnectorManager(store)
+    collector = Collector(
+        store,
+        make_reader(cfg),
+        cfg["channels"],
+        cfg["poll_seconds"],
+        cfg["retention_days"],
+        connectors,
+    )
+    notifier = Notifier(store)
+    alarms = AlarmMonitor(store)
+    alarms.on_open = notifier.alarm
+    alarms.on_close = notifier.cleared
+    collector.on_live = alarms.check
+    connectors.start()
+    collector.start()
+    backup = BackupManager(store, cfg["backup_dir"], notifier)
+    mdns = MdnsResponder(
+        store.json_setting("system", {}).get("hostname", DEFAULT_HOSTNAME)
+    )
+    app = App(store, collector, cfg, alarms, notifier, backup, mdns)
+    ReportScheduler(app, notifier, store).start()
+    BackupScheduler(backup).start()
+    mdns.start()
+    server = ThreadingHTTPServer(
+        ("0.0.0.0", cfg["port"]), make_handler(app, STATIC_DIR)
+    )  # NOSONAR S5332: nur lokales Netz, kein TLS vorgesehen
+    restarting = threading.Event()
+
+    def request_restart():
+        restarting.set()
+        threading.Timer(0.5, server.shutdown).start()  # erst die Antwort ausliefern
+
+    app.restart = request_restart
+    app.mdns_watchdog = MdnsWatchdog(mdns, request_restart)
+    app.mdns_watchdog.start()
+    app.updater = UpdateWatcher(
+        store, BASE_DIR, request_restart, lambda: server_answers(cfg["port"])
+    )
+    app.updater.start()
+    write_pidfile()
+    LOG.info("Energie-Monitor auf Port %s, Quelle: %s", cfg["port"], cfg["source"])
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        LOG.info("Beendet")
+    if restarting.is_set():
+        restart_process(server, mdns)
+
+
+if __name__ == "__main__":
+    main()

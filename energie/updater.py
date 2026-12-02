@@ -1,0 +1,537 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Selbst-Update aus GitHub-Releases (auch aus einem privaten Repo).
+
+Ablauf: Jede Minute fragt der Server die Release-Liste des Repos ab (ETag, kostet kein
+Abruf-Limit). Gibt es ein neueres Release (Tag wie `v0.9.1`, mit Schalter auch `v1.0.0-rc1`),
+lädt er das Archiv, prüft es in einem Zwischenordner (Dateien, Version, Syntax, Import), tauscht
+die Programmdateien aus, merkt sich die alte Fassung und startet neu. `data/` und `config.json`
+bleiben unberührt.
+
+Rückfall: Läuft die neue Version nicht an (mehr als zwei Starts ohne Bestätigung) oder
+antwortet sie nach dem Start nicht, stellt der Server die gesicherte alte Fassung wieder her.
+Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
+"""
+
+import compileall
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .about import VERSION
+
+LOG = logging.getLogger("energie")
+
+API = "https://api.github.com"
+SETTING_KEY = "update"
+REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+TAG_PATTERN = re.compile(r"^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?$")
+VERSION_LINE = re.compile(r'^VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
+CHECK_INTERVAL_S = 60
+STATE_DIR = ".update"
+MARKER_FILE = "pending.json"
+FAILED_FILE = "failed.json"
+BACKUP_DIR = "backup"
+KEEP = {"data", "config.json", "__pycache__", "venv"}  # bleiben bei Update und Rückfall
+MAX_START_ATTEMPTS = 2
+HEALTH_FAILURES = 3
+ERROR_WARN_AFTER = 3
+LIST_TIMEOUT_S = 20
+DOWNLOAD_TIMEOUT_S = 120
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+SMOKE_TIMEOUT_S = 60
+USER_AGENT = "energie-monitor-updater"
+HTTP_STATUS_HINTS = {
+    401: "Zugriffstoken ungültig oder abgelaufen",
+    403: "Zugriff verweigert oder Abruf-Limit erreicht",
+    404: "Repo nicht gefunden (oder das Token hat keinen Zugriff darauf)",
+}
+
+
+class UpdateError(Exception):
+    """Update nicht möglich (Netz, Zugang); beim nächsten Durchlauf erneut versuchen."""
+
+
+class InstallError(UpdateError):
+    """Das Release selbst ist unbrauchbar; es wird nicht noch einmal versucht."""
+
+
+# ---------------------------------------------------------------- Versionen
+
+
+def version_key(tag):
+    """Sortierschlüssel eines Tags (`v1.2.3`, `1.2.3-rc1`); None, wenn es keine Version ist."""
+    match = TAG_PATTERN.match(str(tag or "").strip())
+    if not match:
+        return None
+    major, minor, patch, candidate = match.groups()
+    return (
+        int(major),
+        int(minor),
+        int(patch),
+        0 if candidate is not None else 1,  # Release Candidate liegt vor dem Release
+        int(candidate or 0),
+    )
+
+
+def pick_release(releases, current, allow_rc, skip=None):
+    """Neuestes passendes Release, das neuer als `current` ist; sonst None."""
+    best, best_key = None, version_key(current)
+    if best_key is None:
+        return None
+    for release in releases or []:
+        tag = release.get("tag_name")
+        key = version_key(tag)
+        if key is None or release.get("draft") or tag == skip:
+            continue
+        if (release.get("prerelease") or key[3] == 0) and not allow_rc:
+            continue
+        if key > best_key:
+            best, best_key = release, key
+    return best
+
+
+def clean_repo(value):
+    repo = str(value or "").strip()
+    if repo and not REPO_PATTERN.match(repo):
+        raise ValueError(
+            "Repo im Format besitzer/name angeben, z. B. kayl-codes/Energy-Monitor"
+        )
+    return repo
+
+
+# ---------------------------------------------------------------- GitHub
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Das Token geht nur an den Host, an den es gerichtet war, nicht an Weiterleitungsziele."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and (
+            urllib.parse.urlparse(newurl).netloc
+            != urllib.parse.urlparse(req.full_url).netloc
+        ):
+            new.headers.pop("Authorization", None)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_SameHostRedirect)
+
+
+def _open(url, token, timeout, etag=None, accept="application/vnd.github+json"):
+    request = urllib.request.Request(  # NOSONAR S5144: Host fest (api.github.com)
+        url, headers={"Accept": accept, "User-Agent": USER_AGENT}
+    )
+    request.add_header("Authorization", f"Bearer {token}")
+    if etag:
+        request.add_header("If-None-Match", etag)
+    return _OPENER.open(request, timeout=timeout)
+
+
+def _http_error(exc):
+    hint = HTTP_STATUS_HINTS.get(exc.code, f"HTTP {exc.code}")
+    return UpdateError(f"GitHub: {hint}")
+
+
+def fetch_releases(repo, token, etag=None):
+    """(Releases, ETag); Releases ist None, wenn sich nichts geändert hat (304)."""
+    url = f"{API}/repos/{repo}/releases?per_page=20"
+    try:
+        with _open(url, token, LIST_TIMEOUT_S, etag) as resp:
+            return json.loads(resp.read().decode("utf-8")), resp.headers.get("ETag")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return None, etag
+        raise _http_error(exc) from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise UpdateError(f"GitHub nicht erreichbar: {exc}") from exc
+
+
+def download(repo, tag, token, target):
+    """Quellarchiv des Tags nach `target` laden (höchstens 50 MB)."""
+    url = f"{API}/repos/{repo}/tarball/{urllib.parse.quote(tag, safe='')}"
+    size = 0
+    try:
+        with (
+            _open(
+                url, token, DOWNLOAD_TIMEOUT_S, accept="application/vnd.github+json"
+            ) as resp,
+            open(target, "wb") as out,
+        ):
+            while chunk := resp.read(65536):
+                size += len(chunk)
+                if size > MAX_DOWNLOAD_BYTES:
+                    raise UpdateError("Archiv ist größer als 50 MB, abgebrochen")
+                out.write(chunk)
+    except urllib.error.HTTPError as exc:
+        raise _http_error(exc) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise UpdateError(f"Download fehlgeschlagen: {exc}") from exc
+
+
+# ---------------------------------------------------------------- Installation
+
+
+def _unsafe(name):
+    parts = name.replace("\\", "/").split("/")
+    return name.startswith(("/", "\\")) or ".." in parts or ":" in parts[0]
+
+
+def extract(archive, target):
+    """Archiv nach `target` entpacken → Ordner mit dem Programm (ohne Wurzelordner)."""
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar.getmembers():
+                if _unsafe(member.name) or member.issym() or member.islnk():
+                    raise InstallError(f"Unzulässiger Eintrag im Archiv: {member.name}")
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(target, filter="data")
+            else:
+                tar.extractall(target)  # NOSONAR S5042: Pfade und Links oben geprüft
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise InstallError(f"Archiv unbrauchbar: {exc}") from exc
+    roots = os.listdir(target)
+    if len(roots) == 1 and os.path.isdir(os.path.join(target, roots[0])):
+        return os.path.join(target, roots[0])
+    return target
+
+
+def validate(tree, tag):
+    """Prüft den entpackten Stand, bevor er die laufende Fassung ersetzt."""
+    about = os.path.join(tree, "energie", "about.py")
+    if not (os.path.isfile(os.path.join(tree, "app.py")) and os.path.isfile(about)):
+        raise InstallError("Release enthält kein Programm (app.py/energie fehlt)")
+    with open(about, encoding="utf-8") as fh:
+        match = VERSION_LINE.search(fh.read())
+    wanted = tag.lstrip("v")
+    if not match or match.group(1) != wanted:
+        found = match.group(1) if match else "?"
+        raise InstallError(
+            f"Version im Programm ({found}) passt nicht zum Tag ({wanted}), "
+            "sonst würde das Update endlos wiederholt"
+        )
+    if not compileall.compile_dir(tree, quiet=2, force=True, legacy=False):
+        raise InstallError("Syntaxfehler im Release")
+    _smoke_import(tree)
+    for root, dirs, _files in os.walk(tree):
+        for name in [d for d in dirs if d == "__pycache__"]:
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            dirs.remove(name)
+
+
+def _smoke_import(tree):
+    try:
+        done = subprocess.run(  # NOSONAR S4721: feste Argumente
+            [sys.executable, "-c", "import app"],
+            cwd=tree,
+            capture_output=True,
+            text=True,
+            timeout=SMOKE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallError(f"Importtest nicht ausführbar: {exc}") from exc
+    if done.returncode != 0:
+        lines = (done.stderr or "").strip().splitlines()
+        raise InstallError(f"Importtest fehlgeschlagen: {lines[-1] if lines else '?'}")
+
+
+def _managed(path):
+    return {n for n in os.listdir(path) if not n.startswith(".") and n not in KEEP}
+
+
+def swap(app_dir, tree, state_dir):
+    """Programmdateien durch die des neuen Stands ersetzen; die alten kommen in den Backup-Ordner.
+
+    Erst wandert alles Alte in den Backup-Ordner, dann das Neue hinein. So lässt sich der
+    Vorgang an jeder Stelle mit `restore()` rückgängig machen.
+    """
+    backup = os.path.join(state_dir, BACKUP_DIR)
+    shutil.rmtree(backup, ignore_errors=True)
+    os.makedirs(backup)
+    try:
+        for name in sorted(_managed(app_dir)):
+            shutil.move(os.path.join(app_dir, name), os.path.join(backup, name))
+        for name in sorted(_managed(tree)):
+            shutil.move(os.path.join(tree, name), os.path.join(app_dir, name))
+    except OSError as exc:
+        restore(app_dir, state_dir)
+        raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
+
+
+def restore(app_dir, state_dir):
+    """Gesicherte alte Fassung wieder einsetzen."""
+    backup = os.path.join(state_dir, BACKUP_DIR)
+    if not os.path.isdir(backup):
+        raise UpdateError("Keine gesicherte Fassung vorhanden")
+    for name in _managed(app_dir):
+        path = os.path.join(app_dir, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    for name in os.listdir(backup):
+        shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
+
+
+def install(archive, app_dir, tag):
+    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung."""
+    state_dir = os.path.join(app_dir, STATE_DIR)
+    os.makedirs(state_dir, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="new-", dir=state_dir)
+    try:
+        tree = extract(archive, work)
+        validate(tree, tag)
+        swap(app_dir, tree, state_dir)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    write_json(
+        os.path.join(state_dir, MARKER_FILE),
+        {"from": VERSION, "to": tag, "attempts": 0},
+    )
+
+
+# ---------------------------------------------------------------- Marken-Dateien
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, data):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+
+
+def _state_path(app_dir, name):
+    return os.path.join(app_dir, STATE_DIR, name)
+
+
+def mark_failed(app_dir, tag, reason):
+    os.makedirs(os.path.join(app_dir, STATE_DIR), exist_ok=True)
+    write_json(
+        _state_path(app_dir, FAILED_FILE),
+        {"tag": tag, "reason": reason, "ts": int(time.time())},
+    )
+
+
+def rollback(app_dir, reason):
+    """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
+    marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
+    restore(app_dir, os.path.join(app_dir, STATE_DIR))
+    mark_failed(app_dir, marker.get("to", "?"), reason)
+    try:
+        os.remove(_state_path(app_dir, MARKER_FILE))
+    except OSError:
+        LOG.warning("Update-Marke ließ sich nicht löschen")
+    LOG.error("Update auf %s zurückgenommen: %s", marker.get("to"), reason)
+
+
+def startup_guard(app_dir):
+    """Beim Programmstart: zählt Starts einer unbestätigten Fassung.
+
+    True, wenn die alte Fassung wiederhergestellt wurde und neu gestartet werden muss.
+    """
+    path = _state_path(app_dir, MARKER_FILE)
+    marker = read_json(path)
+    if not marker:
+        return False
+    marker["attempts"] = int(marker.get("attempts", 0)) + 1
+    if marker["attempts"] <= MAX_START_ATTEMPTS:
+        write_json(path, marker)
+        return False
+    try:
+        rollback(app_dir, "Neue Version startete nicht stabil")
+    except (UpdateError, OSError) as exc:
+        LOG.error("Rückfall nicht möglich: %s", exc)
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- Dauerprüfung
+
+
+class UpdateWatcher:
+    """Prüft jede Minute auf ein neues Release und bestätigt/verwirft die gerade installierte."""
+
+    def __init__(self, store, app_dir, restart, health, interval=CHECK_INTERVAL_S):
+        self.store = store
+        self.app_dir = app_dir
+        self.restart = restart
+        self.health = health  # () -> True, wenn der Server auf sich selbst antwortet
+        self.interval = interval
+        self.state = {"latest": None, "checked": None, "error": None}
+        self._etag = None
+        self._releases = None
+        self._errors = 0
+        self._unhealthy = 0
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    # Einstellungen (das Token verlässt den Server nie, nur ob eines gesetzt ist)
+
+    def settings(self):
+        return self.store.json_setting(SETTING_KEY, {})
+
+    def public_settings(self):
+        cfg = self.settings()
+        return {
+            "enabled": bool(cfg.get("enabled")),
+            "repo": cfg.get("repo", ""),
+            "rc": bool(cfg.get("rc")),
+            "token_set": bool(cfg.get("token")),
+        }
+
+    def save(self, data):
+        cfg = self.settings()
+        repo = clean_repo(data.get("repo", cfg.get("repo")))
+        token = str(data.get("token") or "").strip() or cfg.get("token", "")
+        if data.get("clear_token"):
+            token = ""
+        enabled = bool(data.get("enabled", cfg.get("enabled")))
+        if enabled and not (repo and token):
+            raise ValueError(
+                "Für das Auto-Update werden Repo und Zugriffstoken gebraucht"
+            )
+        self.store.set_json_setting(
+            SETTING_KEY,
+            {
+                "enabled": enabled,
+                "repo": repo,
+                "token": token,
+                "rc": bool(data.get("rc", cfg.get("rc"))),
+            },
+        )
+        self._etag = self._releases = None  # neue Einstellungen: Liste frisch holen
+        return self.status()
+
+    def status(self):
+        failed = read_json(_state_path(self.app_dir, FAILED_FILE))
+        return {
+            **self.public_settings(),
+            "version": VERSION,
+            "pending": bool(read_json(_state_path(self.app_dir, MARKER_FILE))),
+            "failed": failed,
+            **self.state,
+        }
+
+    def warning(self):
+        """Text für die Warnung oben auf der Seite; None, wenn alles in Ordnung ist."""
+        failed = read_json(_state_path(self.app_dir, FAILED_FILE))
+        if failed:
+            return (
+                f"Update auf {failed.get('tag')} fehlgeschlagen, die vorherige Version ist "
+                f"wiederhergestellt ({failed.get('reason')})."
+            )
+        if self._errors >= ERROR_WARN_AFTER and self.settings().get("enabled"):
+            return f"Auto-Update funktioniert nicht: {self.state['error']}"
+        return None
+
+    # Ablauf
+
+    def start(self):
+        threading.Thread(target=self._loop, name="updater", daemon=True).start()
+
+    def _loop(self):
+        while not self._stop.wait(self.interval):
+            try:
+                self.tick()
+            except Exception:
+                LOG.exception("Update-Prüfung fehlgeschlagen")
+
+    def tick(self):
+        """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
+        if read_json(_state_path(self.app_dir, MARKER_FILE)):
+            return self._confirm_or_roll_back()
+        if self.settings().get("enabled"):
+            return self.run()
+        return None
+
+    def _confirm_or_roll_back(self):
+        if self.health():
+            self._unhealthy = 0
+            self._confirm()
+            return "confirmed"
+        self._unhealthy += 1
+        if self._unhealthy < HEALTH_FAILURES:
+            return "waiting"
+        rollback(self.app_dir, "Neue Version antwortet nicht")
+        self.restart()
+        return "rolled_back"
+
+    def _confirm(self):
+        marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
+        os.remove(_state_path(self.app_dir, MARKER_FILE))
+        if os.path.isfile(_state_path(self.app_dir, FAILED_FILE)):
+            os.remove(_state_path(self.app_dir, FAILED_FILE))
+        LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
+
+    def run(self, force=False):
+        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status."""
+        if not self._lock.acquire(blocking=False):
+            raise UpdateError("Eine Update-Prüfung läuft bereits")
+        try:
+            self._run(force)
+        except UpdateError as exc:
+            self._errors += 1
+            self.state["error"] = str(exc)
+            if not isinstance(exc, InstallError):
+                raise
+        else:
+            self._errors = 0
+            self.state["error"] = None
+        finally:
+            self.state["checked"] = int(time.time())
+            self._lock.release()
+        return self.status()
+
+    def _run(self, force):
+        cfg = self.settings()
+        repo, token = cfg.get("repo"), cfg.get("token")
+        if not repo or not token:
+            raise UpdateError("Repo und Zugriffstoken eintragen")
+        releases, self._etag = fetch_releases(
+            repo, token, None if force else self._etag
+        )
+        if releases is not None:
+            self._releases = releases
+        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        release = pick_release(
+            self._releases, VERSION, cfg.get("rc"), skip=failed.get("tag")
+        )
+        self.state["latest"] = release["tag_name"] if release else None
+        if release:
+            self._install(repo, token, release["tag_name"])
+
+    def _install(self, repo, token, tag):
+        LOG.info("Update %s -> %s", VERSION, tag)
+        os.makedirs(os.path.join(self.app_dir, STATE_DIR), exist_ok=True)
+        archive = os.path.join(self.app_dir, STATE_DIR, "release.tar.gz")
+        try:
+            download(repo, tag, token, archive)
+            install(archive, self.app_dir, tag)
+        except InstallError as exc:
+            mark_failed(self.app_dir, tag, str(exc))
+            raise
+        finally:
+            if os.path.isfile(archive):
+                os.remove(archive)
+        self.restart()

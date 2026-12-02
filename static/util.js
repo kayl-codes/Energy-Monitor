@@ -1,0 +1,68 @@
+// Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+// Gemeinsame Hilfen: API-Aufrufe, Formatierung, DOM-Erzeugung.
+
+const NUM = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const EUR = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const INT = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
+
+export const fmt = {
+  w: (v) => (v == null ? "–" : `${INT.format(v)} W`),
+  kwh: (v) => (v == null ? "–" : `${NUM.format(v)} kWh`),
+  eur: (v) => (v == null ? "–" : EUR.format(Math.abs(v) < 0.005 ? 0 : v)), // kein „−0,00 €“
+  pct: (v) => (v == null || !Number.isFinite(v) ? "–" : `${INT.format(v * 100)} %`),
+  dateTime: (ts) =>
+    ts == null
+      ? "–"
+      : new Date(ts * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }),
+};
+
+export const $ = (id) => document.getElementById(id);
+
+export function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  return node;
+}
+
+export async function api(path, body) {
+  const opts = body
+    ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+    : {};
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export function setMsg(node, text, isError = false) {
+  node.textContent = text;
+  node.classList.toggle("error", isError);
+}
+
+// Datum ↔ ISO-Text in Ortszeit (ohne UTC-Verschiebung von toISOString)
+export function isoDate(d) {
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+export function parseIso(text) {
+  const [y, m, d] = text.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+// Datum um n Tage verschieben (n darf negativ sein)
+export function addDays(text, n) {
+  const d = parseIso(text);
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
+}
+
+export const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+export const MONTHS_LONG = [
+  "Januar", "Februar", "März", "April", "Mai", "Juni",
+  "Juli", "August", "September", "Oktober", "November", "Dezember",
+];
