@@ -25,6 +25,7 @@ import struct
 from .base import Connector, ConnectorError, clean_host, register
 
 TIMEOUT_S = 5
+UNEXPECTED_INVERTER_ANSWER = "Unerwartete Antwort des Wechselrichters"
 DEFAULT_PORT = 8899
 MODBUS_PORT = 502
 # Verbindungsart: Solarman-Logger, Modbus TCP (Gateway wandelt) oder RTU über TCP (Gateway reicht durch)
@@ -209,7 +210,7 @@ def tcp_words(sock, tid, slave, count):
     if pdu[0] == MODBUS_READ | 0x80:
         raise ConnectorError(f"Wechselrichter meldet Modbus-Fehler {pdu[1]}")
     if pdu[0] != MODBUS_READ or pdu[1] != 2 * count or len(pdu) != 2 + 2 * count:
-        raise ConnectorError("Unerwartete Antwort des Wechselrichters")
+        raise ConnectorError(UNEXPECTED_INVERTER_ANSWER)
     return list(struct.unpack_from(f">{count}H", pdu, 2))
 
 
@@ -221,7 +222,7 @@ def rtu_words(sock, slave, count):
     elif head[1] == MODBUS_READ and head[2] == 2 * count:
         size = 5 + 2 * count
     else:
-        raise ConnectorError("Unerwartete Antwort des Wechselrichters")
+        raise ConnectorError(UNEXPECTED_INVERTER_ANSWER)
     return parse_rtu(head + recv_exact(sock, size - 3), slave, count)
 
 
@@ -240,7 +241,7 @@ def parse_rtu(modbus, slave, count):
         or modbus[2] != 2 * count
         or len(modbus) != 5 + 2 * count
     ):
-        raise ConnectorError("Unerwartete Antwort des Wechselrichters")
+        raise ConnectorError(UNEXPECTED_INVERTER_ANSWER)
     return list(struct.unpack_from(f">{count}H", modbus, 3))
 
 

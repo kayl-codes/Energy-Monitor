@@ -84,7 +84,9 @@ class BackupTest(unittest.TestCase):
         open(blocker, "w").close()
         broken = BackupManager(self.store, os.path.join(blocker, "x"), self.notifier)
         now = local_ts(2026, 12, 1, 4)
-        broken.tick(now)
+        with self.assertLogs("energie", "ERROR") as logs:
+            broken.tick(now)
+        self.assertIn("Backup fehlgeschlagen", logs.output[0])
         self.assertEqual(len(self.notifier.sent), 1)
         self.assertEqual(self.notifier.sent[0][0], "Backup fehlgeschlagen")
         self.assertFalse(broken.status()["last"]["ok"])
@@ -109,16 +111,27 @@ class BackupTest(unittest.TestCase):
             self.manager.save({"dir": "relativ/ordner"})
         blocker = os.path.join(self.tmp.name, "datei")
         open(blocker, "w").close()
+        target = os.path.join(blocker, "sub")
         with self.assertRaises(ValueError):
-            self.manager.save({"dir": os.path.join(blocker, "sub")})
+            self.manager.save({"dir": target})
         self.assertEqual(self.manager.settings()["dir"], "")  # nichts gespeichert
+
+    def test_folder_that_takes_no_data_is_rejected(self):
+        target = os.path.join(self.tmp.name, "voll")
+        probe = unittest.mock.MagicMock()
+        probe.__enter__.return_value.write.side_effect = OSError("Platte voll")
+        patched = unittest.mock.patch("tempfile.NamedTemporaryFile", return_value=probe)
+        with patched, self.assertRaises(ValueError):
+            self.manager.save({"dir": target})
+        self.assertEqual(self.manager.settings()["dir"], "")
 
     def test_no_partial_file_is_left_when_the_copy_to_the_target_fails(self):
         target = os.path.join(self.tmp.name, "ziel")
         self.manager.save({"dir": target})
         broken = unittest.mock.patch("shutil.copyfile", side_effect=OSError("Netz weg"))
+        due = local_ts(2026, 12, 1, 3)
         with broken, self.assertRaises(OSError):
-            self.manager.run(local_ts(2026, 12, 1, 3))
+            self.manager.run(due)
         self.assertEqual(os.listdir(target), [])
 
     def test_settings_are_validated(self):
