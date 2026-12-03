@@ -1,6 +1,6 @@
 ## Proposed change
 
-<!-- Was ändert sich und warum? -->
+<!-- What changes, and why? Write the pull request in English. -->
 
 ## Type of change
 
@@ -12,11 +12,11 @@
 
 ## Additional information
 
-<!-- Issue, Screenshots, was nicht gegen echte Hardware geprüft ist -->
+<!-- Issue, screenshots, anything not verified against real hardware -->
 
 ## Checklist
 
-- [ ] Tests, `ruff check` und `ruff format` sind sauber
-- [ ] `CHANGELOG.md` (`[Unreleased]`) ergänzt
-- [ ] `README.md` und `static/help.html` passen zur Änderung
-- [ ] `.github/review-checklist.md` durchgegangen
+- [ ] Tests, `ruff check` and `ruff format` pass
+- [ ] `CHANGELOG.md` (`[Unreleased]`) updated
+- [ ] `README.md` and `static/help.html` match the change
+- [ ] Checked against `.github/review-checklist.md`
