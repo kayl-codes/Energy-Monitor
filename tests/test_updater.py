@@ -354,6 +354,7 @@ class WatcherTest(TempDirTest):
         with mock.patch("energie.updater.install") as again:
             self.watcher.tick()
         again.assert_not_called()
+        self.assertEqual(len(self.fetches), 2)  # die Liste wurde wieder abgefragt
 
     def test_newer_release_after_failure_is_tried(self):
         updater.mark_failed(self.app, "v0.9.1", "kaputt")
@@ -780,16 +781,17 @@ class WatcherTest(TempDirTest):
     def test_failure_marker_blocks_the_tag_only_for_its_repo(self):
         updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
         self.watcher.run()  # gleiches Repo: gesperrt
-        self.assertEqual(self.restarts, [])
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
         self.watcher.save({"repo": "kayl-codes/anderes"})  # später gewechselt
         self.watcher.run()
+        self.assertEqual(len(self.fetches), 2)
         self.assertEqual(len(self.restarts), 1)
 
     def test_failure_marker_ignores_the_case_of_the_repo_name(self):
         updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
         self.watcher.save({"repo": "KAYL-CODES/energy-monitor"})  # gleiches Repo
         self.watcher.run()
-        self.assertEqual(self.restarts, [])
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
 
     def test_install_hands_the_repo_to_the_marker_of_the_new_version(self):
         self.watcher.run()
@@ -800,7 +802,7 @@ class WatcherTest(TempDirTest):
         updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall
         self.watcher.save({"repo": "kayl-codes/anderes"})
         self.watcher.run()
-        self.assertEqual(self.restarts, [])
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
 
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})
