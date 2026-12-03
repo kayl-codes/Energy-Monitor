@@ -600,6 +600,29 @@ class WatcherTest(TempDirTest):
         self.assertEqual(len(self.restarts), 1)
         self.assertEqual((status["pending"], status["latest"]), (True, None))
 
+    def test_save_waits_for_the_file_swap_of_the_installation(self):
+        lock = self.watcher._save_lock = WatchedLock()
+        real_swap = updater.swap
+        saver = threading.Thread(target=lambda: self.watcher.save({"rc": True}))
+        seen = {}
+
+        def swap_with_a_save_waiting(*args):
+            saver.start()
+            seen["waits"] = lock.contended.wait(5)
+            seen["settings_during_swap"] = self.store.json_setting(
+                updater.SETTING_KEY, {}
+            )
+            real_swap(*args)
+
+        with mock.patch("energie.updater.swap", swap_with_a_save_waiting):
+            self.watcher.run()
+        saver.join(5)
+        self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
+        self.assertFalse(seen["settings_during_swap"].get("rc"))
+        self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {})["rc"])
+        self.assertEqual(len(self.restarts), 1)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
         lock = self.watcher._save_lock = WatchedLock()

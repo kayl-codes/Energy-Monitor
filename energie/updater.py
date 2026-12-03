@@ -13,6 +13,7 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import contextlib
 import functools
 import json
 import logging
@@ -306,12 +307,14 @@ def restore(app_dir, state_dir):
         shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
 
 
-def install(archive, app_dir, tag, cancelled=None, repo=None):
+def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None):
     """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
 
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
-    die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
-    damit ein Rückfall das Release nur für dieses Repo sperrt.
+    die alte Fassung stehen und das Ergebnis ist False, sonst True. `lock` (ein Kontextmanager)
+    hält der Aufrufer von dieser Abfrage bis zum Ende des Tauschs: Wer währenddessen etwas
+    ändern will, kommt erst danach an die Reihe. `repo` kommt in die Marke, damit ein
+    Rückfall das Release nur für dieses Repo sperrt.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
@@ -319,9 +322,10 @@ def install(archive, app_dir, tag, cancelled=None, repo=None):
     try:
         tree = extract(archive, work)
         validate(tree, tag)
-        if cancelled and cancelled():
-            return False
-        swap(app_dir, tree, state_dir)
+        with lock or contextlib.nullcontext():
+            if cancelled and cancelled():
+                return False
+            swap(app_dir, tree, state_dir)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     marker = {"from": VERSION, "to": tag, "attempts": 0}
@@ -616,9 +620,15 @@ class UpdateWatcher:
         with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
             return revision != self._settings_rev
 
-    def _outdated(self, revision, tag):
-        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation."""
-        if not self._changed_since(revision):
+    def _outdated(self, revision, tag, locked=False):
+        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation.
+
+        `locked`: Der Aufrufer hält `_save_lock` schon (die Sperre ist nicht wiederholbar).
+        """
+        changed = (
+            revision != self._settings_rev if locked else self._changed_since(revision)
+        )
+        if not changed:
             return False
         LOG.info(
             "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
@@ -653,9 +663,13 @@ class UpdateWatcher:
             download(repo, tag, token, archive)
             if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
                 return
-            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
-            cancelled = functools.partial(self._outdated, revision, tag)
-            if not install(archive, self.app_dir, tag, cancelled, repo):
+            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch,
+            # unter der Speichersperre. Ein Speichern kommt so vor der Abfrage (die Installation
+            # unterbleibt) oder nach dem Tausch an die Reihe, nie dazwischen.
+            cancelled = functools.partial(self._outdated, revision, tag, locked=True)
+            if not install(
+                archive, self.app_dir, tag, cancelled, repo, self._save_lock
+            ):
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
