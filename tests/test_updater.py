@@ -506,6 +506,25 @@ class WatcherTest(TempDirTest):
         self.assertFalse(
             os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
         )
+        self.assertIsNone(self.watcher.status()["failed"])  # kein Fehlschlag vermerkt
+
+    def test_install_check_waits_for_a_save_in_progress(self):
+        revision, _cfg = self.watcher._snapshot()
+        real_set = self.store.set_json_setting
+        answers = []
+        check = threading.Thread(
+            target=lambda: answers.append(self.watcher._outdated(revision, NEW_TAG))
+        )
+
+        def set_and_check(key, value):
+            real_set(key, value)  # gespeichert, die Revision ist noch die alte
+            check.start()
+            check.join(0.5)  # mit der Sperre wartet die Prüfung auf das Speichern
+
+        with mock.patch.object(self.store, "set_json_setting", set_and_check):
+            self.watcher.save({"enabled": False})
+        check.join(5)
+        self.assertEqual(answers, [True])
 
     def test_automatic_check_uses_the_settings_that_allowed_it(self):
         def disable_while_deciding(_cfg):

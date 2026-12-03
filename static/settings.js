@@ -650,7 +650,11 @@ export class Settings {
         setMsg($("update-msg"), `Version ${st.latest} installiert, Server startet neu …`);
         await this.waitForServer($("update-msg"));
       } else if (!st.error) {
-        setMsg($("update-msg"), "Keine neuere Version gefunden.");
+        // Ohne Zeitstempel hat der Server das Ergebnis verworfen: währenddessen wurde gespeichert
+        setMsg(
+          $("update-msg"),
+          st.checked ? "Keine neuere Version gefunden." : "Einstellungen wurden währenddessen geändert, bitte erneut prüfen.",
+        );
       }
     } catch (err) {
       setMsg($("update-msg"), err.message, true);

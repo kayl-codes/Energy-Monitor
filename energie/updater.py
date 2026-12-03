@@ -583,7 +583,9 @@ class UpdateWatcher:
 
     def _outdated(self, revision, tag):
         """True (mit Log), wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
-        if revision == self._settings_rev:
+        with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
+            unchanged = revision == self._settings_rev
+        if unchanged:
             return False
         LOG.info(
             "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
