@@ -246,6 +246,24 @@ class RollbackTest(TempDirTest):
         self.assertFalse(os.path.exists(os.path.join(state, MARKER_FILE)))
         self.assertFalse(startup_guard(self.app))  # danach keine Marke mehr
 
+    def test_rollback_blocks_the_release_only_for_its_repo(self):
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG, repo="kayl-codes/a")
+        startup_guard(self.app)
+        startup_guard(self.app)
+        startup_guard(self.app)
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), NEW_TAG)
+        self.assertIsNone(updater.skipped_tag(failed, "kayl-codes/b"))
+
+    def test_rollback_without_a_repo_blocks_the_release_everywhere(self):
+        self.installed()  # ohne Repo, etwa von einer älteren Fassung installiert
+        startup_guard(self.app)
+        startup_guard(self.app)
+        startup_guard(self.app)
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertNotIn("repo", failed)
+        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/b"), NEW_TAG)
+
     def test_no_marker_means_nothing_to_do(self):
         self.assertFalse(startup_guard(self.app))
 
@@ -642,6 +660,29 @@ class WatcherTest(TempDirTest):
         self.assertIsNone(status["latest"])
         self.assertIsNone(status["checked"])
 
+    def test_unchanged_save_keeps_the_last_check(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.tick()
+        revision, etag = self.watcher._settings_rev, self.watcher._etag
+        last_run, checked = self.watcher._last_run, self.watcher.state["checked"]
+        self.assertIsNotNone(etag)
+        self.assertIsNotNone(checked)
+        self.watcher.save({})  # nichts geändert
+        self.assertEqual(self.watcher._settings_rev, revision)
+        self.assertEqual(self.watcher._etag, etag)
+        self.assertEqual(self.watcher._last_run, last_run)
+        self.assertEqual(self.watcher.state["checked"], checked)
+
+    def test_unchanged_save_during_the_download_keeps_the_installation(self):
+        def download_and_save(_repo, tag, _token, target):
+            self.watcher.save({})  # nichts geändert
+            make_archive(target, program(tag.lstrip("v")))
+
+        with mock.patch("energie.updater.download", download_and_save):
+            self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
     def test_rejected_save_changes_nothing(self):
         before = dict(self.store.data[updater.SETTING_KEY])
         self.watcher._last_run = 123.0
@@ -749,6 +790,11 @@ class WatcherTest(TempDirTest):
         self.watcher.save({"repo": "KAYL-CODES/energy-monitor"})  # gleiches Repo
         self.watcher.run()
         self.assertEqual(self.restarts, [])
+
+    def test_install_hands_the_repo_to_the_marker_of_the_new_version(self):
+        self.watcher.run()
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual(marker["repo"], self.store.data[updater.SETTING_KEY]["repo"])
 
     def test_failure_marker_without_repo_blocks_every_repo(self):
         updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall

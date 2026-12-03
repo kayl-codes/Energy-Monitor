@@ -306,11 +306,12 @@ def restore(app_dir, state_dir):
         shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
 
 
-def install(archive, app_dir, tag, cancelled=None):
+def install(archive, app_dir, tag, cancelled=None, repo=None):
     """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
 
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
-    die alte Fassung stehen und das Ergebnis ist False, sonst True.
+    die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
+    damit ein Rückfall das Release nur für dieses Repo sperrt.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
@@ -323,10 +324,10 @@ def install(archive, app_dir, tag, cancelled=None):
         swap(app_dir, tree, state_dir)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    write_json(
-        os.path.join(state_dir, MARKER_FILE),
-        {"from": VERSION, "to": tag, "attempts": 0},
-    )
+    marker = {"from": VERSION, "to": tag, "attempts": 0}
+    if repo:
+        marker["repo"] = repo
+    write_json(os.path.join(state_dir, MARKER_FILE), marker)
     return True
 
 
@@ -377,7 +378,7 @@ def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
     restore(app_dir, os.path.join(app_dir, STATE_DIR))
-    mark_failed(app_dir, marker.get("to", "?"), reason)
+    mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
         os.remove(_state_path(app_dir, MARKER_FILE))
     except OSError:
@@ -448,9 +449,12 @@ class UpdateWatcher:
         with self._save_lock:  # Lesen, Zusammenführen und Schreiben nie überlappen
             cfg = self.settings()
             merged = self._merge(data, cfg)
-            self.store.set_json_setting(SETTING_KEY, merged)
-            self._settings_rev += 1
-            self._forget_last_check()
+            # Unverändert speichern lässt Prüfung, Takt und Fehlerstand in Ruhe; eine neue
+            # Prüfung nach einem Fehler startet das Ändern der Einstellung oder „Jetzt prüfen“.
+            if merged != cfg:
+                self.store.set_json_setting(SETTING_KEY, merged)
+                self._settings_rev += 1
+                self._forget_last_check()
         return self.status()
 
     def _snapshot(self):
@@ -651,7 +655,7 @@ class UpdateWatcher:
                 return
             # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
             cancelled = functools.partial(self._outdated, revision, tag)
-            if not install(archive, self.app_dir, tag, cancelled):
+            if not install(archive, self.app_dir, tag, cancelled, repo):
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
