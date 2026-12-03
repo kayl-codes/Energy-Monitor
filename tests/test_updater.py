@@ -261,6 +261,22 @@ class FakeStore:
         self.data[key] = value
 
 
+class WatchedLock:
+    """Sperre, die meldet, sobald ein Aufrufer auf sie warten muss."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_exc):
+        self._lock.release()
+
+
 class WatcherTest(TempDirTest):
     def setUp(self):
         super().setUp()
@@ -527,6 +543,7 @@ class WatcherTest(TempDirTest):
 
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
+        lock = self.watcher._save_lock = WatchedLock()
         real_set = self.store.set_json_setting
         answers = []
         reader = threading.Thread(target=lambda: answers.append(read()))
@@ -534,7 +551,7 @@ class WatcherTest(TempDirTest):
         def set_and_read(key, value):
             real_set(key, value)  # gespeichert, die Revision ist noch die alte
             reader.start()
-            reader.join(0.5)  # mit der Sperre wartet das Lesen auf das Speichern
+            self.assertTrue(lock.contended.wait(5), "Lesen wartet nicht aufs Speichern")
 
         with mock.patch.object(self.store, "set_json_setting", set_and_read):
             self.watcher.save(data)
@@ -594,13 +611,14 @@ class WatcherTest(TempDirTest):
         self.assertTrue(self.watcher.status()["rc"])
 
     def test_overlapping_saves_do_not_overwrite_each_other(self):
+        lock = self.watcher._save_lock = WatchedLock()
         real_set = self.store.set_json_setting
         other = threading.Thread(target=self.watcher.save, args=({"rc": True},))
 
         def set_and_overlap(key, value):
             self.store.set_json_setting = real_set  # der zweite Aufruf läuft direkt
             other.start()
-            other.join(0.5)  # mit der Sperre bleibt der zweite Aufruf hängen
+            self.assertTrue(lock.contended.wait(5), "zweites Speichern wartet nicht")
             real_set(key, value)
 
         with mock.patch.object(self.store, "set_json_setting", set_and_overlap):
