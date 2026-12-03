@@ -254,6 +254,8 @@ def _dummy_hash():
 
 def _password_ok(password, account):
     """Prüft ein Passwort; ohne Konto gegen eine Attrappe, damit die Antwortzeit nichts verrät."""
+    if len(password) > MAX_PASSWORD:
+        return False  # so langes kann nie gespeichert worden sein: kein Prüfplatz dafür
     if account is None:
         verify_secret(password, _dummy_hash())
         return False
@@ -383,11 +385,14 @@ class Auth:
         account = self._confirm(name, password, client)
         token = new_emergency_token()
         token_hash = hash_secret(normalize_token(token))
-        # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Reset auf dem Server)
-        if not self.store.set_setting_if_password(
-            EMERGENCY_KEY, token_hash, account["name"], account["pw"]
-        ):
-            raise AuthError(CHANGED)
+        with (
+            self._lock
+        ):  # gegen einen Notfall-Reset mit dem alten Token (liest ihn unter dem Lock)
+            # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Server-Reset)
+            if not self.store.set_setting_if_password(
+                EMERGENCY_KEY, token_hash, account["name"], account["pw"]
+            ):
+                raise AuthError(CHANGED)
         LOG.info("Neuer Notfall-Token, erzeugt von %r", name)
         return token
 
@@ -417,7 +422,9 @@ class Auth:
             if self.store.setting(EMERGENCY_KEY) != stored:
                 raise AuthError(CHANGED)
             saved = self._save_admin(name, pw)
-            session = self._start_session(saved)
+            session = self._start_session(
+                saved, pw
+            )  # nur, solange der Reset nicht überholt wird
         LOG.warning("Notfall-Token benutzt von %s: %r ist Administrator", client, saved)
         return session
 

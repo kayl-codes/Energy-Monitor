@@ -155,6 +155,15 @@ class SetupAndLoginTest(StoreCase):
                 self.auth.setup(name, password)
         self.assertTrue(self.auth.setup_required())
 
+    def test_oversized_password_is_refused_without_a_hash_check(self):
+        self.admin()
+        with (
+            mock.patch("energie.auth.hashlib.scrypt") as scrypt,
+            self.assertRaisesRegex(AuthError, "falsch"),
+        ):
+            self.auth.login("Chef", "x" * (MAX_PASSWORD + 1), HERE)
+        scrypt.assert_not_called()
+
     def test_wrong_field_types_in_login_and_recovery_cost_no_attempt(self):
         self.admin()
         token = self.auth.renew_emergency_token("Chef", PW, HERE)
@@ -636,6 +645,31 @@ class RaceTest(StoreCase):
         ):
             self.auth.change_password("Gast", PW, "vierter-000", guest, HERE)
         self.assertIsNone(self.store.account("Gast"))
+
+    def test_emergency_reset_overtaken_by_a_server_reset_leaves_no_session(self):
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)  # eigener Lock
+        real_session = self.auth._start_session
+
+        def start_after_reset(name, pw=None):
+            other.reset_password(name, "dritter-789")
+            return real_session(name, pw)
+
+        with (
+            mock.patch.object(
+                self.auth, "_start_session", side_effect=start_after_reset
+            ),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
+        self.assertEqual(self.store._rows("SELECT key FROM session"), [])
+
+    def test_renewal_waits_for_an_emergency_reset_that_already_read_the_token(self):
+        # beide Wege laufen unter demselben Lock: ein altes Token setzt nichts mehr zurück
+        old_token = self.token
+        fresh = self.auth.renew_emergency_token("Chef", PW, HERE)
+        with self.assertRaises(AuthError):
+            self.auth.emergency_reset(old_token, "Chef", NEW_PW, HERE)
+        self.assertTrue(self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE))
 
     def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
         with (
