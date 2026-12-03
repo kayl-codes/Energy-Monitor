@@ -20,8 +20,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
-- Auto-Update: Wird während einer scheiternden Installation das Repo gewechselt, bleibt der Tag
-  für das neue Repo nicht gesperrt.
+- Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;
+  nach einem Repo-Wechsel wird derselbe Tag im neuen Repo wieder versucht.
 - Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
   inzwischen gespeicherte Einstellungen nicht mehr zurück.
 

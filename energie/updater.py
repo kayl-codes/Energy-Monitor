@@ -353,12 +353,18 @@ def _state_path(app_dir, name):
     return os.path.join(app_dir, STATE_DIR, name)
 
 
-def mark_failed(app_dir, tag, reason):
+def mark_failed(app_dir, tag, reason, repo=None):
+    """Release als gescheitert merken; mit `repo` gilt die Sperre nur für dieses Repo."""
     os.makedirs(os.path.join(app_dir, STATE_DIR), exist_ok=True)
-    write_json(
-        _state_path(app_dir, FAILED_FILE),
-        {"tag": tag, "reason": reason, "ts": int(time.time())},
-    )
+    marker = {"tag": tag, "reason": reason, "ts": int(time.time())}
+    if repo:
+        marker["repo"] = repo
+    write_json(_state_path(app_dir, FAILED_FILE), marker)
+
+
+def skipped_tag(failed, repo):
+    """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes)."""
+    return failed.get("tag") if failed.get("repo", repo) == repo else None
 
 
 def rollback(app_dir, reason):
@@ -610,18 +616,6 @@ class UpdateWatcher:
         )
         return True
 
-    def _mark_failed_for(self, repo, tag, reason):
-        """Fehlmarke nur setzen, solange noch dieses Repo eingestellt ist.
-
-        Die Marke sperrt den Tag unabhängig vom Repo: Nach einem Wechsel während der
-        Installation träfe sie sonst das Release des neuen Repos.
-        """
-        with self._save_lock:  # kein Speichern zwischen Prüfung und Marke
-            if self.settings().get("repo") == repo:
-                mark_failed(self.app_dir, tag, reason)
-                return
-        LOG.warning("Update %s nicht als fehlgeschlagen gemerkt: Repo gewechselt", tag)
-
     def _run(self, force, revision, cfg):
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
@@ -633,7 +627,7 @@ class UpdateWatcher:
             self._releases = releases
         failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
         release = pick_release(
-            self._releases, VERSION, cfg.get("rc"), skip=failed.get("tag")
+            self._releases, VERSION, cfg.get("rc"), skip=skipped_tag(failed, repo)
         )
         self.state["latest"] = release["tag_name"] if release else None
         # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
@@ -655,7 +649,7 @@ class UpdateWatcher:
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
-            self._mark_failed_for(repo, tag, str(exc))
+            mark_failed(self.app_dir, tag, str(exc), repo)
             raise
         finally:
             if os.path.isfile(archive):

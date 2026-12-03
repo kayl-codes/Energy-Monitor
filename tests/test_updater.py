@@ -624,8 +624,13 @@ class WatcherTest(TempDirTest):
             self.watcher.save({"rc": True})  # zwischen Prüfung und Zuweisung
             return 5000.0
 
-        with mock.patch("energie.updater.time.monotonic", side_effect=save_then_stamp):
+        stamp = mock.patch(
+            "energie.updater.time.monotonic", side_effect=save_then_stamp
+        )
+        with stamp as clock:
             self.watcher.run()
+        clock.assert_called()  # die Zuweisung lief, und damit das Speichern darin
+        self.assertTrue(self.watcher.status()["rc"])
         self.assertEqual(self.watcher._last_run, float("-inf"))
 
     def test_saving_forgets_the_outdated_check_result(self):
@@ -709,12 +714,11 @@ class WatcherTest(TempDirTest):
             raise InstallError("kaputt")
 
         patched = mock.patch("energie.updater.install", broken)
-        with patched, self.assertLogs("energie", "WARNING") as logs:
+        with patched, self.assertLogs("energie", "ERROR") as logs:
             status = self.watcher.run()
         self.assertEqual(status["error"], "kaputt")
         self.assertIn("kaputt", logs.output[0])
-        self.assertIn("nicht als fehlgeschlagen gemerkt", logs.output[-1])
-        self.assertIsNone(status["failed"])
+        self.assertEqual(status["failed"]["repo"], "kayl-codes/Energy-Monitor")
         self.watcher.tick()  # derselbe Tag aus dem neuen Repo wird nicht übersprungen
         self.assertEqual(self.fetches[-1][0], "kayl-codes/anderes")
         self.assertEqual(len(self.restarts), 1)
@@ -732,27 +736,19 @@ class WatcherTest(TempDirTest):
         self.assertEqual(self.watcher.status()["failed"]["tag"], NEW_TAG)
         self.assertIn("kaputt", self.watcher.warning())
 
-    def test_a_save_waits_while_the_failure_is_remembered(self):
-        lock = self.watcher._save_lock = WatchedLock()
-        real_mark = updater.mark_failed
-        other = threading.Thread(
-            target=self.watcher.save, args=({"repo": "kayl-codes/anderes"},)
-        )
+    def test_failure_marker_blocks_the_tag_only_for_its_repo(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
+        self.watcher.run()  # gleiches Repo: gesperrt
+        self.assertEqual(self.restarts, [])
+        self.watcher.save({"repo": "kayl-codes/anderes"})  # später gewechselt
+        self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
 
-        def mark_and_overlap(*args):
-            other.start()
-            self.assertTrue(lock.contended.wait(5), "Speichern wartet nicht")
-            real_mark(*args)
-
-        with mock.patch("energie.updater.mark_failed", mark_and_overlap):
-            self.watcher._mark_failed_for(
-                "kayl-codes/Energy-Monitor", NEW_TAG, "kaputt"
-            )
-        other.join(5)
-        status = self.watcher.status()
-        self.assertEqual(
-            (status["repo"], status["failed"]["tag"]), ("kayl-codes/anderes", NEW_TAG)
-        )
+    def test_failure_marker_without_repo_blocks_every_repo(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall
+        self.watcher.save({"repo": "kayl-codes/anderes"})
+        self.watcher.run()
+        self.assertEqual(self.restarts, [])
 
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})
