@@ -403,6 +403,7 @@ class WatcherTest(TempDirTest):
 
         with mock.patch("energie.updater.fetch_releases", fetch_and_save):
             self.watcher.tick()
+        self.assertTrue(self.watcher.status()["rc"])  # während der Prüfung gespeichert
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)
 
