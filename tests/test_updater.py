@@ -345,9 +345,10 @@ class WatcherTest(TempDirTest):
     def test_check_happens_only_after_the_chosen_interval(self):
         self.releases = [release("v0.9.0")]
         self.watcher.tick()
+        self.age(3590)  # kurz vor Ablauf der Stunde (Standard)
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)
-        self.watcher._last_run -= updater.DEFAULT_CHECK_S  # Standard: stündlich
+        self.age(10)
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 2)
 
@@ -420,6 +421,7 @@ class WatcherTest(TempDirTest):
         ) as fetch:
             with self.assertRaises(UpdateError):
                 self.watcher.tick()
+            self.age(290)  # kurz vor Ablauf der 5 Minuten
             self.assertIsNone(self.watcher.tick())
             for _ in range(updater.ERROR_WARN_AFTER - 1):
                 self.age(updater.RETRY_S)
