@@ -413,14 +413,16 @@ class WatcherTest(TempDirTest):
         self.assertEqual(len(self.fetches), 2)
 
     def test_saved_settings_are_checked_at_the_next_tick(self):
-        self.releases = [release("v0.9.0")]
+        self.releases = [release(NEW_TAG, prerelease=True)]  # nur mit "rc" gewünscht
         self.watcher.tick()
+        self.assertEqual(self.restarts, [])
         self.watcher.save({"rc": True})
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 2)
+        self.assertEqual(len(self.restarts), 1)  # mit den gespeicherten Einstellungen
 
     def test_settings_saved_during_a_check_are_not_swallowed(self):
-        self.releases = [release("v0.9.0")]
+        self.releases = [release(NEW_TAG, prerelease=True)]  # nur mit "rc" gewünscht
 
         def fetch_and_save(_repo, _token, _etag=None):
             self.watcher.save({"rc": True})
@@ -429,8 +431,10 @@ class WatcherTest(TempDirTest):
         with mock.patch("energie.updater.fetch_releases", fetch_and_save):
             self.watcher.tick()
         self.assertTrue(self.watcher.status()["rc"])  # während der Prüfung gespeichert
+        self.assertEqual(self.restarts, [])  # die Prüfung lief mit den alten Werten
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)
+        self.assertEqual(len(self.restarts), 1)  # die Folgeprüfung nutzt die neuen
 
     def test_manual_run_restarts_the_interval(self):
         self.releases = [release("v0.9.0")]
