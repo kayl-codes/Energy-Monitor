@@ -355,8 +355,16 @@ class DataSafetyTest(TempDirTest):
     def test_data_path_in_the_updater_folder_stops_the_update(self):
         archive = self.archive(program("0.9.1"))
         with self.assertRaises(UpdateError):
-            install(archive, self.app, NEW_TAG, keep=(".Update",))
+            install(archive, self.app, NEW_TAG, keep=(STATE_DIR,))
         self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_data_path_in_the_updater_folder_is_found_regardless_of_case(self):
+        archive = self.archive(program("0.9.1"))
+        with (
+            mock.patch.object(updater.os.path, "normcase", str.lower),
+            self.assertRaises(UpdateError),
+        ):
+            install(archive, self.app, NEW_TAG, keep=(".Update",))
 
     def test_watcher_takes_the_data_names_as_they_are_when_it_asks(self):
         names = ["a"]
