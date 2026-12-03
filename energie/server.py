@@ -137,7 +137,10 @@ def _all_known(values):
 
 
 class ServerFault(Exception):
-    """Fehler auf dem Server, nicht in der Anfrage: wird als HTTP 500 beantwortet."""
+    """Fehler auf dem Server, nicht in der Anfrage: wird als HTTP 500 beantwortet.
+
+    Der Handler protokolliert ihn nicht; wer ihn auslöst, hat den Traceback schon geloggt.
+    """
 
 
 @dataclass

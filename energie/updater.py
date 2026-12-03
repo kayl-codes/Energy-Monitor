@@ -316,8 +316,9 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None):
 
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
     die alte Fassung stehen und das Ergebnis ist False, sonst True. `lock` (ein Kontextmanager)
-    hält der Aufrufer von dieser Abfrage bis zum Ende des Tauschs: Wer währenddessen etwas
-    ändern will, kommt erst danach an die Reihe. `repo` kommt in die Marke, damit ein
+    gilt von dieser Abfrage bis zum Ende des Tauschs: Wer währenddessen etwas ändern will,
+    kommt erst danach an die Reihe. `cancelled` läuft unter `lock` und darf ihn nicht erneut
+    nehmen (die Sperre ist nicht wiederholbar). `repo` kommt in die Marke, damit ein
     Rückfall das Release nur für dieses Repo sperrt.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
@@ -326,7 +327,7 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None):
     try:
         tree = extract(archive, work)
         validate(tree, tag)
-        with lock or contextlib.nullcontext():
+        with lock if lock is not None else contextlib.nullcontext():
             if cancelled and cancelled():
                 return False
             swap(app_dir, tree, state_dir)

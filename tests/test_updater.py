@@ -52,7 +52,7 @@ globalThis.document = {
 const { el } = await import(utilUrl);
 const source = readFileSync(settingsPath, "utf8");
 const list = source.match(/const UPDATE_INTERVALS = (\[[\s\S]*?\]);/)[1];
-const call = source.match(/update_interval\.replaceChildren\(([\s\S]*?)\n\s*\);/)[1];
+const call = source.match(/update_interval\.replaceChildren\(([\s\S]*?)\s*\);/)[1];
 const build = new Function("el", "UPDATE_INTERVALS", `return [${call}];`);
 const options = build(el, new Function(`return ${list};`)());
 console.log(JSON.stringify(options.map((o) => [o.tag, o.attrs.value, o.textContent])));
@@ -316,7 +316,8 @@ class WatchedLock:
     def __enter__(self):
         if not self._lock.acquire(blocking=False):
             self.contended.set()
-            self._lock.acquire()
+            if not self._lock.acquire(timeout=10):  # statt ewig zu hängen
+                raise AssertionError("Sperre wird nicht freigegeben")
 
     def __exit__(self, *_exc):
         self._lock.release()
@@ -644,11 +645,23 @@ class WatcherTest(TempDirTest):
         with mock.patch("energie.updater.swap", swap_with_a_save_waiting):
             self.watcher.run()
         saver.join(5)
+        self.assertFalse(saver.is_alive())
         self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
         self.assertFalse(seen["settings_during_swap"].get("rc"))
         self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {})["rc"])
         self.assertEqual(len(self.restarts), 1)
         self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_save_lock_is_released_after_a_failed_swap(self):
+        lock = self.watcher._save_lock = WatchedLock()
+        with (
+            mock.patch("energie.updater.swap", side_effect=InstallError("kaputt")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            status = self.watcher.run()
+        self.assertEqual(status["error"], "kaputt")
+        self.watcher.save({"rc": True})  # hängt, wenn die Sperre noch gehalten wird
+        self.assertFalse(lock.contended.is_set())
 
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
@@ -840,11 +853,14 @@ class WatcherTest(TempDirTest):
         block = source.split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
         offered = [int(sec) for sec in re.findall(r"\[(\d+),", block)]
         self.assertEqual(offered, list(updater.CHECK_CHOICES_S))
+        default = int(re.search(r"const DEFAULT_INTERVAL_S = (\d+);", source)[1])
+        self.assertIn(default, offered)  # sonst bliebe die Auswahl anfangs leer
 
+    @unittest.skipIf(
+        shutil.which("node") is None, "node fehlt (die CI führt den Test aus)"
+    )
     def test_page_builds_one_option_per_accepted_interval(self):
         node = shutil.which("node")
-        if node is None:
-            self.skipTest("node ist nicht installiert")
         static = Path(__file__).resolve().parent.parent / "static"
         result = subprocess.run(
             [
@@ -867,7 +883,8 @@ class WatcherTest(TempDirTest):
             [("option", str(sec)) for sec in updater.CHECK_CHOICES_S],
         )
         with open(static / "settings.js", encoding="utf-8") as fh:
-            listed = re.findall(r'\[(\d+), "([^"]+)"\]', fh.read())
+            block = fh.read().split("const UPDATE_INTERVALS = [")[1].split("];")[0]
+        listed = re.findall(r'\[(\d+), "([^"]+)"\]', block)
         self.assertEqual(
             [(value, label) for _tag, value, label in options], listed
         )  # Wert und Beschriftung der Liste kommen unverändert in der Auswahl an
