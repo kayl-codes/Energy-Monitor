@@ -478,6 +478,7 @@ class WatcherTest(TempDirTest):
         with mock.patch("energie.updater.fetch_releases", unchanged):
             self.watcher.run()
         self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)  # die neuen Einstellungen wurden geprüft
         self.assertIsNone(self.fetches[-1][2])
 
     def test_settings_saved_during_a_check_stop_the_installation(self):
@@ -492,6 +493,29 @@ class WatcherTest(TempDirTest):
         self.assertIsNone(status["checked"])  # gehört zu den alten Werten
         self.watcher.tick()  # der nächste Durchlauf prüft mit den neuen Werten
         self.assertEqual(len(self.restarts), 1)
+
+    def test_settings_saved_during_the_download_stop_the_installation(self):
+        def download_and_save(_repo, tag, _token, target):
+            self.watcher.save({"enabled": False})
+            make_archive(target, program(tag.lstrip("v")))
+
+        with mock.patch("energie.updater.download", download_and_save):
+            self.watcher.run()
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertFalse(
+            os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
+        )
+
+    def test_automatic_check_uses_the_settings_that_allowed_it(self):
+        def disable_while_deciding(_cfg):
+            self.watcher.save({"enabled": False})  # nach der Freigabe durch tick
+            return 0
+
+        with mock.patch.object(self.watcher, "_wait_s", disable_while_deciding):
+            self.watcher.tick()
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
 
     def test_save_during_the_end_of_a_check_is_not_overwritten(self):
         self.releases = [release("v0.9.0")]

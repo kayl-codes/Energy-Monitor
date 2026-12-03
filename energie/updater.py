@@ -34,6 +34,7 @@ LOG = logging.getLogger("energie")
 
 API = "https://api.github.com"
 SETTING_KEY = "update"
+INTERVAL_KEY = "interval_s"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 TAG_PATTERN = re.compile(r"^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?$")
 VERSION_LINE = re.compile(r'^VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
@@ -116,7 +117,7 @@ def pick_release(releases, current, allow_rc, skip=None):
 
 def check_seconds(cfg):
     """Abstand der Release-Abfrage aus den Einstellungen (Standard stündlich)."""
-    value = cfg.get("interval_s")
+    value = cfg.get(INTERVAL_KEY)
     return value if value in CHECK_CHOICES_S else DEFAULT_CHECK_S
 
 
@@ -420,20 +421,22 @@ class UpdateWatcher:
             "repo": cfg.get("repo", ""),
             "rc": bool(cfg.get("rc")),
             "token_set": bool(cfg.get("token")),
-            "interval_s": check_seconds(cfg),
+            INTERVAL_KEY: check_seconds(cfg),
         }
 
     def save(self, data):
         with self._save_lock:  # Lesen, Zusammenführen und Schreiben nie überlappen
             cfg = self.settings()
             merged = self._merge(data, cfg)
-            # Revision vor und nach dem Schreiben erhöhen: eine Prüfung, die dazwischen
-            # Revision und Einstellungen liest, sieht danach immer eine andere Revision.
-            self._settings_rev += 1
             self.store.set_json_setting(SETTING_KEY, merged)
             self._settings_rev += 1
             self._forget_last_check()
         return self.status()
+
+    def _snapshot(self):
+        """Revision und Einstellungen zusammen lesen, nie mitten in einem Speichern."""
+        with self._save_lock:
+            return self._settings_rev, self.settings()
 
     @staticmethod
     def _merge(data, cfg):
@@ -443,7 +446,7 @@ class UpdateWatcher:
         if data.get("clear_token"):
             token = ""
         enabled = bool(data.get("enabled", cfg.get("enabled")))
-        interval = data.get("interval_s", check_seconds(cfg))
+        interval = data.get(INTERVAL_KEY, check_seconds(cfg))
         if interval not in CHECK_CHOICES_S:
             raise ValueError("Ungültiges Prüfintervall")
         if enabled and not (repo and token):
@@ -455,7 +458,7 @@ class UpdateWatcher:
             "repo": repo,
             "token": token,
             "rc": bool(data.get("rc", cfg.get("rc"))),
-            "interval_s": interval,
+            INTERVAL_KEY: interval,
         }
 
     def _forget_last_check(self):
@@ -503,12 +506,12 @@ class UpdateWatcher:
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
         if read_json(_state_path(self.app_dir, MARKER_FILE)):
             return self._confirm_or_roll_back()
-        cfg = self.settings()
+        revision, cfg = self._snapshot()
         if not cfg.get("enabled"):
             return None
         if time.monotonic() - self._last_run < self._wait_s(cfg) - CLOCK_SLACK_S:
             return None
-        return self.run()
+        return self.run(snapshot=(revision, cfg))
 
     def _wait_s(self, cfg):
         """Abstand bis zur nächsten Abfrage; nach den ersten Fehlern kürzer."""
@@ -536,13 +539,18 @@ class UpdateWatcher:
             os.remove(_state_path(self.app_dir, FAILED_FILE))
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
 
-    def run(self, force=False):
-        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status."""
+    def run(self, force=False, snapshot=None):
+        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status.
+
+        `snapshot` (Revision, Einstellungen) nutzt der automatische Lauf, damit er genau mit
+        den Einstellungen arbeitet, für die `tick` ihn freigegeben hat.
+        """
+        revision, cfg = snapshot or self._snapshot()  # kann werfen: vor der Sperre
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Eine Update-Prüfung läuft bereits")
-        revision, install_error = self._settings_rev, None
+        install_error = None
         try:
-            self._run(force, revision)
+            self._run(force, revision, cfg)
         except UpdateError as exc:
             self._note_error(str(exc))
             if not isinstance(exc, InstallError):
@@ -573,8 +581,17 @@ class UpdateWatcher:
         self._errors += 1
         self.state["error"] = text
 
-    def _run(self, force, revision):
-        cfg = self.settings()
+    def _outdated(self, revision, tag):
+        """True (mit Log), wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
+        if revision == self._settings_rev:
+            return False
+        LOG.info(
+            "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
+            tag,
+        )
+        return True
+
+    def _run(self, force, revision, cfg):
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
             raise UpdateError("Repo und Zugriffstoken eintragen")
@@ -590,20 +607,17 @@ class UpdateWatcher:
         self.state["latest"] = release["tag_name"] if release else None
         # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
         # den alten Werten installieren, der nächste Durchlauf prüft neu.
-        if release and revision != self._settings_rev:
-            LOG.info(
-                "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
-                release["tag_name"],
-            )
-        elif release:
-            self._install(repo, token, release["tag_name"])
+        if release and not self._outdated(revision, release["tag_name"]):
+            self._install(repo, token, release["tag_name"], revision)
 
-    def _install(self, repo, token, tag):
+    def _install(self, repo, token, tag, revision):
         LOG.info("Update %s -> %s", VERSION, tag)
         os.makedirs(os.path.join(self.app_dir, STATE_DIR), exist_ok=True)
         archive = os.path.join(self.app_dir, STATE_DIR, "release.tar.gz")
         try:
             download(repo, tag, token, archive)
+            if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
+                return
             install(archive, self.app_dir, tag)
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
