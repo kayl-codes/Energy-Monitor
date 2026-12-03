@@ -72,6 +72,8 @@ CONTENT_TYPES = {
     ".js": "application/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
 }
 
 
@@ -731,7 +733,7 @@ class App:
     def test_push(self, _data):
         try:
             self.notifier.send(
-                "Test vom Energie-Monitor", "So sehen Alarme auf dem Handy aus."
+                "Test vom Energy Monitor", "So sehen Alarme auf dem Handy aus."
             )
         except OSError as exc:
             raise ValueError(f"Senden fehlgeschlagen: {exc}") from exc

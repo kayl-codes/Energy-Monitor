@@ -1,8 +1,10 @@
 import io
 import os
+import re
 import shutil
 import tarfile
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -244,6 +246,24 @@ class RollbackTest(TempDirTest):
         self.assertFalse(os.path.exists(os.path.join(state, MARKER_FILE)))
         self.assertFalse(startup_guard(self.app))  # danach keine Marke mehr
 
+    def test_rollback_blocks_the_release_only_for_its_repo(self):
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG, repo="kayl-codes/a")
+        startup_guard(self.app)
+        startup_guard(self.app)
+        startup_guard(self.app)
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), NEW_TAG)
+        self.assertIsNone(updater.skipped_tag(failed, "kayl-codes/b"))
+
+    def test_rollback_without_a_repo_blocks_the_release_everywhere(self):
+        self.installed()  # ohne Repo, etwa von einer älteren Fassung installiert
+        startup_guard(self.app)
+        startup_guard(self.app)
+        startup_guard(self.app)
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertNotIn("repo", failed)
+        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/b"), NEW_TAG)
+
     def test_no_marker_means_nothing_to_do(self):
         self.assertFalse(startup_guard(self.app))
 
@@ -257,6 +277,22 @@ class FakeStore:
 
     def set_json_setting(self, key, value):
         self.data[key] = value
+
+
+class WatchedLock:
+    """Sperre, die meldet, sobald ein Aufrufer auf sie warten muss."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_exc):
+        self._lock.release()
 
 
 class WatcherTest(TempDirTest):
@@ -311,17 +347,466 @@ class WatcherTest(TempDirTest):
         self.releases = [release("v0.9.1")]
         with mock.patch("energie.updater.install", side_effect=InstallError("kaputt")):
             self.watcher.tick()
+        self.assertEqual(self.watcher.status()["error"], "kaputt")
         self.assertEqual(self.restarts, [])
         self.assertIn("kaputt", self.watcher.warning())
+        self.watcher._last_run = float("-inf")  # Abstand abgelaufen
         with mock.patch("energie.updater.install") as again:
             self.watcher.tick()
         again.assert_not_called()
+        self.assertEqual(len(self.fetches), 2)  # die Liste wurde wieder abgefragt
 
     def test_newer_release_after_failure_is_tried(self):
         updater.mark_failed(self.app, "v0.9.1", "kaputt")
         self.releases = [release("v0.9.1"), release("v0.9.2")]
         self.watcher.tick()
         self.assertIn("0.9.2", self.read("energie/about.py"))
+
+    def test_check_happens_only_after_the_chosen_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.tick()
+        self.age(3590)  # kurz vor Ablauf der Stunde (Standard)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.age(10)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_interval_is_validated_and_defaults_to_hourly(self):
+        self.assertEqual(self.watcher.status()["interval_s"], 3600)
+        self.watcher.save({"interval_s": 300})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+        for bad in (7, "60", None, 0):
+            with self.assertRaises(ValueError):
+                self.watcher.save({"interval_s": bad})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+
+    def age(self, seconds):
+        self.watcher._last_run -= seconds
+
+    def test_tick_uses_the_chosen_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 300})
+        self.watcher.tick()
+        self.age(290)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.age(10)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_saving_without_interval_keeps_it(self):
+        self.watcher.save({"interval_s": 300})
+        self.watcher.save({"rc": True})
+        self.assertEqual(self.watcher.status()["interval_s"], 300)
+
+    def test_invalid_stored_interval_falls_back_to_default(self):
+        self.releases = [release("v0.9.0")]
+        self.store.data[updater.SETTING_KEY]["interval_s"] = "300"
+        self.assertEqual(self.watcher.status()["interval_s"], updater.DEFAULT_CHECK_S)
+        self.watcher.tick()
+        self.age(300)  # der ungültige Wert zählt nicht
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.age(updater.DEFAULT_CHECK_S - 300)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_saved_settings_are_checked_at_the_next_tick(self):
+        self.releases = [release(NEW_TAG, prerelease=True)]  # nur mit "rc" gewünscht
+        self.watcher.tick()
+        self.assertEqual(self.restarts, [])
+        self.watcher.save({"rc": True})
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+        self.assertEqual(len(self.restarts), 1)  # mit den gespeicherten Einstellungen
+
+    def test_settings_saved_during_a_check_are_not_swallowed(self):
+        self.releases = [release(NEW_TAG, prerelease=True)]  # nur mit "rc" gewünscht
+
+        def fetch_and_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            return self.releases, "etag-1"
+
+        with mock.patch("energie.updater.fetch_releases", fetch_and_save):
+            self.watcher.tick()
+        self.assertTrue(self.watcher.status()["rc"])  # während der Prüfung gespeichert
+        self.assertEqual(self.restarts, [])  # die Prüfung lief mit den alten Werten
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+        self.assertEqual(len(self.restarts), 1)  # die Folgeprüfung nutzt die neuen
+
+    def test_manual_run_restarts_the_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.run(force=True)
+        self.assertEqual(len(self.fetches), 1)  # die manuelle Prüfung hat abgefragt
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_failed_checks_retry_early_until_the_warning_stands(self):
+        self.watcher.save({"interval_s": 86400})
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ) as fetch:
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+            self.age(290)  # kurz vor Ablauf der 5 Minuten
+            self.assertIsNone(self.watcher.tick())
+            for _ in range(updater.ERROR_WARN_AFTER - 1):
+                self.age(updater.RETRY_S)
+                with self.assertRaises(UpdateError):
+                    self.watcher.tick()
+            self.age(updater.RETRY_S)
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(fetch.call_count, updater.ERROR_WARN_AFTER)
+        self.assertIn("kein Netz", self.watcher.warning())
+
+    def test_unexpected_error_reaches_the_status(self):
+        failing = mock.patch(
+            "energie.updater.fetch_releases", side_effect=OSError("voll")
+        )
+        with failing, self.assertLogs("energie", "ERROR"):
+            for _ in range(updater.ERROR_WARN_AFTER):
+                with self.assertRaises(UpdateError):
+                    self.watcher.run()
+        self.assertIn("OSError", self.watcher.status()["error"])
+        self.assertIn("OSError", self.watcher.warning())
+
+    def test_successful_check_waits_the_whole_interval(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 86400})
+        self.watcher.tick()
+        self.age(updater.RETRY_S)
+        self.assertIsNone(self.watcher.tick())
+        self.assertEqual(len(self.fetches), 1)
+
+    def test_short_interval_is_not_slowed_down_by_the_retry_delay(self):
+        self.watcher.save({"interval_s": 60})
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ):
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+            self.age(60)
+            with self.assertRaises(UpdateError):
+                self.watcher.tick()
+
+    def test_a_tick_slightly_early_still_counts(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.save({"interval_s": 60})
+        with mock.patch("energie.updater.time.monotonic") as clock:  # feste Uhr
+            clock.return_value = 1000.0
+            self.watcher.tick()
+            clock.return_value = 1058.5
+            self.watcher.tick()
+            self.assertEqual(len(self.fetches), 1)
+            clock.return_value = 1059.5
+            self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
+
+    def test_saving_clears_the_old_warning(self):
+        with mock.patch(
+            "energie.updater.fetch_releases", side_effect=UpdateError("kein Netz")
+        ):
+            for _ in range(updater.ERROR_WARN_AFTER):
+                with self.assertRaises(UpdateError):
+                    self.watcher.run()
+        self.watcher.save({"rc": True})
+        self.assertIsNone(self.watcher.warning())
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_unchanged_list_after_saving_during_a_check_is_fetched_again(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.run()
+
+        def unchanged(_repo, _token, etag=None):
+            self.watcher.save({"rc": True})
+            return None, etag
+
+        with mock.patch("energie.updater.fetch_releases", unchanged):
+            self.watcher.run()
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)  # die neuen Einstellungen wurden geprüft
+        self.assertIsNone(self.fetches[-1][2])
+
+    def test_settings_saved_during_a_check_stop_the_installation(self):
+        def fetch_and_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            return self.releases, "etag-1"
+
+        with (
+            mock.patch("energie.updater.fetch_releases", fetch_and_save),
+            mock.patch("energie.updater.download") as download,
+        ):
+            status = self.watcher.run()
+        download.assert_not_called()  # schon der Download unterbleibt
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertIsNone(status["checked"])  # gehört zu den alten Werten
+        self.watcher.tick()  # der nächste Durchlauf prüft mit den neuen Werten
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_settings_saved_during_the_download_stop_the_installation(self):
+        def download_and_save(_repo, tag, _token, target):
+            self.watcher.save({"enabled": False})
+            make_archive(target, program(tag.lstrip("v")))
+
+        patched = mock.patch("energie.updater.download", download_and_save)
+        installing = mock.patch("energie.updater.install")
+        with patched, installing as install_call, self.assertLogs("energie") as logs:
+            status = self.watcher.run()
+        install_call.assert_not_called()  # das Archiv wird gar nicht erst geprüft
+        self.assertIn("nicht installiert", "\n".join(logs.output))
+        self.assertEqual(
+            (status["checked"], status["error"], status["pending"], status["failed"]),
+            (None, None, False, None),
+        )
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertFalse(
+            os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
+        )
+
+    def test_settings_saved_during_the_validation_stop_the_installation(self):
+        real_validate = updater.validate
+
+        def validate_and_save(tree, tag):
+            real_validate(tree, tag)
+            self.watcher.save({"enabled": False})
+
+        patched = mock.patch("energie.updater.validate", validate_and_save)
+        with patched, self.assertLogs("energie", "INFO") as logs:
+            status = self.watcher.run()
+        self.assertIn("nicht installiert", "\n".join(logs.output))
+        self.assertEqual(
+            (status["checked"], status["error"], status["pending"], status["failed"]),
+            (None, None, False, None),
+        )
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        # weder Archiv noch Zwischenordner noch Sicherung bleiben liegen
+        self.assertEqual(os.listdir(os.path.join(self.app, STATE_DIR)), [])
+
+    def test_settings_saved_during_the_installation_keep_the_restart(self):
+        real_install = updater.install
+
+        def install_and_save(*args):
+            installed = real_install(*args)
+            self.watcher.save({"rc": True})
+            return installed
+
+        with mock.patch("energie.updater.install", install_and_save):
+            status = self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertEqual((status["pending"], status["latest"]), (True, None))
+
+    def read_during_a_save(self, data, read):
+        """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
+        lock = self.watcher._save_lock = WatchedLock()
+        real_set = self.store.set_json_setting
+        answers = []
+        reader = threading.Thread(target=lambda: answers.append(read()))
+
+        def set_and_read(key, value):
+            real_set(key, value)  # gespeichert, die Revision ist noch die alte
+            reader.start()
+            self.assertTrue(lock.contended.wait(5), "Lesen wartet nicht aufs Speichern")
+
+        with mock.patch.object(self.store, "set_json_setting", set_and_read):
+            self.watcher.save(data)
+        reader.join(5)
+        return answers[0]
+
+    def test_install_check_waits_for_a_save_in_progress(self):
+        revision, _cfg = self.watcher._snapshot()
+        outdated = self.read_during_a_save(
+            {"enabled": False}, lambda: self.watcher._outdated(revision, NEW_TAG)
+        )
+        self.assertTrue(outdated)
+
+    def test_snapshot_waits_for_a_save_in_progress(self):
+        before, _cfg = self.watcher._snapshot()
+        revision, cfg = self.read_during_a_save({"rc": True}, self.watcher._snapshot)
+        self.assertEqual((revision, cfg["rc"]), (before + 1, True))
+
+    def test_automatic_check_uses_the_settings_that_allowed_it(self):
+        def disable_while_deciding(_cfg):
+            self.watcher.save({"enabled": False})  # nach der Freigabe durch tick
+            return 0
+
+        with mock.patch.object(self.watcher, "_wait_s", disable_while_deciding):
+            self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)  # geprüft wurde, nur nicht installiert
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_save_during_the_end_of_a_check_is_not_overwritten(self):
+        self.releases = [release("v0.9.0")]
+
+        def save_then_stamp():
+            self.watcher.save({"rc": True})  # zwischen Prüfung und Zuweisung
+            return 5000.0
+
+        stamp = mock.patch(
+            "energie.updater.time.monotonic", side_effect=save_then_stamp
+        )
+        with stamp as clock:
+            self.watcher.run()
+        clock.assert_called()  # die Zuweisung lief, und damit das Speichern darin
+        self.assertTrue(self.watcher.status()["rc"])
+        self.assertEqual(self.watcher._last_run, float("-inf"))
+
+    def test_saving_forgets_the_outdated_check_result(self):
+        with mock.patch.object(self.watcher, "_install"):
+            status = self.watcher.run()
+        self.assertEqual(status["latest"], NEW_TAG)
+        self.assertIsNotNone(status["checked"])
+        status = self.watcher.save({"enabled": False})
+        self.assertIsNone(status["latest"])
+        self.assertIsNone(status["checked"])
+
+    def test_unchanged_save_keeps_the_last_check(self):
+        self.releases = [release("v0.9.0")]
+        self.watcher.tick()
+        revision, etag = self.watcher._settings_rev, self.watcher._etag
+        last_run, checked = self.watcher._last_run, self.watcher.state["checked"]
+        self.assertIsNotNone(etag)
+        self.assertIsNotNone(checked)
+        self.watcher.save({})  # nichts geändert
+        self.assertEqual(self.watcher._settings_rev, revision)
+        self.assertEqual(self.watcher._etag, etag)
+        self.assertEqual(self.watcher._last_run, last_run)
+        self.assertEqual(self.watcher.state["checked"], checked)
+
+    def test_unchanged_save_during_the_download_keeps_the_installation(self):
+        def download_and_save(_repo, tag, _token, target):
+            self.watcher.save({})  # nichts geändert
+            make_archive(target, program(tag.lstrip("v")))
+
+        with mock.patch("energie.updater.download", download_and_save):
+            self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_rejected_save_changes_nothing(self):
+        before = dict(self.store.data[updater.SETTING_KEY])
+        self.watcher._last_run = 123.0
+        with self.assertRaises(ValueError):
+            self.watcher.save({"interval_s": 7})
+        self.assertEqual(self.store.data[updater.SETTING_KEY], before)
+        self.assertEqual(self.watcher._last_run, 123.0)
+        self.watcher.save({"rc": True})  # die Sperre ist wieder frei
+        self.assertTrue(self.watcher.status()["rc"])
+
+    def test_overlapping_saves_do_not_overwrite_each_other(self):
+        lock = self.watcher._save_lock = WatchedLock()
+        real_set = self.store.set_json_setting
+        other = threading.Thread(target=self.watcher.save, args=({"rc": True},))
+
+        def set_and_overlap(key, value):
+            self.store.set_json_setting = real_set  # der zweite Aufruf läuft direkt
+            other.start()
+            self.assertTrue(lock.contended.wait(5), "zweites Speichern wartet nicht")
+            real_set(key, value)
+
+        with mock.patch.object(self.store, "set_json_setting", set_and_overlap):
+            self.watcher.save({"interval_s": 300})
+        other.join(5)
+        status = self.watcher.status()
+        self.assertEqual((status["interval_s"], status["rc"]), (300, True))
+
+    def test_failure_of_a_check_with_old_settings_is_dropped(self):
+        def fail_after_save(_repo, _token, _etag=None):
+            self.watcher.save({"enabled": False})
+            raise UpdateError("altes Token")
+
+        failing = mock.patch("energie.updater.fetch_releases", fail_after_save)
+        with failing, self.assertLogs("energie", "WARNING") as logs:
+            status = self.watcher.run()  # der Aufrufer bekommt den alten Fehler nicht
+        self.assertIn("altes Token", "\n".join(logs.output))
+        self.assertEqual((status["checked"], status["error"]), (None, None))
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_internal_error_is_raised_even_if_settings_change_meanwhile(self):
+        def crash_after_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            raise OSError("voll")
+
+        failing = mock.patch("energie.updater.fetch_releases", crash_after_save)
+        with (
+            failing,
+            self.assertLogs("energie", "ERROR"),
+            self.assertRaises(UpdateError),
+        ):
+            self.watcher.run()
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_page_offers_exactly_the_accepted_intervals(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "static", "settings.js")
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        block = source.split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
+        offered = [int(sec) for sec in re.findall(r"\[(\d+),", block)]
+        self.assertEqual(offered, list(updater.CHECK_CHOICES_S))
+        # die Liste füllt auch wirklich die Auswahl im Formular
+        self.assertRegex(
+            source,
+            r"update_interval\.replaceChildren\(\s*\.\.\.UPDATE_INTERVALS\.map\(",
+        )
+
+    def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
+        def broken(*_args):
+            self.watcher.save({"repo": "kayl-codes/anderes"})
+            raise InstallError("kaputt")
+
+        patched = mock.patch("energie.updater.install", broken)
+        with patched, self.assertLogs("energie", "ERROR") as logs:
+            status = self.watcher.run()
+        self.assertEqual(status["error"], "kaputt")
+        self.assertIn("kaputt", logs.output[0])
+        self.assertEqual(status["failed"]["repo"], "kayl-codes/Energy-Monitor")
+        self.watcher.tick()  # derselbe Tag aus dem neuen Repo wird nicht übersprungen
+        self.assertEqual(self.fetches[-1][0], "kayl-codes/anderes")
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_failure_stays_remembered_if_the_repo_stays(self):
+        def broken(*_args):
+            self.watcher.save({"enabled": False})  # gleiches Repo
+            raise InstallError("kaputt")
+
+        with (
+            mock.patch("energie.updater.install", broken),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.run()
+        self.assertEqual(self.watcher.status()["failed"]["tag"], NEW_TAG)
+        self.assertIn("kaputt", self.watcher.warning())
+
+    def test_failure_marker_blocks_the_tag_only_for_its_repo(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
+        self.watcher.run()  # gleiches Repo: gesperrt
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
+        self.watcher.save({"repo": "kayl-codes/anderes"})  # später gewechselt
+        self.watcher.run()
+        self.assertEqual(len(self.fetches), 2)
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_failure_marker_ignores_the_case_of_the_repo_name(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
+        self.watcher.save({"repo": "KAYL-CODES/energy-monitor"})  # gleiches Repo
+        self.watcher.run()
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
+
+    def test_install_hands_the_repo_to_the_marker_of_the_new_version(self):
+        self.watcher.run()
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual(marker["repo"], self.store.data[updater.SETTING_KEY]["repo"])
+
+    def test_failure_marker_without_repo_blocks_every_repo(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall
+        self.watcher.save({"repo": "kayl-codes/anderes"})
+        self.watcher.run()
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
 
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})

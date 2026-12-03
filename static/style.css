@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE. */
-/* Energie-Monitor – hell und dunkel über Tokens */
+/* Energy Monitor – hell und dunkel über Tokens */
 :root {
   color-scheme: light dark;
   --bg: #f4f5f7;
@@ -14,6 +14,7 @@
   --accent-ink: #ffffff;
   --danger: #c62f2f;
   --ok: #008a17;
+  --brand: #15803d;
   --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
   --radius: 12px;
   --s0: #257de0;
@@ -45,6 +46,7 @@
     --accent: #338ced;
     --danger: #eb6263;
     --ok: #0aac23;
+    --brand: #4ade80;
     --shadow: none;
     --s0: #338ced;
     --s1: #e76624;
@@ -74,6 +76,7 @@
   --accent: #338ced;
   --danger: #eb6263;
   --ok: #0aac23;
+  --brand: #4ade80;
   --shadow: none;
   --s0: #338ced;
   --s1: #e76624;
@@ -155,6 +158,12 @@ input[type="text"], input[type="password"], input[type="date"], select {
   border-bottom: 1px solid var(--line);
 }
 .top h1 { margin-right: 0; }
+/* Marke: Icon aus /assets, Schriftzug als Text (folgt hell/dunkel, braucht keine Schriftdatei) */
+.brand { display: flex; align-items: center; gap: 8px; line-height: 1; }
+.brand img { width: 36px; height: 36px; }
+.brand span { display: flex; flex-direction: column; gap: 3px; }
+.brand b { font-weight: 800; letter-spacing: -0.02em; }
+.brand small { font-size: 0.55em; font-weight: 600; letter-spacing: 0.26em; text-transform: uppercase; color: var(--brand); }
 /* Heute steht immer an derselben Stelle (links ausgerichtet), nur das rechte Ende wandert */
 .periods { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 0 auto; }
 #today { min-width: 5.5rem; text-align: center; } /* Text wechselt (Heute, Dieser, Bis heute) */

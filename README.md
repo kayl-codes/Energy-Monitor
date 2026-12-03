@@ -1,4 +1,6 @@
-# Energie-Monitor (Emporia Vue 3, lokal)
+![Energy Monitor](docs/brand/banner-wide.png)
+
+# Energy Monitor (Emporia Vue 3, lokal)
 
 Lokale Webseite für den Emporia Vue 3: Live-Werte, Verbrauch und Kosten je Zeitraum,
 Kreise benennen, Kreise zu Gruppen zusammenfassen (z. B. drei Phasen eines
@@ -263,7 +265,11 @@ Einstellungen → System → „Auto-Update aus GitHub“: Repo (`besitzer/name`
 Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“ (Tags wie `v1.0.0-rc1`).
 
 - **Auslöser ist ein GitHub-Release** (Tag `vX.Y.Z`), nicht ein Push auf den Hauptzweig. Der Server
-  fragt jede Minute die Release-Liste ab (mit ETag, das zählt nicht gegen das Abruf-Limit).
+  fragt im gewählten Abstand die Release-Liste ab (1 mal am Tag bis jede Minute, Standard jede
+  Stunde; mit ETag, das zählt nicht gegen das Abruf-Limit). „Jetzt prüfen“ fragt sofort, nach dem
+  Speichern der Einstellungen prüft er innerhalb einer Minute, und nach einem Fehler versucht er es
+  anfangs schon nach etwa 5 Minuten erneut (bei kürzerem Abstand nach diesem). Er schaut dafür
+  minütlich nach, es kann also bis zu eine Minute länger dauern.
 - **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
   „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
   und geht nur an `api.github.com`.
@@ -329,10 +335,11 @@ des Batterie-Ladestands übernommen.
 - `app.py`: Startpunkt. `energie/`: Backend (Erfassung, Speicher, Auswertung, HTTP, Alarme, Push,
   mDNS, Auto-Update), `energie/connectors/`: Konnektor-Typen und Verwaltung.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
-  funktioniert also offline.
+  funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
 - Aufbau und Regeln für Entwickler: `.claude/CLAUDE.md` (nur im Repository, nicht in Installationen),
-  [docs/ROADMAP.md](docs/ROADMAP.md) (offene Punkte), [CHANGELOG.md](CHANGELOG.md).
+  [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte), [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen),
+  [CHANGELOG.md](CHANGELOG.md).
 
 ## Hinweise
 

@@ -4,7 +4,7 @@
 import os
 import time
 
-NAME = "Energie-Monitor"
+NAME = "Energy Monitor"
 VERSION = "0.9.0"
 AUTHOR = "kayl-codes"
 LICENSE = "Alle Rechte vorbehalten (proprietär)"

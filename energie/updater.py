@@ -1,8 +1,8 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Selbst-Update aus GitHub-Releases (auch aus einem privaten Repo).
 
-Ablauf: Jede Minute fragt der Server die Release-Liste des Repos ab (ETag, kostet kein
-Abruf-Limit). Gibt es ein neueres Release (Tag wie `v0.9.1`, mit Schalter auch `v1.0.0-rc1`),
+Ablauf: Im eingestellten Abstand (Standard stündlich) fragt der Server die Release-Liste des
+Repos ab (ETag, kostet kein Abruf-Limit). Gibt es ein neueres Release (Tag wie `v0.9.1`, mit Schalter auch `v1.0.0-rc1`),
 lädt er das Archiv, prüft es in einem Zwischenordner (Dateien, Version, Syntax, Import), tauscht
 die Programmdateien aus, merkt sich die alte Fassung und startet neu. `data/` und `config.json`
 bleiben unberührt.
@@ -13,6 +13,7 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import functools
 import json
 import logging
 import os
@@ -34,10 +35,24 @@ LOG = logging.getLogger("energie")
 
 API = "https://api.github.com"
 SETTING_KEY = "update"
+INTERVAL_KEY = "interval_s"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 TAG_PATTERN = re.compile(r"^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?$")
 VERSION_LINE = re.compile(r'^VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
-CHECK_INTERVAL_S = 60
+CHECK_INTERVAL_S = 60  # Takt des Wächters (Bestätigung einer neuen Version)
+DEFAULT_CHECK_S = 3600
+RETRY_S = 300  # früher erneut, solange noch keine Warnung steht
+CLOCK_SLACK_S = 1  # sonst verpasst „jede Minute“ gelegentlich einen Takt
+CHECK_CHOICES_S = (
+    86400,
+    43200,
+    3600,
+    1800,
+    900,
+    600,
+    300,
+    60,
+)  # Abstand der Release-Abfrage
 STATE_DIR = ".update"
 MARKER_FILE = "pending.json"
 FAILED_FILE = "failed.json"
@@ -99,6 +114,12 @@ def pick_release(releases, current, allow_rc, skip=None):
         if key > best_key:
             best, best_key = release, key
     return best
+
+
+def check_seconds(cfg):
+    """Abstand der Release-Abfrage aus den Einstellungen (Standard stündlich)."""
+    value = cfg.get(INTERVAL_KEY)
+    return value if value in CHECK_CHOICES_S else DEFAULT_CHECK_S
 
 
 def clean_repo(value):
@@ -285,21 +306,29 @@ def restore(app_dir, state_dir):
         shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
 
 
-def install(archive, app_dir, tag):
-    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung."""
+def install(archive, app_dir, tag, cancelled=None, repo=None):
+    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
+
+    `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
+    die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
+    damit ein Rückfall das Release nur für dieses Repo sperrt.
+    """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="new-", dir=state_dir)
     try:
         tree = extract(archive, work)
         validate(tree, tag)
+        if cancelled and cancelled():
+            return False
         swap(app_dir, tree, state_dir)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    write_json(
-        os.path.join(state_dir, MARKER_FILE),
-        {"from": VERSION, "to": tag, "attempts": 0},
-    )
+    marker = {"from": VERSION, "to": tag, "attempts": 0}
+    if repo:
+        marker["repo"] = repo
+    write_json(os.path.join(state_dir, MARKER_FILE), marker)
+    return True
 
 
 # ---------------------------------------------------------------- Marken-Dateien
@@ -325,19 +354,31 @@ def _state_path(app_dir, name):
     return os.path.join(app_dir, STATE_DIR, name)
 
 
-def mark_failed(app_dir, tag, reason):
+def mark_failed(app_dir, tag, reason, repo=None):
+    """Release als gescheitert merken; mit `repo` gilt die Sperre nur für dieses Repo."""
     os.makedirs(os.path.join(app_dir, STATE_DIR), exist_ok=True)
-    write_json(
-        _state_path(app_dir, FAILED_FILE),
-        {"tag": tag, "reason": reason, "ts": int(time.time())},
-    )
+    marker = {"tag": tag, "reason": reason, "ts": int(time.time())}
+    if repo:
+        marker["repo"] = repo
+    write_json(_state_path(app_dir, FAILED_FILE), marker)
+
+
+def skipped_tag(failed, repo):
+    """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes).
+
+    GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung.
+    """
+    marked = failed.get("repo")
+    if marked is None or marked.casefold() == repo.casefold():
+        return failed.get("tag")
+    return None
 
 
 def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
     restore(app_dir, os.path.join(app_dir, STATE_DIR))
-    mark_failed(app_dir, marker.get("to", "?"), reason)
+    mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
         os.remove(_state_path(app_dir, MARKER_FILE))
     except OSError:
@@ -370,7 +411,7 @@ def startup_guard(app_dir):
 
 
 class UpdateWatcher:
-    """Prüft jede Minute auf ein neues Release und bestätigt/verwirft die gerade installierte."""
+    """Prüft im eingestellten Abstand auf ein neues Release; bestätigt/verwirft die neue Fassung."""
 
     def __init__(self, store, app_dir, restart, health, interval=CHECK_INTERVAL_S):
         self.store = store
@@ -381,8 +422,11 @@ class UpdateWatcher:
         self.state = {"latest": None, "checked": None, "error": None}
         self._etag = None
         self._releases = None
+        self._last_run = float("-inf")  # monotone Zeit der letzten Release-Abfrage
         self._errors = 0
         self._unhealthy = 0
+        self._settings_rev = 0
+        self._save_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -398,30 +442,55 @@ class UpdateWatcher:
             "repo": cfg.get("repo", ""),
             "rc": bool(cfg.get("rc")),
             "token_set": bool(cfg.get("token")),
+            INTERVAL_KEY: check_seconds(cfg),
         }
 
     def save(self, data):
-        cfg = self.settings()
+        with self._save_lock:  # Lesen, Zusammenführen und Schreiben nie überlappen
+            cfg = self.settings()
+            merged = self._merge(data, cfg)
+            # Unverändert speichern lässt Prüfung, Takt und Fehlerstand in Ruhe; eine neue
+            # Prüfung nach einem Fehler startet das Ändern der Einstellung oder „Jetzt prüfen“.
+            if merged != cfg:
+                self.store.set_json_setting(SETTING_KEY, merged)
+                self._settings_rev += 1
+                self._forget_last_check()
+        return self.status()
+
+    def _snapshot(self):
+        """Revision und Einstellungen zusammen lesen, nie mitten in einem Speichern."""
+        with self._save_lock:
+            return self._settings_rev, self.settings()
+
+    @staticmethod
+    def _merge(data, cfg):
+        """Neue Einstellungen aus Eingabe und gespeichertem Stand; ValueError bei Fehlern."""
         repo = clean_repo(data.get("repo", cfg.get("repo")))
         token = str(data.get("token") or "").strip() or cfg.get("token", "")
         if data.get("clear_token"):
             token = ""
         enabled = bool(data.get("enabled", cfg.get("enabled")))
+        interval = data.get(INTERVAL_KEY, check_seconds(cfg))
+        if interval not in CHECK_CHOICES_S:
+            raise ValueError("Ungültiges Prüfintervall")
         if enabled and not (repo and token):
             raise ValueError(
                 "Für das Auto-Update werden Repo und Zugriffstoken gebraucht"
             )
-        self.store.set_json_setting(
-            SETTING_KEY,
-            {
-                "enabled": enabled,
-                "repo": repo,
-                "token": token,
-                "rc": bool(data.get("rc", cfg.get("rc"))),
-            },
-        )
-        self._etag = self._releases = None  # neue Einstellungen: Liste frisch holen
-        return self.status()
+        return {
+            "enabled": enabled,
+            "repo": repo,
+            "token": token,
+            "rc": bool(data.get("rc", cfg.get("rc"))),
+            INTERVAL_KEY: interval,
+        }
+
+    def _forget_last_check(self):
+        """Nach neuen Einstellungen: Liste frisch holen, alten Stand vergessen, gleich prüfen."""
+        self._etag = self._releases = None
+        self._last_run = float("-inf")
+        self._errors = 0
+        self.state.update(latest=None, checked=None, error=None)
 
     def status(self):
         failed = read_json(_state_path(self.app_dir, FAILED_FILE))
@@ -461,9 +530,19 @@ class UpdateWatcher:
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
         if read_json(_state_path(self.app_dir, MARKER_FILE)):
             return self._confirm_or_roll_back()
-        if self.settings().get("enabled"):
-            return self.run()
-        return None
+        revision, cfg = self._snapshot()
+        if not cfg.get("enabled"):
+            return None
+        if time.monotonic() - self._last_run < self._wait_s(cfg) - CLOCK_SLACK_S:
+            return None
+        return self.run(snapshot=(revision, cfg))
+
+    def _wait_s(self, cfg):
+        """Abstand bis zur nächsten Abfrage; nach den ersten Fehlern kürzer."""
+        interval = check_seconds(cfg)
+        if 0 < self._errors < ERROR_WARN_AFTER:
+            return min(interval, RETRY_S)
+        return interval
 
     def _confirm_or_roll_back(self):
         if self.health():
@@ -484,27 +563,70 @@ class UpdateWatcher:
             os.remove(_state_path(self.app_dir, FAILED_FILE))
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
 
-    def run(self, force=False):
-        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status."""
+    def run(self, force=False, snapshot=None):
+        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status.
+
+        `snapshot` (Revision, Einstellungen) nutzt der automatische Lauf, damit er genau mit
+        den Einstellungen arbeitet, für die `tick` ihn freigegeben hat.
+        """
+        revision, cfg = snapshot or self._snapshot()  # kann werfen: vor der Sperre
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Eine Update-Prüfung läuft bereits")
+        install_error = None
         try:
-            self._run(force)
+            self._run(force, revision, cfg)
+        except InstallError as exc:
+            self._note_error(str(exc))
+            install_error = str(exc)
         except UpdateError as exc:
-            self._errors += 1
-            self.state["error"] = str(exc)
-            if not isinstance(exc, InstallError):
+            self._note_error(str(exc))
+            if not self._changed_since(revision):
                 raise
+            # Der Fehler gehört zu inzwischen ersetzten Einstellungen: nur ins Log
+            LOG.warning(
+                "Fehler einer Prüfung mit alten Einstellungen verworfen: %s", exc
+            )
+        except Exception as exc:
+            LOG.exception("Update-Prüfung: interner Fehler")
+            message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
+            self._note_error(message)
+            raise UpdateError(message) from exc
         else:
             self._errors = 0
             self.state["error"] = None
         finally:
             self.state["checked"] = int(time.time())
+            self._last_run = time.monotonic()
+            if revision != self._settings_rev:
+                # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten.
+                # Erst zuweisen, dann prüfen: ein Speichern dazwischen wird so nie überschrieben.
+                self._forget_last_check()
             self._lock.release()
-        return self.status()
+        status = self.status()
+        if install_error:  # auch zeigen, wenn währenddessen gespeichert wurde
+            status["error"] = install_error
+        return status
 
-    def _run(self, force):
-        cfg = self.settings()
+    def _note_error(self, text):
+        self._errors += 1
+        self.state["error"] = text
+
+    def _changed_since(self, revision):
+        """True, wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
+        with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
+            return revision != self._settings_rev
+
+    def _outdated(self, revision, tag):
+        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation."""
+        if not self._changed_since(revision):
+            return False
+        LOG.info(
+            "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
+            tag,
+        )
+        return True
+
+    def _run(self, force, revision, cfg):
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
             raise UpdateError("Repo und Zugriffstoken eintragen")
@@ -515,21 +637,29 @@ class UpdateWatcher:
             self._releases = releases
         failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
         release = pick_release(
-            self._releases, VERSION, cfg.get("rc"), skip=failed.get("tag")
+            self._releases, VERSION, cfg.get("rc"), skip=skipped_tag(failed, repo)
         )
         self.state["latest"] = release["tag_name"] if release else None
-        if release:
-            self._install(repo, token, release["tag_name"])
+        # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
+        # den alten Werten installieren, der nächste Durchlauf prüft neu.
+        if release and not self._outdated(revision, release["tag_name"]):
+            self._install(repo, token, release["tag_name"], revision)
 
-    def _install(self, repo, token, tag):
+    def _install(self, repo, token, tag, revision):
         LOG.info("Update %s -> %s", VERSION, tag)
         os.makedirs(os.path.join(self.app_dir, STATE_DIR), exist_ok=True)
         archive = os.path.join(self.app_dir, STATE_DIR, "release.tar.gz")
         try:
             download(repo, tag, token, archive)
-            install(archive, self.app_dir, tag)
+            if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
+                return
+            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
+            cancelled = functools.partial(self._outdated, revision, tag)
+            if not install(archive, self.app_dir, tag, cancelled, repo):
+                return
         except InstallError as exc:
-            mark_failed(self.app_dir, tag, str(exc))
+            LOG.exception("Update auf %s nicht installiert", tag)
+            mark_failed(self.app_dir, tag, str(exc), repo)
             raise
         finally:
             if os.path.isfile(archive):
