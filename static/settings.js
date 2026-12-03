@@ -647,7 +647,8 @@ export class Settings {
       const st = await api("/api/update/run", {});
       this.showUpdate(st);
       if (st.pending) {
-        setMsg($("update-msg"), `Version ${st.latest} installiert, Server startet neu …`);
+        const installed = st.latest ? `Version ${st.latest}` : "Neue Version"; // leer nach Speichern während der Installation
+        setMsg($("update-msg"), `${installed} installiert, Server startet neu …`);
         await this.waitForServer($("update-msg"));
       } else if (!st.error) {
         // Ohne Zeitstempel hat der Server das Ergebnis verworfen: währenddessen wurde gespeichert

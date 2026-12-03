@@ -499,32 +499,59 @@ class WatcherTest(TempDirTest):
             self.watcher.save({"enabled": False})
             make_archive(target, program(tag.lstrip("v")))
 
-        with mock.patch("energie.updater.download", download_and_save):
-            self.watcher.run()
+        patched = mock.patch("energie.updater.download", download_and_save)
+        with patched, self.assertLogs("energie", "INFO") as logs:
+            status = self.watcher.run()
+        self.assertIn("nicht installiert", "\n".join(logs.output))
+        self.assertEqual(
+            (status["checked"], status["error"], status["pending"], status["failed"]),
+            (None, None, False, None),
+        )
         self.assertEqual(self.restarts, [])
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertFalse(
             os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
         )
-        self.assertIsNone(self.watcher.status()["failed"])  # kein Fehlschlag vermerkt
+
+    def test_settings_saved_during_the_installation_keep_the_restart(self):
+        real_install = updater.install
+
+        def install_and_save(archive, app_dir, tag):
+            real_install(archive, app_dir, tag)
+            self.watcher.save({"rc": True})
+
+        with mock.patch("energie.updater.install", install_and_save):
+            status = self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertEqual((status["pending"], status["latest"]), (True, None))
+
+    def read_during_a_save(self, data, read):
+        """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
+        real_set = self.store.set_json_setting
+        answers = []
+        reader = threading.Thread(target=lambda: answers.append(read()))
+
+        def set_and_read(key, value):
+            real_set(key, value)  # gespeichert, die Revision ist noch die alte
+            reader.start()
+            reader.join(0.5)  # mit der Sperre wartet das Lesen auf das Speichern
+
+        with mock.patch.object(self.store, "set_json_setting", set_and_read):
+            self.watcher.save(data)
+        reader.join(5)
+        return answers[0]
 
     def test_install_check_waits_for_a_save_in_progress(self):
         revision, _cfg = self.watcher._snapshot()
-        real_set = self.store.set_json_setting
-        answers = []
-        check = threading.Thread(
-            target=lambda: answers.append(self.watcher._outdated(revision, NEW_TAG))
+        outdated = self.read_during_a_save(
+            {"enabled": False}, lambda: self.watcher._outdated(revision, NEW_TAG)
         )
+        self.assertTrue(outdated)
 
-        def set_and_check(key, value):
-            real_set(key, value)  # gespeichert, die Revision ist noch die alte
-            check.start()
-            check.join(0.5)  # mit der Sperre wartet die Prüfung auf das Speichern
-
-        with mock.patch.object(self.store, "set_json_setting", set_and_check):
-            self.watcher.save({"enabled": False})
-        check.join(5)
-        self.assertEqual(answers, [True])
+    def test_snapshot_waits_for_a_save_in_progress(self):
+        before, _cfg = self.watcher._snapshot()
+        revision, cfg = self.read_during_a_save({"rc": True}, self.watcher._snapshot)
+        self.assertEqual((revision, cfg["rc"]), (before + 1, True))
 
     def test_automatic_check_uses_the_settings_that_allowed_it(self):
         def disable_while_deciding(_cfg):
