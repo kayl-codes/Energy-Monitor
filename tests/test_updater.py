@@ -329,6 +329,7 @@ class WatcherTest(TempDirTest):
         self.releases = [release("v0.9.1")]
         with mock.patch("energie.updater.install", side_effect=InstallError("kaputt")):
             self.watcher.tick()
+        self.assertEqual(self.watcher.status()["error"], "kaputt")
         self.assertEqual(self.restarts, [])
         self.assertIn("kaputt", self.watcher.warning())
         self.watcher._last_run = float("-inf")  # Abstand abgelaufen
@@ -506,8 +507,12 @@ class WatcherTest(TempDirTest):
             self.watcher.save({"rc": True})
             return self.releases, "etag-1"
 
-        with mock.patch("energie.updater.fetch_releases", fetch_and_save):
+        with (
+            mock.patch("energie.updater.fetch_releases", fetch_and_save),
+            mock.patch("energie.updater.download") as download,
+        ):
             status = self.watcher.run()
+        download.assert_not_called()  # schon der Download unterbleibt
         self.assertEqual(self.restarts, [])
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertIsNone(status["checked"])  # gehört zu den alten Werten
@@ -520,8 +525,10 @@ class WatcherTest(TempDirTest):
             make_archive(target, program(tag.lstrip("v")))
 
         patched = mock.patch("energie.updater.download", download_and_save)
-        with patched, self.assertLogs("energie", "INFO") as logs:
+        installing = mock.patch("energie.updater.install")
+        with patched, installing as install_call, self.assertLogs("energie") as logs:
             status = self.watcher.run()
+        install_call.assert_not_called()  # das Archiv wird gar nicht erst geprüft
         self.assertIn("nicht installiert", "\n".join(logs.output))
         self.assertEqual(
             (status["checked"], status["error"], status["pending"], status["failed"]),
@@ -533,12 +540,33 @@ class WatcherTest(TempDirTest):
             os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
         )
 
+    def test_settings_saved_during_the_validation_stop_the_installation(self):
+        real_validate = updater.validate
+
+        def validate_and_save(tree, tag):
+            real_validate(tree, tag)
+            self.watcher.save({"enabled": False})
+
+        patched = mock.patch("energie.updater.validate", validate_and_save)
+        with patched, self.assertLogs("energie", "INFO") as logs:
+            status = self.watcher.run()
+        self.assertIn("nicht installiert", "\n".join(logs.output))
+        self.assertEqual(
+            (status["checked"], status["error"], status["pending"], status["failed"]),
+            (None, None, False, None),
+        )
+        self.assertEqual(self.restarts, [])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        # weder Archiv noch Zwischenordner noch Sicherung bleiben liegen
+        self.assertEqual(os.listdir(os.path.join(self.app, STATE_DIR)), [])
+
     def test_settings_saved_during_the_installation_keep_the_restart(self):
         real_install = updater.install
 
-        def install_and_save(archive, app_dir, tag):
-            real_install(archive, app_dir, tag)
+        def install_and_save(*args):
+            installed = real_install(*args)
             self.watcher.save({"rc": True})
+            return installed
 
         with mock.patch("energie.updater.install", install_and_save):
             status = self.watcher.run()
@@ -638,7 +666,23 @@ class WatcherTest(TempDirTest):
             raise UpdateError("altes Token")
 
         failing = mock.patch("energie.updater.fetch_releases", fail_after_save)
-        with failing, self.assertRaises(UpdateError):
+        with failing, self.assertLogs("energie", "WARNING") as logs:
+            status = self.watcher.run()  # der Aufrufer bekommt den alten Fehler nicht
+        self.assertIn("altes Token", "\n".join(logs.output))
+        self.assertEqual((status["checked"], status["error"]), (None, None))
+        self.assertIsNone(self.watcher.status()["error"])
+
+    def test_internal_error_is_raised_even_if_settings_change_meanwhile(self):
+        def crash_after_save(_repo, _token, _etag=None):
+            self.watcher.save({"rc": True})
+            raise OSError("voll")
+
+        failing = mock.patch("energie.updater.fetch_releases", crash_after_save)
+        with (
+            failing,
+            self.assertLogs("energie", "ERROR"),
+            self.assertRaises(UpdateError),
+        ):
             self.watcher.run()
         self.assertIsNone(self.watcher.status()["error"])
 

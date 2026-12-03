@@ -16,6 +16,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Sichtbarer Produktname ist „Energy Monitor“.
 
+### Fixed
+
+- Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
+  Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
+- Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
+  inzwischen gespeicherte Einstellungen nicht mehr zurück.
+
 ## [0.9.0] - 2026-12-02
 
 Erste Fassung im Repo.

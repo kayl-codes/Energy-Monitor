@@ -51,6 +51,21 @@ function alarmInput(value) {
   return input;
 }
 
+// Nur gegenüber der Anzeige geänderte Felder: So setzt ein älteres Formular nicht zurück,
+// was inzwischen woanders gespeichert wurde.
+function changedUpdate(form, shown) {
+  const values = {
+    enabled: form.update_enabled.checked,
+    repo: form.update_repo.value,
+    interval_s: Number(form.update_interval.value),
+    rc: form.update_rc.checked,
+  };
+  const data = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== shown[key]));
+  if (form.update_token.value) data.token = form.update_token.value;
+  if (form.update_clear.checked) data.clear_token = true;
+  return data;
+}
+
 export class Settings {
   // onSaved: Seite neu laden; getPeriod: {query, label} des gewählten Zeitraums für den Export
   constructor(onSaved, getPeriod = () => ({ query: "", label: "" })) {
@@ -79,6 +94,7 @@ export class Settings {
       ...UPDATE_INTERVALS.map(([sec, label]) => el("option", label, { value: String(sec) })),
     );
     $("update-form").update_interval.value = String(DEFAULT_INTERVAL_S);
+    this.updateShown = { enabled: false, repo: "", interval_s: DEFAULT_INTERVAL_S, rc: false }; // leeres Formular
     $("update-form").addEventListener("submit", (ev) => void this.saveUpdate(ev));
     $("update-run").addEventListener("click", () => void this.runUpdate());
     $("system-form").holiday_state.replaceChildren(...STATES.map(([code, name]) => el("option", name, { value: code })));
@@ -603,6 +619,7 @@ export class Settings {
 
   showUpdate(st) {
     const form = $("update-form");
+    this.updateShown = st;
     $("update-version").textContent = st.version;
     form.update_enabled.checked = st.enabled;
     form.update_repo.value = st.repo;
@@ -625,16 +642,7 @@ export class Settings {
     ev.preventDefault();
     const form = $("update-form");
     try {
-      this.showUpdate(
-        await api("/api/update", {
-          enabled: form.update_enabled.checked,
-          repo: form.update_repo.value,
-          interval_s: Number(form.update_interval.value),
-          token: form.update_token.value,
-          clear_token: form.update_clear.checked,
-          rc: form.update_rc.checked,
-        }),
-      );
+      this.showUpdate(await api("/api/update", changedUpdate(form, this.updateShown)));
       setMsg($("update-msg"), "Gespeichert.");
     } catch (err) {
       setMsg($("update-msg"), err.message, true);

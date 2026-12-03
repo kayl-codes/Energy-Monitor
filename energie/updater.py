@@ -13,6 +13,7 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import functools
 import json
 import logging
 import os
@@ -305,14 +306,20 @@ def restore(app_dir, state_dir):
         shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
 
 
-def install(archive, app_dir, tag):
-    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung."""
+def install(archive, app_dir, tag, cancelled=None):
+    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
+
+    `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
+    die alte Fassung stehen und das Ergebnis ist False, sonst True.
+    """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="new-", dir=state_dir)
     try:
         tree = extract(archive, work)
         validate(tree, tag)
+        if cancelled and cancelled():
+            return False
         swap(app_dir, tree, state_dir)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -320,6 +327,7 @@ def install(archive, app_dir, tag):
         os.path.join(state_dir, MARKER_FILE),
         {"from": VERSION, "to": tag, "attempts": 0},
     )
+    return True
 
 
 # ---------------------------------------------------------------- Marken-Dateien
@@ -551,11 +559,17 @@ class UpdateWatcher:
         install_error = None
         try:
             self._run(force, revision, cfg)
+        except InstallError as exc:
+            self._note_error(str(exc))
+            install_error = str(exc)
         except UpdateError as exc:
             self._note_error(str(exc))
-            if not isinstance(exc, InstallError):
+            if not self._changed_since(revision):
                 raise
-            install_error = str(exc)
+            # Der Fehler gehört zu inzwischen ersetzten Einstellungen: nur ins Log
+            LOG.warning(
+                "Fehler einer Prüfung mit alten Einstellungen verworfen: %s", exc
+            )
         except Exception as exc:
             LOG.exception("Update-Prüfung: interner Fehler")
             message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
@@ -581,11 +595,14 @@ class UpdateWatcher:
         self._errors += 1
         self.state["error"] = text
 
-    def _outdated(self, revision, tag):
-        """True (mit Log), wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
+    def _changed_since(self, revision):
+        """True, wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
         with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
-            unchanged = revision == self._settings_rev
-        if unchanged:
+            return revision != self._settings_rev
+
+    def _outdated(self, revision, tag):
+        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation."""
+        if not self._changed_since(revision):
             return False
         LOG.info(
             "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
@@ -620,7 +637,10 @@ class UpdateWatcher:
             download(repo, tag, token, archive)
             if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
                 return
-            install(archive, self.app_dir, tag)
+            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
+            cancelled = functools.partial(self._outdated, revision, tag)
+            if not install(archive, self.app_dir, tag, cancelled):
+                return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
             mark_failed(self.app_dir, tag, str(exc))
