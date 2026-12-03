@@ -270,11 +270,19 @@ class SetupAndLoginTest(StoreCase):
     def test_successful_logins_do_not_relax_the_limit_over_all_names(self):
         self.admin()
         self.auth.add_user("Eigen", USER, PW)
-        with self.assertRaisesRegex(AuthError, "Zu viele"):
-            for number in range(MAX_PER_CLIENT + 1):
-                with self.assertRaisesRegex(AuthError, "falsch"):
-                    self.auth.login(f"Fremd{number}", "falsch-000", HERE)
-                self.auth.login("Eigen", PW, HERE)
+
+        def outcome(name, password):
+            try:
+                self.auth.login(name, password, HERE)
+            except AuthError as exc:
+                return str(exc)
+            return "angemeldet"
+
+        results = []
+        for number in range(MAX_PER_CLIENT):
+            results.append(outcome(f"Fremd{number}", "falsch-000"))
+            results.append(outcome("Eigen", PW))
+        self.assertIn("Zu viele", results[-1])  # trotz der Erfolge dazwischen
 
     def test_database_error_before_the_check_costs_no_attempt(self):
         self.admin()
