@@ -580,6 +580,7 @@ class WatcherTest(TempDirTest):
 
         with mock.patch.object(self.watcher, "_wait_s", disable_while_deciding):
             self.watcher.tick()
+        self.assertEqual(len(self.fetches), 1)  # geprüft wurde, nur nicht installiert
         self.assertEqual(self.restarts, [])
         self.assertIn("0.9.0", self.read("energie/about.py"))
 
