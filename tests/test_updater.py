@@ -693,22 +693,66 @@ class WatcherTest(TempDirTest):
     def test_page_offers_exactly_the_accepted_intervals(self):
         path = os.path.join(os.path.dirname(__file__), "..", "static", "settings.js")
         with open(path, encoding="utf-8") as fh:
-            block = (
-                fh.read().split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
-            )
+            source = fh.read()
+        block = source.split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
         offered = [int(sec) for sec in re.findall(r"\[(\d+),", block)]
         self.assertEqual(offered, list(updater.CHECK_CHOICES_S))
+        # die Liste füllt auch wirklich die Auswahl im Formular
+        self.assertRegex(
+            source,
+            r"update_interval\.replaceChildren\(\s*\.\.\.UPDATE_INTERVALS\.map\(",
+        )
 
     def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
         def broken(*_args):
-            self.watcher.save({"rc": True})
+            self.watcher.save({"repo": "kayl-codes/anderes"})
             raise InstallError("kaputt")
 
         patched = mock.patch("energie.updater.install", broken)
-        with patched, self.assertLogs("energie", "ERROR") as logs:
+        with patched, self.assertLogs("energie", "WARNING") as logs:
             status = self.watcher.run()
         self.assertEqual(status["error"], "kaputt")
         self.assertIn("kaputt", logs.output[0])
+        self.assertIn("nicht als fehlgeschlagen gemerkt", logs.output[-1])
+        self.assertIsNone(status["failed"])
+        self.watcher.tick()  # derselbe Tag aus dem neuen Repo wird nicht übersprungen
+        self.assertEqual(self.fetches[-1][0], "kayl-codes/anderes")
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_failure_stays_remembered_if_the_repo_stays(self):
+        def broken(*_args):
+            self.watcher.save({"enabled": False})  # gleiches Repo
+            raise InstallError("kaputt")
+
+        with (
+            mock.patch("energie.updater.install", broken),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.run()
+        self.assertEqual(self.watcher.status()["failed"]["tag"], NEW_TAG)
+        self.assertIn("kaputt", self.watcher.warning())
+
+    def test_a_save_waits_while_the_failure_is_remembered(self):
+        lock = self.watcher._save_lock = WatchedLock()
+        real_mark = updater.mark_failed
+        other = threading.Thread(
+            target=self.watcher.save, args=({"repo": "kayl-codes/anderes"},)
+        )
+
+        def mark_and_overlap(*args):
+            other.start()
+            self.assertTrue(lock.contended.wait(5), "Speichern wartet nicht")
+            real_mark(*args)
+
+        with mock.patch("energie.updater.mark_failed", mark_and_overlap):
+            self.watcher._mark_failed_for(
+                "kayl-codes/Energy-Monitor", NEW_TAG, "kaputt"
+            )
+        other.join(5)
+        status = self.watcher.status()
+        self.assertEqual(
+            (status["repo"], status["failed"]["tag"]), ("kayl-codes/anderes", NEW_TAG)
+        )
 
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})

@@ -610,6 +610,18 @@ class UpdateWatcher:
         )
         return True
 
+    def _mark_failed_for(self, repo, tag, reason):
+        """Fehlmarke nur setzen, solange noch dieses Repo eingestellt ist.
+
+        Die Marke sperrt den Tag unabhängig vom Repo: Nach einem Wechsel während der
+        Installation träfe sie sonst das Release des neuen Repos.
+        """
+        with self._save_lock:  # kein Speichern zwischen Prüfung und Marke
+            if self.settings().get("repo") == repo:
+                mark_failed(self.app_dir, tag, reason)
+                return
+        LOG.warning("Update %s nicht als fehlgeschlagen gemerkt: Repo gewechselt", tag)
+
     def _run(self, force, revision, cfg):
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
@@ -643,7 +655,7 @@ class UpdateWatcher:
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
-            mark_failed(self.app_dir, tag, str(exc))
+            self._mark_failed_for(repo, tag, str(exc))
             raise
         finally:
             if os.path.isfile(archive):

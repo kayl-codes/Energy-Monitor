@@ -9,7 +9,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Logo, Icons und Banner; Favicon, Apple-Touch-Icon und Web-Manifest.
 - Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
-  nach Fehlern anfangs spätestens nach 5 Minuten erneut.
+  nach Fehlern anfangs schon nach etwa 5 Minuten erneut.
 - Projektunterlagen: CI, Pull-Request-Vorlage, Review-Checkliste, Roadmap, Backlog.
 
 ### Changed
@@ -20,6 +20,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
+- Auto-Update: Wird während einer scheiternden Installation das Repo gewechselt, bleibt der Tag
+  für das neue Repo nicht gesperrt.
 - Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
   inzwischen gespeicherte Einstellungen nicht mehr zurück.
 

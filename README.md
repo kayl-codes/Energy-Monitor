@@ -268,7 +268,8 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   fragt im gewählten Abstand die Release-Liste ab (1 mal am Tag bis jede Minute, Standard jede
   Stunde; mit ETag, das zählt nicht gegen das Abruf-Limit). „Jetzt prüfen“ fragt sofort, nach dem
   Speichern der Einstellungen prüft er innerhalb einer Minute, und nach einem Fehler versucht er es
-  anfangs spätestens nach 5 Minuten erneut (bei kürzerem Abstand nach diesem).
+  anfangs schon nach etwa 5 Minuten erneut (bei kürzerem Abstand nach diesem). Er schaut dafür
+  minütlich nach, es kann also bis zu eine Minute länger dauern.
 - **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
   „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
   und geht nur an `api.github.com`.
