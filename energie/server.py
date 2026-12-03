@@ -33,7 +33,7 @@ from .analysis import (
     sum_series,
     totals,
 )
-from .auth import Auth
+from .auth import Auth, Busy
 from .auth_http import (
     FOREIGN_ORIGIN,
     AuthApi,
@@ -961,6 +961,8 @@ def make_handler(app, static_dir):
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
                 return self._send_json({"error": str(exc)}, 400)
+            except Busy as exc:
+                return self._send_json({"error": str(exc)}, 503)
             except PermissionError as exc:
                 return self._send_json({"error": str(exc)}, 403)
             except sqlite3.Error as exc:

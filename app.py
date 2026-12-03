@@ -10,6 +10,7 @@ import argparse
 import getpass
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -93,6 +94,20 @@ def server_answers(port):
         return False
 
 
+def is_energy_database(db_path):
+    """True, wenn die Datei eine SQLite-Datenbank des Energy Monitors ist; sqlite3.Error, wenn
+    sie sich nicht lesen lässt (gesperrt, defekt, keine SQLite-Datei)."""
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute("PRAGMA query_only = ON")  # nur lesen, nichts anlegen
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'"
+        ).fetchone()
+    finally:
+        db.close()
+    return row is not None
+
+
 def require_database(config_path, db_path):
     """Beim Passwort-Reset nie still eine neue, leere Datenbank anlegen (falsche Konfiguration)."""
     explicit = os.environ.get(CONFIG_ENV)
@@ -102,6 +117,14 @@ def require_database(config_path, db_path):
         raise SystemExit(
             f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV}, "
             "die Variable hier genauso setzen."
+        )
+    try:
+        found = is_energy_database(db_path)
+    except sqlite3.Error as exc:
+        raise SystemExit(f"{db_path} lässt sich nicht lesen: {exc}") from exc
+    if not found:
+        raise SystemExit(
+            f"{db_path} ist keine Energy-Monitor-Datenbank (Einstellungstabelle fehlt)."
         )
     print(f"Datenbank: {db_path}")
 

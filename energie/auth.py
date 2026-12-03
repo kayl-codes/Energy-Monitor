@@ -11,6 +11,7 @@ Zufall und eignet sich damit später auch als Schlüsselmaterial für eine Daten
 """
 
 import base64
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -41,11 +42,21 @@ NO_ACCOUNT = "Konto nicht gefunden"
 SETUP_DONE = "Die Ersteinrichtung ist bereits erfolgt"
 NO_TOKEN = "Es ist kein Notfall-Token eingerichtet. Passwort auf dem Server zurücksetzen (README)."
 HASH_KIND = "scrypt"
-SCRYPT_SLOTS = threading.BoundedSemaphore(4)  # jede Prüfung braucht rund 16 MB
+SCRYPT_SLOT_COUNT = 4
+SCRYPT_SLOTS = threading.BoundedSemaphore(
+    SCRYPT_SLOT_COUNT
+)  # jede Prüfung braucht rund 16 MB
+SCRYPT_WAIT_S = 5  # so lange wartet eine Anfrage auf einen freien Platz
+BUSY = "Der Server ist gerade ausgelastet, bitte gleich noch einmal versuchen"
+CHANGED = "Das Konto wurde inzwischen geändert, bitte erneut versuchen"
 
 
 class AuthError(PermissionError):
     """Anmeldung oder Berechtigung fehlt; der Text geht an die Oberfläche."""
+
+
+class Busy(AuthError):
+    """Alle Prüfplätze sind belegt: nichts wurde geprüft, ein neuer Versuch ist später möglich."""
 
 
 # ---------------------------------------------------------------- Hashes
@@ -56,8 +67,13 @@ def _b64(data):
 
 
 def _derive(secret, salt, n, r, p):
-    with SCRYPT_SLOTS:
+    if not SCRYPT_SLOTS.acquire(timeout=SCRYPT_WAIT_S):
+        LOG.warning("Kein Prüfplatz für ein Passwort frei (nach %s s)", SCRYPT_WAIT_S)
+        raise Busy(BUSY)  # nicht beliebig viele Anfragen hier aufstauen
+    try:
         return hashlib.scrypt(secret.encode("utf-8"), salt=salt, n=n, r=r, p=p)
+    finally:
+        SCRYPT_SLOTS.release()
 
 
 def hash_secret(secret):
@@ -79,7 +95,11 @@ def verify_secret(secret, stored):
             raise ValueError("unbekanntes Verfahren")
         expected = base64.b64decode(digest)
         found = _derive(secret, base64.b64decode(salt), int(n), int(r), int(p))
-    except (ValueError, OverflowError):
+    except (
+        ValueError,
+        OverflowError,
+        TypeError,  # Python 3.10 meldet ein zu großes r so (neuere: OverflowError)
+    ):
         # kein Tippfehler des Nutzers: ohne Log bliebe es bei „Passwort falsch“
         LOG.exception(
             "Gespeicherte Prüfsumme eines Passworts oder Tokens ist unbrauchbar"
@@ -172,20 +192,31 @@ class Throttle:
     def _limit(entry):
         return MAX_PER_CLIENT if entry[1] == ANY else MAX_FAILURES
 
+    @staticmethod
+    def _newest(items, keep):
+        return dict(sorted(items, key=lambda kv: kv[1][1])[-keep:])
+
     def _shrink(self, now):
-        """Abgelaufene Einträge streichen (unter Lock). Reicht das nicht, fallen die ältesten
-        offenen weg; gesperrte Einträge bleiben, sonst ließe sich eine Sperre durch viele
-        frische Namen verdrängen."""
+        """Abgelaufene Einträge streichen (unter Lock). Reicht das nicht, behalten Sperren und
+        offene Zähler je die neuere Hälfte: Die Tabelle bleibt begrenzt, viele frische Namen
+        verdrängen weder alle Sperren noch die Zähler einer Gegenstelle auf einen Schlag."""
         fresh = {k: v for k, v in self._tries.items() if now - v[1] <= LOCK_S}
         if len(fresh) >= MAX_TRACKED:
-            locked = {k: v for k, v in fresh.items() if v[0] >= self._limit(k)}
-            open_ = sorted(
-                (kv for kv in fresh.items() if kv[0] not in locked),
-                key=lambda kv: kv[1][1],
-            )
-            room = max(MAX_TRACKED // 2 - len(locked), 0)
-            fresh = locked | dict(open_[len(open_) - room :])
+            half = MAX_TRACKED // 2
+            locked = [kv for kv in fresh.items() if kv[1][0] >= self._limit(kv[0])]
+            counting = [kv for kv in fresh.items() if kv[1][0] < self._limit(kv[0])]
+            fresh = self._newest(locked, half) | self._newest(counting, half)
         self._tries = fresh
+
+    def refund(self, key):
+        """Einen Versuch zurücknehmen, der nie geprüft wurde (Server ausgelastet)."""
+        with self._lock:
+            for entry in (key, (key[0], ANY)):
+                count, last = self._tries.get(entry, (0, 0.0))
+                if count > 1:
+                    self._tries[entry] = (count - 1, last)
+                else:
+                    self._tries.pop(entry, None)
 
     def success(self, key):
         """Erfolg: nur der Zähler dieses Ziels fällt weg, der der Gegenstelle um eins."""
@@ -212,12 +243,17 @@ def _password_ok(password, account):
     return verify_secret(password, account["pw"])
 
 
+def _fold(name):
+    """Namen vergleichen wie die Datenbank (NOCASE): nur ASCII-Buchstaben sind gleich groß."""
+    return "".join(c.lower() if c.isascii() else c for c in str(name).strip())
+
+
 def _target(client, name=None):
     """Schlüssel der Sperre; ohne Name: der Notfall-Token."""
     if name is None:
         return client, None
-    clean = str(name).strip().casefold()[:64]
-    return client, f"name:{clean}"  # nie gleich ANY, auch nicht für den Namen "*"
+    folded = _fold(name)[:64]
+    return client, f"name:{folded}"  # nie gleich ANY, auch nicht für den Namen "*"
 
 
 # ---------------------------------------------------------------- Konten und Sitzungen
@@ -256,11 +292,15 @@ class Auth:
         key = _target(client, name or "")
         self.throttle.attempt(key)
         account = self.store.account(str(name or "").strip())
-        if not _password_ok(str(password or ""), account):
+        with self._refund_if_busy(key):
+            valid = _password_ok(str(password or ""), account)
+        if not valid:
             LOG.warning("Anmeldung fehlgeschlagen für %r von %s", key[1], client)
             raise AuthError(WRONG_LOGIN)
         self.throttle.success(key)
-        return self._start_session(account["name"])
+        with self._lock:  # ein Passwort-Reset im Lauf macht die Prüfung hinfällig
+            self._ensure_unchanged(account)
+            return self._start_session(account["name"])
 
     def logout(self, session):
         if session:
@@ -274,9 +314,11 @@ class Auth:
 
     def change_password(self, name, old, new, session, client):
         """Eigenes Passwort ändern; alle anderen Sitzungen des Kontos enden."""
-        self._confirm(name, old, client)
+        account = self._confirm(name, old, client)
         pw = hash_secret(clean_password(new))
-        self.store.set_password(name, pw, keep=_session_key(session))
+        with self._lock:
+            self._ensure_unchanged(account)
+            self.store.set_password(name, pw, keep=_session_key(session))
 
     # ------------------------------------------------------------ Verwaltung (Admin)
 
@@ -285,11 +327,11 @@ class Auth:
 
     def add_user(self, name, role, password):
         name, role = clean_name(name), clean_role(role)
-        password = clean_password(password)
+        pw = hash_secret(clean_password(password))  # gehasht wird vor dem Lock
         with self._lock:
             if self.store.account(name) is not None:
                 raise ValueError("Diesen Namen gibt es schon")
-            self.store.add_account(name, role, hash_secret(password), self._now())
+            self.store.add_account(name, role, pw, self._now())
         LOG.info("Konto %r angelegt (%s)", name, role)
 
     def reset_password(self, name, password):
@@ -312,7 +354,7 @@ class Auth:
     def delete_user(self, name, acting):
         with self._lock:
             account = self._existing(name)
-            if account["name"].casefold() == str(acting).casefold():
+            if _fold(account["name"]) == _fold(acting):
                 raise ValueError("Das eigene Konto kann nicht gelöscht werden")
             self._keep_one_admin(account)
             self.store.delete_account(account["name"])
@@ -320,9 +362,14 @@ class Auth:
 
     def renew_emergency_token(self, name, password, client):
         """Neuer Notfall-Token (der alte wird ungültig); verlangt das eigene Passwort."""
-        self._confirm(name, password, client)
+        account = self._confirm(name, password, client)
         token = new_emergency_token()
-        self.store.set_setting(EMERGENCY_KEY, hash_secret(normalize_token(token)))
+        token_hash = hash_secret(normalize_token(token))
+        with (
+            self._lock
+        ):  # Wechsel von Prüfung und Notfall-Reset nicht überlappen lassen
+            self._ensure_unchanged(account)
+            self.store.set_setting(EMERGENCY_KEY, token_hash)
         LOG.info("Neuer Notfall-Token, erzeugt von %r", name)
         return token
 
@@ -338,24 +385,39 @@ class Auth:
         key = _target(client)
         self.throttle.attempt(key)
         stored = self.store.setting(EMERGENCY_KEY)
-        if not verify_secret(normalize_token(token), stored):
+        with self._refund_if_busy(key):
+            valid = verify_secret(normalize_token(token), stored)
+        if not valid:
             LOG.warning("Falscher Notfall-Token von %s", client)
             raise AuthError("Notfall-Token falsch")
         self.throttle.success(key)
-        saved = self.make_admin(name, password)
+        name, pw = self._admin_entry(name, password)
+        with self._lock:  # der Token darf seit der Prüfung nicht erneuert worden sein
+            if self.store.setting(EMERGENCY_KEY) != stored:
+                raise AuthError(CHANGED)
+            saved = self._save_admin(name, pw)
+            session = self._start_session(saved)
         LOG.warning("Notfall-Token benutzt von %s: %r ist Administrator", client, saved)
-        return self._start_session(saved)
+        return session
 
     def make_admin(self, name, password):
         """Konto als Admin mit neuem Passwort anlegen oder zurücksetzen → Name."""
-        name, password = clean_name(name), clean_password(password)
-        pw = hash_secret(password)
+        name, pw = self._admin_entry(name, password)
         with self._lock:
-            account = self.store.account(name)
-            if account is None:
-                self.store.add_account(name, ADMIN, pw, self._now())
-                return name
-            self.store.set_password(account["name"], pw, role=ADMIN)
+            return self._save_admin(name, pw)
+
+    @staticmethod
+    def _admin_entry(name, password):
+        name, password = clean_name(name), clean_password(password)
+        return name, hash_secret(password)
+
+    def _save_admin(self, name, pw):
+        """Unter dem Lock: Konto anlegen oder zurücksetzen → Name."""
+        account = self.store.account(name)
+        if account is None:
+            self.store.add_account(name, ADMIN, pw, self._now())
+            return name
+        self.store.set_password(account["name"], pw, role=ADMIN)
         return account["name"]
 
     # ------------------------------------------------------------ intern
@@ -378,12 +440,30 @@ class Auth:
         key = _target(client, name)
         self.throttle.attempt(key)
         account = self.store.account(name)
-        if not _password_ok(str(password or ""), account):
+        with self._refund_if_busy(key):
+            valid = _password_ok(str(password or ""), account)
+        if not valid:
             LOG.warning(
                 "Passwortbestätigung fehlgeschlagen für %r von %s", name, client
             )
             raise AuthError("Aktuelles Passwort falsch")
         self.throttle.success(key)
+        return account
+
+    @contextlib.contextmanager
+    def _refund_if_busy(self, key):
+        """Eine Prüfung ohne freien Platz zählt nicht als Fehlversuch."""
+        try:
+            yield
+        except Busy:
+            self.throttle.refund(key)
+            raise
+
+    def _ensure_unchanged(self, account):
+        """Unter dem Lock: das Passwort darf seit der Prüfung nicht neu gesetzt worden sein."""
+        current = self.store.account(account["name"])
+        if current is None or current["pw"] != account["pw"]:
+            raise AuthError(CHANGED)
 
     def _existing(self, name):
         account = self.store.account(str(name or "").strip())

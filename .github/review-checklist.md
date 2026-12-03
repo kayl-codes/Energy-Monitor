@@ -19,6 +19,9 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 ## Geheimnisse und Eingaben
 
 - Tokens und Passwörter stehen in keiner API-Antwort, keinem Log und keiner Fehlermeldung.
+  Einzige Ausnahme: der Notfall-Token wird bei der Ersteinrichtung und bei seiner Erneuerung
+  genau einmal in der Antwort ausgeliefert (er wird nur als Hash gespeichert, ein späteres
+  Anzeigen ist nicht möglich).
 - Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
 - API-Eingaben werden geprüft; Fehler kommen als `ValueError` (falscher Feldtyp: `TypeError`) mit
   lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort.

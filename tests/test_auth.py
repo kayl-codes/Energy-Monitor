@@ -25,11 +25,15 @@ from energie.auth import (
     MAX_PER_CLIENT,
     MAX_TRACKED,
     MIN_PASSWORD,
+    SCRYPT_SLOT_COUNT,
+    SCRYPT_SLOTS,
     SESSION_S,
     USER,
     Auth,
     AuthError,
+    Busy,
     Throttle,
+    _target,
     clean_password,
     hash_secret,
     new_emergency_token,
@@ -58,6 +62,10 @@ def setUpModule():
     unittest.addModuleCleanup(logger.setLevel, level)
 
 
+def hash_secret_fixed():
+    return "scrypt$16384$8$1$QQ==$QQ=="
+
+
 class SecretTest(unittest.TestCase):
     def test_hash_verifies_only_the_same_secret_and_is_salted(self):
         stored = hash_secret(PW)
@@ -81,6 +89,13 @@ class SecretTest(unittest.TestCase):
         self.assertFalse(verify_secret(lone, hash_secret(PW)))
         with self.assertRaises(ValueError):
             clean_password(lone * MIN_PASSWORD)
+
+    def test_oversized_scrypt_parameter_is_logged_on_every_python(self):
+        with (
+            mock.patch("energie.auth.hashlib.scrypt", side_effect=TypeError("r")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertFalse(verify_secret(PW, hash_secret_fixed()))
 
     def test_unusable_stored_hash_is_logged(self):
         for stored in (
@@ -217,6 +232,45 @@ class SetupAndLoginTest(StoreCase):
         self.assertLess(len(throttle._tries), MAX_TRACKED * 2)
         with self.assertRaisesRegex(AuthError, "Zu viele"):
             throttle.attempt(("angreifer", "chef"))
+
+    def test_full_table_of_locks_stays_bounded_and_keeps_the_newest(self):
+        throttle = Throttle(clock=lambda: 100.0)
+        throttle._tries = {  # alle gesperrt, je ein anderer Zeitpunkt
+            (f"host{number}", "name:x"): (MAX_FAILURES, 100.0 - number * 0.1)
+            for number in range(MAX_TRACKED * 2)
+        }
+        throttle.attempt(("neu", "name:chef"))
+        self.assertLessEqual(len(throttle._tries), MAX_TRACKED + 2)
+        self.assertIn(("host0", "name:x"), throttle._tries)  # die neueste Sperre bleibt
+        self.assertNotIn((f"host{MAX_TRACKED * 2 - 1}", "name:x"), throttle._tries)
+
+    def test_full_table_of_locks_keeps_the_counters_of_a_client_that_keeps_guessing(
+        self,
+    ):
+        throttle = Throttle(clock=lambda: 0.0)
+        throttle._tries = {
+            (f"host{number}", "name:x"): (MAX_FAILURES, 0.0)
+            for number in range(MAX_TRACKED)
+        }
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            for _ in range(MAX_FAILURES + 1):
+                throttle.attempt(("neu", "name:chef"))
+
+    def test_refund_takes_back_an_unchecked_attempt(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        key = (HERE, "name:chef")
+        throttle.attempt(key)
+        throttle.attempt(key)
+        throttle.refund(key)
+        self.assertEqual(throttle._tries[key][0], 1)
+        self.assertEqual(throttle._tries[(HERE, "*")][0], 1)
+        throttle.refund(key)
+        self.assertEqual(throttle._tries, {})
+
+    def test_names_fold_like_the_database_so_buckets_match_accounts(self):
+        self.assertEqual(_target(HERE, " CHEF "), _target(HERE, "chef"))
+        self.assertNotEqual(_target(HERE, "Jürgen"), _target(HERE, "JÜRGEN"))
+        self.assertNotEqual(_target(HERE, "*"), (HERE, "*"))
 
     def test_one_client_cannot_try_unlimited_accounts(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -383,6 +437,119 @@ class AccountTest(StoreCase):
                 reset_password(self.store, "Gast", ask=lambda _p, a=answers: next(a))
 
 
+class FoldTest(StoreCase):
+    def test_accounts_that_differ_beyond_ascii_case_are_separate(self):
+        self.admin()
+        self.auth.add_user("Jürgen", ADMIN, PW)
+        self.auth.add_user("JÜRGEN", USER, PW)
+        self.auth.delete_user("JÜRGEN", "Jürgen")  # ein anderes Konto: erlaubt
+        with self.assertRaisesRegex(ValueError, "eigene"):
+            self.auth.delete_user("jürgen", "Jürgen")
+        with self.assertRaisesRegex(ValueError, "eigene"):
+            self.auth.delete_user("chef", "Chef")
+
+    def test_failures_of_one_spelling_do_not_lock_the_other(self):
+        self.admin()
+        self.auth.add_user("Jürgen", USER, PW)
+        self.auth.add_user("JÜRGEN", USER, PW)
+        for _ in range(MAX_FAILURES):
+            with self.assertRaisesRegex(AuthError, "falsch"):
+                self.auth.login("Jürgen", "falsch-000", HERE)
+        self.assertTrue(self.auth.login("JÜRGEN", PW, HERE))
+
+
+class RaceTest(StoreCase):
+    """Eine Prüfung läuft, während ein Reset oder eine Erneuerung dazwischenkommt."""
+
+    def setUp(self):
+        super().setUp()
+        self.session, self.token = self.admin()
+        self.auth.add_user("Gast", USER, PW)
+
+    def interrupted(self, between):
+        """verify_secret meldet „passt“, nachdem `between` gelaufen ist."""
+
+        pending = [between]
+
+        def verify(_secret, _stored):
+            if pending:  # nur die erste Prüfung wird unterbrochen
+                pending.pop()()
+            return True
+
+        return mock.patch("energie.auth.verify_secret", side_effect=verify)
+
+    def sessions(self):
+        return self.store._rows("SELECT key FROM session WHERE account = 'Gast'")
+
+    def test_login_overlapping_a_reset_gets_no_session(self):
+        with (
+            self.interrupted(lambda: self.auth.reset_password("Gast", NEW_PW)),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.login("Gast", PW, HERE)
+        self.assertEqual(self.sessions(), [])
+
+    def test_password_change_overlapping_a_reset_does_not_overwrite_it(self):
+        guest = self.auth.login("Gast", PW, HERE)
+        with (
+            self.interrupted(lambda: self.auth.reset_password("Gast", NEW_PW)),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.change_password("Gast", PW, "dritter-789", guest, HERE)
+        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+
+    def test_emergency_reset_with_a_token_renewed_meanwhile_is_refused(self):
+        with (
+            self.interrupted(lambda: self.auth.renew_emergency_token("Chef", PW, HERE)),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
+        self.assertTrue(self.auth.login("Chef", PW, HERE))
+
+    def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
+        with (
+            self.interrupted(lambda: self.auth.delete_user("Gast", "Chef")),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.login("Gast", PW, HERE)
+        self.assertEqual(self.sessions(), [])
+
+    def test_token_renewal_overlapping_a_reset_is_refused(self):
+        with (
+            self.interrupted(lambda: self.auth.reset_password("Chef", NEW_PW)),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.renew_emergency_token("Chef", PW, HERE)
+        self.assertTrue(self.auth.emergency_reset(self.token, "Chef", PW, HERE))
+
+
+class BusyTest(StoreCase):
+    def hold_all_slots(self):
+        held = [SCRYPT_SLOTS.acquire() for _ in range(SCRYPT_SLOT_COUNT)]
+        self.addCleanup(lambda: [SCRYPT_SLOTS.release() for _ in held])
+        patch = mock.patch("energie.auth.SCRYPT_WAIT_S", 0.01)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_login_without_a_free_slot_gives_up_and_costs_no_attempt(self):
+        self.admin()
+        self.hold_all_slots()
+        for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
+            with self.assertRaisesRegex(Busy, "ausgelastet"):
+                self.auth.login("Chef", PW, HERE)
+        self.assertEqual(self.auth.throttle._tries, {})
+
+    def test_every_check_path_reports_busy_as_its_own_error(self):
+        self.admin()
+        self.hold_all_slots()
+        for call, args in (
+            (self.auth.emergency_reset, ("X", "Chef", NEW_PW, HERE)),
+            (self.auth.change_password, ("Chef", PW, NEW_PW, "s", HERE)),
+        ):
+            with self.assertRaises(Busy):
+                call(*args)
+
+
 class CommandLineTest(unittest.TestCase):
     def test_reset_password_neither_runs_the_update_guard_nor_starts_the_server(self):
         argv = ["app.py", "--reset-password", "Chef"]
@@ -417,6 +584,31 @@ class CommandLineTest(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "Konfiguration"),
             ):
                 require_database(os.path.join(folder, "config.json"), missing)
+
+    def test_reset_refuses_a_file_that_is_no_energy_monitor_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            foreign = os.path.join(folder, "fremd.db")
+            sqlite3.connect(foreign).close()  # leere SQLite-Datei
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}),
+                self.assertRaisesRegex(SystemExit, "keine Energy-Monitor"),
+            ):
+                require_database(os.path.join(folder, "config.json"), foreign)
+            text = os.path.join(folder, "text.db")
+            with open(text, "w", encoding="utf-8") as fh:
+                fh.write("das ist keine Datenbank " * 20)
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}),
+                self.assertRaisesRegex(SystemExit, "lässt sich nicht lesen"),
+            ):
+                require_database(os.path.join(folder, "config.json"), text)
+            odd = os.path.join(folder, "a b#c ü")
+            os.mkdir(odd)
+            Store(os.path.join(odd, "echt.db"), [], 0.3)._db.close()
+            with mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}):
+                require_database(
+                    os.path.join(folder, "config.json"), os.path.join(odd, "echt.db")
+                )
 
 
 ADMINISTRATOR = {"name": "a", "role": ADMIN}
