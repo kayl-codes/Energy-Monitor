@@ -386,8 +386,12 @@ class WatcherTest(TempDirTest):
         self.store.data[updater.SETTING_KEY]["interval_s"] = "300"
         self.assertEqual(self.watcher.status()["interval_s"], updater.DEFAULT_CHECK_S)
         self.watcher.tick()
+        self.age(300)  # der ungültige Wert zählt nicht
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)
+        self.age(updater.DEFAULT_CHECK_S - 300)
+        self.watcher.tick()
+        self.assertEqual(len(self.fetches), 2)
 
     def test_saved_settings_are_checked_at_the_next_tick(self):
         self.releases = [release("v0.9.0")]
