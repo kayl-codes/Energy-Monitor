@@ -363,8 +363,14 @@ def mark_failed(app_dir, tag, reason, repo=None):
 
 
 def skipped_tag(failed, repo):
-    """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes)."""
-    return failed.get("tag") if failed.get("repo", repo) == repo else None
+    """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes).
+
+    GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung.
+    """
+    marked = failed.get("repo")
+    if marked is None or marked.casefold() == repo.casefold():
+        return failed.get("tag")
+    return None
 
 
 def rollback(app_dir, reason):

@@ -744,6 +744,12 @@ class WatcherTest(TempDirTest):
         self.watcher.run()
         self.assertEqual(len(self.restarts), 1)
 
+    def test_failure_marker_ignores_the_case_of_the_repo_name(self):
+        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
+        self.watcher.save({"repo": "KAYL-CODES/energy-monitor"})  # gleiches Repo
+        self.watcher.run()
+        self.assertEqual(self.restarts, [])
+
     def test_failure_marker_without_repo_blocks_every_repo(self):
         updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall
         self.watcher.save({"repo": "kayl-codes/anderes"})
