@@ -126,7 +126,7 @@ class StoreCase(unittest.TestCase):
             self.store, Throttle(clock=lambda: self.ticks), clock=lambda: self.now
         )
 
-    def admin(self):
+    def admin(self):  # NOSONAR S5899: Hilfsmethode, die Unterklassen aufrufen
         return self.auth.setup("Chef", PW)
 
 
@@ -152,8 +152,9 @@ class SetupAndLoginTest(StoreCase):
     def test_login_ignores_case_of_name_but_not_of_password(self):
         self.admin()
         self.assertTrue(self.auth.login(" chef ", PW, HERE))
+        shouted = PW.upper()
         with self.assertRaises(AuthError):
-            self.auth.login("Chef", PW.upper(), HERE)
+            self.auth.login("Chef", shouted, HERE)
         with self.assertRaises(AuthError):
             self.auth.login("Niemand", PW, HERE)
 
