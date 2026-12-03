@@ -82,6 +82,10 @@ class InstallError(UpdateError):
     """Das Release selbst ist unbrauchbar; es wird nicht noch einmal versucht."""
 
 
+class InternalUpdateError(UpdateError):
+    """Unerwarteter Fehler im Updater selbst; kein Fehler des Aufrufers (Traceback im Log)."""
+
+
 # ---------------------------------------------------------------- Versionen
 
 
@@ -594,7 +598,7 @@ class UpdateWatcher:
             LOG.exception("Update-Prüfung: interner Fehler")
             message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
             self._note_error(message)
-            raise UpdateError(message) from exc
+            raise InternalUpdateError(message) from exc
         else:
             self._errors = 0
             self.state["error"] = None

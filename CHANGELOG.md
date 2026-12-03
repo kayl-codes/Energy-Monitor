@@ -24,6 +24,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   nach einem Repo-Wechsel wird derselbe Tag im neuen Repo wieder versucht.
 - Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
   inzwischen gespeicherte Einstellungen nicht mehr zurück.
+- Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
+  letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
+- Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
 
 ## [0.9.0] - 2026-12-02
 

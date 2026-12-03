@@ -1,16 +1,23 @@
+import functools
 import io
+import json
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from energie import updater
-from energie.server import App
+from energie.server import App, make_handler
 from energie.updater import (
     FAILED_FILE,
     MARKER_FILE,
@@ -30,6 +37,26 @@ from energie.updater import (
 )
 
 NEW_TAG = "v0.9.1"
+
+# Baut die Optionen der Intervall-Auswahl mit dem Code aus `settings.js` und dem echten `el()`
+# aus `util.js`; nur `document` ist ein Platzhalter. Aufruf: node … <util.js-URL> <settings.js>.
+NODE_OPTIONS_SCRIPT = r"""
+import { readFileSync } from "node:fs";
+const [utilUrl, settingsPath] = process.argv.slice(1);
+globalThis.document = {
+  createElement: (tag) => ({
+    tag, textContent: null, attrs: {},
+    setAttribute(key, value) { this.attrs[key] = value; },
+  }),
+};
+const { el } = await import(utilUrl);
+const source = readFileSync(settingsPath, "utf8");
+const list = source.match(/const UPDATE_INTERVALS = (\[[\s\S]*?\]);/)[1];
+const call = source.match(/update_interval\.replaceChildren\(([\s\S]*?)\n\s*\);/)[1];
+const build = new Function("el", "UPDATE_INTERVALS", `return [${call}];`);
+const options = build(el, new Function(`return ${list};`)());
+console.log(JSON.stringify(options.map((o) => [o.tag, o.attrs.value, o.textContent])));
+"""
 
 
 def release(tag, prerelease=False, draft=False):
@@ -764,6 +791,48 @@ class WatcherTest(TempDirTest):
             self.watcher.run()
         self.assertIsNone(self.watcher.status()["error"])
 
+    def post_update_run(self):
+        """`POST /api/update/run` gegen den echten Handler → (HTTP-Status, Antwort)."""
+        app = mock.Mock()
+        fake = SimpleNamespace(_updater=lambda: self.watcher)
+        app.run_update = functools.partial(App.run_update, fake)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, self.app))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/update/run",
+            data=b"{}",
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, json.load(exc)
+
+    def test_internal_error_of_a_manual_run_is_answered_with_500(self):
+        def crash(_repo, _token, _etag=None):
+            raise OSError("voll")
+
+        with (
+            mock.patch("energie.updater.fetch_releases", crash),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            status, body = self.post_update_run()
+        self.assertEqual(status, 500)
+        self.assertIn("Interner Fehler (OSError)", body["error"])
+
+    def test_error_of_the_request_is_still_answered_with_400(self):
+        self.watcher.save(
+            {"enabled": False, "clear_token": True}
+        )  # ohne Token keine Prüfung
+        status, body = self.post_update_run()
+        self.assertEqual(status, 400)
+        self.assertIn("Zugriffstoken", body["error"])
+
     def test_page_offers_exactly_the_accepted_intervals(self):
         path = os.path.join(os.path.dirname(__file__), "..", "static", "settings.js")
         with open(path, encoding="utf-8") as fh:
@@ -771,11 +840,37 @@ class WatcherTest(TempDirTest):
         block = source.split("const UPDATE_INTERVALS = [")[1].split("];\nconst")[0]
         offered = [int(sec) for sec in re.findall(r"\[(\d+),", block)]
         self.assertEqual(offered, list(updater.CHECK_CHOICES_S))
-        # die Liste füllt auch wirklich die Auswahl im Formular
-        self.assertRegex(
-            source,
-            r"update_interval\.replaceChildren\(\s*\.\.\.UPDATE_INTERVALS\.map\(",
+
+    def test_page_builds_one_option_per_accepted_interval(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node ist nicht installiert")
+        static = Path(__file__).resolve().parent.parent / "static"
+        result = subprocess.run(
+            [
+                node,
+                "--input-type=module",
+                "-e",
+                NODE_OPTIONS_SCRIPT,
+                (static / "util.js").as_uri(),
+                str(static / "settings.js"),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
         )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options = json.loads(result.stdout)
+        self.assertEqual(
+            [(tag, value) for tag, value, _label in options],
+            [("option", str(sec)) for sec in updater.CHECK_CHOICES_S],
+        )
+        with open(static / "settings.js", encoding="utf-8") as fh:
+            listed = re.findall(r'\[(\d+), "([^"]+)"\]', fh.read())
+        self.assertEqual(
+            [(value, label) for _tag, value, label in options], listed
+        )  # Wert und Beschriftung der Liste kommen unverändert in der Auswahl an
 
     def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
         def broken(*_args):
