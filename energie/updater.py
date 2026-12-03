@@ -13,6 +13,7 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import fnmatch
 import functools
 import json
 import logging
@@ -58,6 +59,9 @@ MARKER_FILE = "pending.json"
 FAILED_FILE = "failed.json"
 BACKUP_DIR = "backup"
 KEEP = {"data", "config.json", "__pycache__", "venv"}  # bleiben bei Update und Rückfall
+# Datenbank und Sicherungen im Programmordner (Standard: `energie.db` neben `app.py`) gehören
+# nie zum Programm, auch wenn sie nicht unter `data/` liegen.
+KEEP_PATTERNS = ("*.db", "*.db-*", "*.db.*", "*.sqlite", "*.sqlite-*", "backups")
 MAX_START_ATTEMPTS = 2
 HEALTH_FAILURES = 3
 ERROR_WARN_AFTER = 3
@@ -268,50 +272,90 @@ def _smoke_import(tree):
         raise InstallError(f"Importtest fehlgeschlagen: {lines[-1] if lines else '?'}")
 
 
-def _managed(path):
-    return {n for n in os.listdir(path) if not n.startswith(".") and n not in KEEP}
+def protected_names(app_dir, *paths):
+    """Namen im Programmordner, die zu den Daten gehören (Datenbank mit -wal/-shm, Ordner).
+
+    `paths` sind die tatsächlich eingestellten Pfade (Datenbank, Sicherungsordner, Konfiguration).
+    Liegt einer außerhalb des Programmordners, braucht er keinen Schutz.
+    """
+    root = os.path.realpath(app_dir)  # realpath: Alias (Link, Junction) auflösen
+    names = set()
+    for path in paths:
+        try:
+            relative = os.path.relpath(os.path.realpath(path), root)
+        except ValueError:  # Windows: anderes Laufwerk, also nicht im Programmordner
+            continue
+        if relative == os.curdir or relative.startswith(os.pardir):
+            continue
+        first = relative.split(os.sep)[0]
+        names.update({first, f"{first}-wal", f"{first}-shm", f"{first}-journal"})
+    return names
 
 
-def swap(app_dir, tree, state_dir):
+def _kept(name, keep):
+    # normcase: Windows unterscheidet bei Dateinamen nicht zwischen Groß- und Kleinschreibung
+    name = os.path.normcase(name)
+    return name in {os.path.normcase(n) for n in KEEP | set(keep)} or any(
+        fnmatch.fnmatch(name, pattern) for pattern in KEEP_PATTERNS
+    )
+
+
+def _managed(path, keep=()):
+    return {n for n in os.listdir(path) if not n.startswith(".") and not _kept(n, keep)}
+
+
+def swap(app_dir, tree, state_dir, keep=()):
     """Programmdateien durch die des neuen Stands ersetzen; die alten kommen in den Backup-Ordner.
 
     Erst wandert alles Alte in den Backup-Ordner, dann das Neue hinein. So lässt sich der
-    Vorgang an jeder Stelle mit `restore()` rückgängig machen.
+    Vorgang an jeder Stelle mit `restore()` rückgängig machen. Daten (siehe `KEEP`,
+    `KEEP_PATTERNS` und `keep`) bleiben liegen.
     """
     backup = os.path.join(state_dir, BACKUP_DIR)
     shutil.rmtree(backup, ignore_errors=True)
     os.makedirs(backup)
     try:
-        for name in sorted(_managed(app_dir)):
+        for name in sorted(_managed(app_dir, keep)):
             shutil.move(os.path.join(app_dir, name), os.path.join(backup, name))
-        for name in sorted(_managed(tree)):
+        for name in sorted(_managed(tree, keep)):
             shutil.move(os.path.join(tree, name), os.path.join(app_dir, name))
     except OSError as exc:
-        restore(app_dir, state_dir)
+        restore(app_dir, state_dir, keep)
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
 
 
-def restore(app_dir, state_dir):
-    """Gesicherte alte Fassung wieder einsetzen."""
+def restore(app_dir, state_dir, keep=()):
+    """Gesicherte alte Fassung wieder einsetzen; Daten bleiben unberührt."""
     backup = os.path.join(state_dir, BACKUP_DIR)
     if not os.path.isdir(backup):
         raise UpdateError("Keine gesicherte Fassung vorhanden")
-    for name in _managed(app_dir):
+    for name in _managed(app_dir, keep):
         path = os.path.join(app_dir, name)
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         else:
             os.remove(path)
     for name in os.listdir(backup):
-        shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
+        target = os.path.join(app_dir, name)
+        if _kept(name, keep) and os.path.lexists(target):
+            # Marke ohne `keep` (0.9.1-rc1): die Daten im Backup stammen aus dem Tausch von
+            # damals, die Datei im Programmordner ist inzwischen neu angelegt. Nicht überschreiben.
+            LOG.warning(
+                "Rückfall: %s liegt schon im Programmordner, alte Fassung bleibt im Backup",
+                name,
+            )
+            continue
+        shutil.move(os.path.join(backup, name), target)
 
 
-def install(archive, app_dir, tag, cancelled=None, repo=None):
+def install(archive, app_dir, tag, cancelled=None, repo=None, keep=()):
     """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
 
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
     die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
-    damit ein Rückfall das Release nur für dieses Repo sperrt.
+    damit ein Rückfall das Release nur für dieses Repo sperrt. `keep` sind Namen im
+    Programmordner, die zu den Daten gehören (siehe `protected_names`); sie stehen auch in der
+    Marke, weil der Rückfall beim Start ohne Konfiguration auskommen muss.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
@@ -321,10 +365,10 @@ def install(archive, app_dir, tag, cancelled=None, repo=None):
         validate(tree, tag)
         if cancelled and cancelled():
             return False
-        swap(app_dir, tree, state_dir)
+        swap(app_dir, tree, state_dir, keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    marker = {"from": VERSION, "to": tag, "attempts": 0}
+    marker = {"from": VERSION, "to": tag, "attempts": 0, "keep": sorted(keep)}
     if repo:
         marker["repo"] = repo
     write_json(os.path.join(state_dir, MARKER_FILE), marker)
@@ -377,7 +421,7 @@ def skipped_tag(failed, repo):
 def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
-    restore(app_dir, os.path.join(app_dir, STATE_DIR))
+    restore(app_dir, os.path.join(app_dir, STATE_DIR), marker.get("keep") or ())
     mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
         os.remove(_state_path(app_dir, MARKER_FILE))
@@ -413,9 +457,13 @@ def startup_guard(app_dir):
 class UpdateWatcher:
     """Prüft im eingestellten Abstand auf ein neues Release; bestätigt/verwirft die neue Fassung."""
 
-    def __init__(self, store, app_dir, restart, health, interval=CHECK_INTERVAL_S):
+    def __init__(
+        self, store, app_dir, restart, health, interval=CHECK_INTERVAL_S, keep=()
+    ):
         self.store = store
         self.app_dir = app_dir
+        # Namen im Programmordner, die Daten sind und nie getauscht werden
+        self.keep = tuple(keep)
         self.restart = restart
         self.health = health  # () -> True, wenn der Server auf sich selbst antwortet
         self.interval = interval
@@ -655,7 +703,7 @@ class UpdateWatcher:
                 return
             # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
             cancelled = functools.partial(self._outdated, revision, tag)
-            if not install(archive, self.app_dir, tag, cancelled, repo):
+            if not install(archive, self.app_dir, tag, cancelled, repo, self.keep):
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)

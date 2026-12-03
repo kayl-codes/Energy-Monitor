@@ -223,6 +223,113 @@ class InstallTest(TempDirTest):
         self.assertEqual(left, [])
 
 
+DB_FILES = {
+    "energie.db": "DB",
+    "energie.db-wal": "WAL",
+    "energie.db-shm": "SHM",
+    "energie.db.alt": "ALT",
+    "backups/energie-1.db": "SICHERUNG",
+}
+
+
+class DataSafetyTest(TempDirTest):
+    """Die Standard-Datenbank liegt neben app.py, nicht unter data/ (Fehler in 0.9.1-rc1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.app, DB_FILES)
+
+    def assert_data_untouched(self, files=DB_FILES):
+        for name, text in files.items():
+            self.assertEqual(self.read(name), text, name)
+
+    def test_database_next_to_the_program_survives_an_update(self):
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assert_data_untouched()
+        backup = os.path.join(self.app, STATE_DIR, "backup")
+        self.assertFalse([n for n in os.listdir(backup) if "db" in n or n == "backups"])
+
+    def test_database_survives_a_rollback(self):
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
+        self.put(self.app, {"energie.db": "NEUER STAND"})  # läuft weiter und schreibt
+        for _ in range(3):
+            startup_guard(self.app)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assert_data_untouched({**DB_FILES, "energie.db": "NEUER STAND"})
+
+    def test_rollback_does_not_overwrite_a_database_created_since(self):
+        """Marke ohne `keep` (0.9.1-rc1): die Datenbank liegt im Backup, eine neue daneben."""
+        state = os.path.join(self.app, STATE_DIR)
+        backup = os.path.join(state, "backup")
+        os.makedirs(backup)
+        self.put(backup, {"energie.db": "ALT"})
+        self.put(self.app, {"energie.db": "NEU"})
+        write_json(
+            os.path.join(state, MARKER_FILE),
+            {"from": "0.9.0", "to": NEW_TAG, "attempts": 3},
+        )
+        self.assertTrue(startup_guard(self.app))
+        self.assertEqual(self.read("energie.db"), "NEU")
+        self.assertEqual(self.read(f"{STATE_DIR}/backup/energie.db"), "ALT")
+
+    def test_names_are_kept_regardless_of_case_on_windows(self):
+        with mock.patch.object(updater.os.path, "normcase", str.lower):
+            self.assertTrue(updater._kept("Strom", {"strom"}))
+            self.assertFalse(updater._kept("Strom2", {"strom"}))
+
+    def test_configured_names_are_kept_and_remembered_for_the_rollback(self):
+        self.put(self.app, {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"})
+        keep = updater.protected_names(
+            self.app,
+            os.path.join(self.app, "strom"),
+            os.path.join(self.app, "meine", "sicherung"),
+        )
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG, keep=keep)
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual(set(marker["keep"]), keep)
+        self.assert_data_untouched(
+            {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
+        )
+        for _ in range(3):
+            startup_guard(self.app)  # ohne Konfiguration, nur mit der Marke
+        self.assert_data_untouched(
+            {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
+        )
+
+    def test_failed_swap_restores_without_touching_configured_data(self):
+        self.put(self.app, {"strom": "EIGENE DB"})
+        real_move = shutil.move
+        calls = []
+
+        def failing_move(src, dst):
+            calls.append(src)
+            if len(calls) == 3:  # mitten im Tausch
+                raise OSError("Platte voll")
+            return real_move(src, dst)
+
+        archive = self.archive(program("0.9.1"))
+        with (
+            mock.patch("energie.updater.shutil.move", failing_move),
+            self.assertRaises(InstallError),
+        ):
+            install(archive, self.app, NEW_TAG, keep=frozenset({"strom"}))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
+
+    def test_protected_names_survive_a_path_on_another_drive(self):
+        with mock.patch("os.path.relpath", side_effect=ValueError("anderes Laufwerk")):
+            self.assertEqual(
+                updater.protected_names(self.app, "D:\\x\\energie.db"), set()
+            )
+
+    def test_protected_names_ignore_paths_outside_the_program_folder(self):
+        outside = os.path.join(self.tmp, "woanders", "energie.db")
+        self.assertEqual(updater.protected_names(self.app, outside), set())
+        inside = updater.protected_names(self.app, os.path.join(self.app, "a", "b.db"))
+        self.assertEqual(inside, {"a", "a-wal", "a-shm", "a-journal"})
+
+
 class RollbackTest(TempDirTest):
     def installed(self):
         install(self.archive(program("0.9.1")), self.app, NEW_TAG)

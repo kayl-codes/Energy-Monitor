@@ -18,6 +18,12 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
+- Auto-Update: Das Update und der Rückfall lassen die Datenbank jetzt liegen, wo immer sie im
+  Programmordner steht (Standard `energie.db` neben `app.py`, samt `-wal`, `-shm`, `*.db.*`,
+  `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur
+  `data/`; ein Update verschob die Datenbank in `.update/backup/` und der Server startete
+  leer. Gilt für Updates, die von dieser Fassung aus laufen: Wer von 0.9.1-rc1 aktualisiert,
+  legt die Datenbank vorher nach `data/` (siehe README, Abschnitt Auto-Update).
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
 - Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;

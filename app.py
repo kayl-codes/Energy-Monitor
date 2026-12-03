@@ -28,7 +28,7 @@ from energie.reports import ReportScheduler
 from energie.server import App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
-from energie.updater import UpdateWatcher, startup_guard
+from energie.updater import UpdateWatcher, protected_names, startup_guard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -109,10 +109,10 @@ def main():
     # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
     if not args.import_ha and startup_guard(BASE_DIR):
         respawn()
-    cfg = load_config(
-        os.environ.get("ENERGIE_CONFIG", os.path.join(BASE_DIR, "config.json")),
-        BASE_DIR,
+    config_path = os.environ.get(
+        "ENERGIE_CONFIG", os.path.join(BASE_DIR, "config.json")
     )
+    cfg = load_config(config_path, BASE_DIR)
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
@@ -154,7 +154,11 @@ def main():
     app.mdns_watchdog = MdnsWatchdog(mdns, request_restart)
     app.mdns_watchdog.start()
     app.updater = UpdateWatcher(
-        store, BASE_DIR, request_restart, lambda: server_answers(cfg["port"])
+        store,
+        BASE_DIR,
+        request_restart,
+        lambda: server_answers(cfg["port"]),
+        keep=protected_names(BASE_DIR, cfg["db_path"], cfg["backup_dir"], config_path),
     )
     app.updater.start()
     write_pidfile()
