@@ -411,6 +411,7 @@ class WatcherTest(TempDirTest):
     def test_manual_run_restarts_the_interval(self):
         self.releases = [release("v0.9.0")]
         self.watcher.run(force=True)
+        self.assertEqual(len(self.fetches), 1)  # die manuelle Prüfung hat abgefragt
         self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)
 
