@@ -8,7 +8,11 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Neue Laufzeit-Dateien oder -Ordner stehen in `KEEP` (`energie/updater.py`) oder liegen unter
   `data/`, sonst löscht das Update sie.
 - Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
-- Keine persönlichen Daten in Dateien ohne führenden Punkt (sie werden mit ausgeliefert).
+- Keine persönlichen Daten in Einträgen des Hauptordners ohne führenden Punkt: Sie werden samt
+  allem darin ausgeliefert, auch versteckte Dateien in `docs/` oder `static/`. Draußen bleiben nur
+  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`) und die Einträge aus `KEEP`
+  (`data`, `config.json`, `__pycache__`, `venv`; das Update lässt sie unverändert), siehe
+  `_managed()` in `energie/updater.py`.
 - Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
   verteilt das Update sie auf jede Installation.
 
