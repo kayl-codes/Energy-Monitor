@@ -807,6 +807,14 @@ class WatcherTest(TempDirTest):
         # weder Archiv noch Zwischenordner noch Sicherung bleiben liegen
         self.assertEqual(os.listdir(os.path.join(self.app, STATE_DIR)), [])
 
+    def test_a_data_path_in_the_updater_folder_stops_before_the_download(self):
+        self.watcher.keep = lambda: (STATE_DIR,)
+        refused = self.assertRaises(UpdateError)
+        with mock.patch("energie.updater.download") as download, refused:
+            self.watcher.run()
+        download.assert_not_called()
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
     def test_settings_saved_during_the_installation_keep_the_restart(self):
         real_install = updater.install
 

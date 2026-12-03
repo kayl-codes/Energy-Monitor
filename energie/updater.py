@@ -328,12 +328,11 @@ def _managed(path, keep=()):
     return {n for n in os.listdir(path) if not n.startswith(".") and not _kept(n, keep)}
 
 
-def _checked_keep(keep, tree):
-    """Die geschützten Namen zur Update-Zeit; Pfade, die das Update zerstören würde, werden abgelehnt.
+def _keep_names(keep):
+    """Die geschützten Namen jetzt; ein Datenpfad im Ordner des Updaters wird abgelehnt.
 
-    Abgelehnt wird ein Datenpfad im Ordner des Updaters (er wird beim Update geleert) und
-    einer in einem Eintrag, den das Release mitbringt (der bliebe sonst auf dem alten Stand).
-    Das ist ein `UpdateError`: Nach einer Korrektur der Einstellung klappt das Update.
+    Der Ordner des Updaters wird beim Update geleert und enthält auch das Archiv, das gleich
+    heruntergeladen wird. Ein `UpdateError`: Nach einer Korrektur der Einstellung klappt das Update.
     """
     try:
         names = keep() if callable(keep) else keep
@@ -342,11 +341,20 @@ def _checked_keep(keep, tree):
     except (OSError, ValueError, TypeError) as exc:
         raise UpdateError(f"Geschützte Pfade nicht bestimmbar: {exc}") from exc
     state = os.path.normcase(STATE_DIR)
+    if any(os.path.normcase(name) == state for name in names):
+        raise UpdateError(
+            f"Ein Datenpfad liegt im Ordner {STATE_DIR} des Updaters, der beim Update geleert wird"
+        )
+    return names
+
+
+def _checked_keep(keep, tree):
+    """Die geschützten Namen zur Update-Zeit; ein Datenpfad in einem Eintrag des Releases wird abgelehnt.
+
+    Das Release würde ihn sonst nicht installieren (der Eintrag bliebe auf dem alten Stand).
+    """
+    names = _keep_names(keep)
     for name in names:
-        if os.path.normcase(name) == state:
-            raise UpdateError(
-                f"Ein Datenpfad liegt im Ordner {STATE_DIR} des Updaters, der beim Update geleert wird"
-            )
         # Versteckte Einträge tauscht das Update nie (siehe `_managed`), sie sind unbedenklich
         if name.startswith("."):
             continue
@@ -754,6 +762,9 @@ class UpdateWatcher:
 
     def _install(self, repo, token, tag, revision):
         LOG.info("Update %s -> %s", VERSION, tag)
+        _keep_names(
+            self.keep
+        )  # vor dem Download: er schreibt in den Ordner des Updaters
         os.makedirs(os.path.join(self.app_dir, STATE_DIR), exist_ok=True)
         archive = os.path.join(self.app_dir, STATE_DIR, "release.tar.gz")
         try:
