@@ -13,8 +13,9 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
 - Keine persönlichen Daten in Einträgen des Hauptordners ohne führenden Punkt: Sie werden samt
   allem darin ausgeliefert, auch versteckte Dateien in `docs/` oder `static/`. Draußen bleiben nur
-  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`) und die Einträge aus `KEEP`
-  (`data`, `config.json`, `__pycache__`, `venv`; das Update lässt sie unverändert), siehe
+  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`), die Einträge aus `KEEP`
+  (`data`, `config.json`, `__pycache__`, `venv`), die Treffer von `KEEP_PATTERNS` und die Namen
+  der eingestellten Pfade aus `protected_names()`; das Update lässt sie unverändert, siehe
   `_managed()` in `energie/updater.py`.
 - Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
   verteilt das Update sie auf jede Installation.

@@ -23,7 +23,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur
   `data/`; ein Update verschob die Datenbank in `.update/backup/` und der Server startete
   leer. Gilt für Updates, die von dieser Fassung aus laufen: Wer von 0.9.1-rc1 aktualisiert,
-  legt die Datenbank vorher nach `data/` (siehe README, Abschnitt Auto-Update).
+  legt die Datenbank vorher nach `data/` (siehe README, Abschnitt Auto-Update). Der Schutz
+  folgt auch Links im Programmordner und dem Sicherungsordner, wie er zum Zeitpunkt des Updates
+  eingestellt ist. Liegt ein Datenpfad im Ordner `.update` oder in einem Ordner, den das
+  Release selbst mitbringt (etwa `energie/`), meldet das Update einen Fehler, statt Daten zu
+  verschieben oder den Programmordner zu mischen; der Pfad gehört außerhalb des Programms.
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
 - Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;

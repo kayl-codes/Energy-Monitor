@@ -158,7 +158,10 @@ def main():
         BASE_DIR,
         request_restart,
         lambda: server_answers(cfg["port"]),
-        keep=protected_names(BASE_DIR, cfg["db_path"], cfg["backup_dir"], config_path),
+        # Der Sicherungsordner ist einstellbar: gilt der Stand beim Update, nicht beim Start
+        keep=lambda: protected_names(
+            BASE_DIR, cfg["db_path"], backup.directory, config_path
+        ),
     )
     app.updater.start()
     write_pidfile()

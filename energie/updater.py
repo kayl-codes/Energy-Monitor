@@ -61,7 +61,16 @@ BACKUP_DIR = "backup"
 KEEP = {"data", "config.json", "__pycache__", "venv"}  # bleiben bei Update und Rückfall
 # Datenbank und Sicherungen im Programmordner (Standard: `energie.db` neben `app.py`) gehören
 # nie zum Programm, auch wenn sie nicht unter `data/` liegen.
-KEEP_PATTERNS = ("*.db", "*.db-*", "*.db.*", "*.sqlite", "*.sqlite-*", "backups")
+KEEP_PATTERNS = (
+    "*.db",
+    "*.db-*",
+    "*.db.*",
+    "*.sqlite",
+    "*.sqlite-*",
+    "*.sqlite3",
+    "*.sqlite3-*",
+    "backups",
+)
 MAX_START_ATTEMPTS = 2
 HEALTH_FAILURES = 3
 ERROR_WARN_AFTER = 3
@@ -278,18 +287,30 @@ def protected_names(app_dir, *paths):
     `paths` sind die tatsächlich eingestellten Pfade (Datenbank, Sicherungsordner, Konfiguration).
     Liegt einer außerhalb des Programmordners, braucht er keinen Schutz.
     """
-    root = os.path.realpath(app_dir)  # realpath: Alias (Link, Junction) auflösen
+    # Der Programmordner und jeder Pfad zählen unter ihrem Namen und unter ihrem aufgelösten
+    # Ziel (Link, Junction). Ein Link im Programmordner, der nach außen zeigt, ist selbst der
+    # Eintrag, den das Update nicht anfassen darf.
+    roots = {os.path.abspath(app_dir), os.path.realpath(app_dir)}
     names = set()
     for path in paths:
-        try:
-            relative = os.path.relpath(os.path.realpath(path), root)
-        except ValueError:  # Windows: anderes Laufwerk, also nicht im Programmordner
-            continue
-        if relative == os.curdir or relative.startswith(os.pardir):
-            continue
-        first = relative.split(os.sep)[0]
-        names.update({first, f"{first}-wal", f"{first}-shm", f"{first}-journal"})
+        for candidate in {os.path.abspath(path), os.path.realpath(path)}:
+            for root in roots:
+                if first := _first_component(root, candidate):
+                    names.update(
+                        {first, f"{first}-wal", f"{first}-shm", f"{first}-journal"}
+                    )
     return names
+
+
+def _first_component(root, path):
+    """Oberster Eintrag von `path` unterhalb von `root`; None, wenn er nicht darin liegt."""
+    try:
+        relative = os.path.relpath(path, root)
+    except ValueError:  # Windows: anderes Laufwerk, also nicht im Programmordner
+        return None
+    first = relative.split(os.sep)[0]
+    # Ein Ordner namens `..daten` ist kein Verweis nach oben, nur `..` selbst
+    return None if first in (os.curdir, os.pardir) else first
 
 
 def _kept(name, keep):
@@ -302,6 +323,31 @@ def _kept(name, keep):
 
 def _managed(path, keep=()):
     return {n for n in os.listdir(path) if not n.startswith(".") and not _kept(n, keep)}
+
+
+def _checked_keep(keep, tree):
+    """Die geschützten Namen zur Update-Zeit; Pfade, die das Update zerstören würde, werden abgelehnt.
+
+    Abgelehnt wird ein Datenpfad im Ordner des Updaters (er wird beim Update geleert) und
+    einer in einem Eintrag, den das Release mitbringt (der bliebe sonst auf dem alten Stand).
+    Das ist ein `UpdateError`: Nach einer Korrektur der Einstellung klappt das Update.
+    """
+    try:
+        names = tuple(keep() if callable(keep) else keep)
+    except (OSError, ValueError, TypeError) as exc:
+        raise UpdateError(f"Geschützte Pfade nicht bestimmbar: {exc}") from exc
+    state = os.path.normcase(STATE_DIR)
+    for name in names:
+        if os.path.normcase(name) == state:
+            raise UpdateError(
+                f"Ein Datenpfad liegt im Ordner {STATE_DIR} des Updaters, der beim Update geleert wird"
+            )
+        if not _kept(name, ()) and os.path.lexists(os.path.join(tree, name)):
+            raise UpdateError(
+                f"Ein Datenpfad liegt in '{name}', das das Release mitbringt: "
+                "Ordner für Datenbank oder Sicherungen außerhalb des Programms wählen"
+            )
+    return names
 
 
 def swap(app_dir, tree, state_dir, keep=()):
@@ -354,8 +400,9 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, keep=()):
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
     die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
     damit ein Rückfall das Release nur für dieses Repo sperrt. `keep` sind Namen im
-    Programmordner, die zu den Daten gehören (siehe `protected_names`); sie stehen auch in der
-    Marke, weil der Rückfall beim Start ohne Konfiguration auskommen muss.
+    Programmordner, die zu den Daten gehören (siehe `protected_names`), oder eine Funktion, die
+    sie liefert und erst vor dem Tausch gefragt wird; sie stehen auch in der Marke, weil der
+    Rückfall beim Start ohne Konfiguration auskommen muss.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
@@ -365,6 +412,9 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, keep=()):
         validate(tree, tag)
         if cancelled and cancelled():
             return False
+        keep = _checked_keep(
+            keep, tree
+        )  # erst jetzt: die Einstellungen können sich ändern
         swap(app_dir, tree, state_dir, keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -462,8 +512,9 @@ class UpdateWatcher:
     ):
         self.store = store
         self.app_dir = app_dir
-        # Namen im Programmordner, die Daten sind und nie getauscht werden
-        self.keep = tuple(keep)
+        # Namen im Programmordner, die Daten sind und nie getauscht werden; als Funktion
+        # gegeben, gilt der Stand beim Update (Einstellungen ändern sich zur Laufzeit)
+        self.keep = keep if callable(keep) else lambda: tuple(keep)
         self.restart = restart
         self.health = health  # () -> True, wenn der Server auf sich selbst antwortet
         self.interval = interval

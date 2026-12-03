@@ -291,8 +291,11 @@ class DataSafetyTest(TempDirTest):
         self.assert_data_untouched(
             {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
         )
-        for _ in range(3):
-            startup_guard(self.app)  # ohne Konfiguration, nur mit der Marke
+        # ohne Konfiguration, nur mit der Marke: der dritte Start nimmt das Update zurück
+        self.assertEqual(
+            [startup_guard(self.app) for _ in range(3)], [False, False, True]
+        )
+        self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assert_data_untouched(
             {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
         )
@@ -329,6 +332,86 @@ class DataSafetyTest(TempDirTest):
         self.assertEqual(updater.protected_names(self.app, outside), set())
         inside = updater.protected_names(self.app, os.path.join(self.app, "a", "b.db"))
         self.assertEqual(inside, {"a", "a-wal", "a-shm", "a-journal"})
+
+    def test_protected_names_keep_the_link_inside_the_program_folder(self):
+        target = os.path.join(self.tmp, "woanders")
+        os.makedirs(target)
+        link = os.path.join(self.app, "meinlink")
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Links sind hier nicht erlaubt")
+        names = updater.protected_names(self.app, os.path.join(link, "energie.db"))
+        self.assertIn("meinlink", names)
+
+    def test_protected_names_treat_a_folder_starting_with_dots_as_inside(self):
+        inside = updater.protected_names(
+            self.app, os.path.join(self.app, "..daten", "energie.db")
+        )
+        self.assertEqual(
+            inside, {"..daten", "..daten-wal", "..daten-shm", "..daten-journal"}
+        )
+
+    def test_data_path_in_the_updater_folder_stops_the_update(self):
+        archive = self.archive(program("0.9.1"))
+        with self.assertRaises(UpdateError):
+            install(archive, self.app, NEW_TAG, keep=(".Update",))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_watcher_takes_the_data_names_as_they_are_when_it_asks(self):
+        names = ["a"]
+        watcher = UpdateWatcher(
+            FakeStore(), self.app, lambda: None, lambda: True, keep=lambda: tuple(names)
+        )
+        names.append("b")  # Sicherungsordner zur Laufzeit geändert
+        self.assertEqual(tuple(watcher.keep()), ("a", "b"))
+        fixed = UpdateWatcher(
+            FakeStore(), self.app, lambda: None, lambda: True, keep=["c"]
+        )
+        self.assertEqual(tuple(fixed.keep()), ("c",))
+
+    def test_sqlite_files_with_any_suffix_are_kept(self):
+        self.assertTrue(updater._kept("x.sqlite", ()))
+        self.assertTrue(updater._kept("x.sqlite3", ()))
+        self.assertTrue(updater._kept("x.sqlite3-wal", ()))
+        self.assertTrue(updater._kept("x.sqlite-shm", ()))
+        self.assertFalse(updater._kept("sqlite_helper.py", ()))
+
+    def test_data_path_in_a_folder_of_the_release_stops_the_update(self):
+        self.put(self.app, {"energie/meine.dat": "D"})
+        archive = self.archive(program("0.9.1"))
+        with self.assertRaises(UpdateError):
+            install(archive, self.app, NEW_TAG, keep=("energie",))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.read("energie/meine.dat"), "D")
+
+    def test_install_asks_for_the_data_names_right_before_the_swap(self):
+        names = []
+
+        def settings_change_meanwhile():
+            names.append("strom")  # Einstellung während Download und Prüfung geändert
+            return False
+
+        self.put(self.app, {"strom": "EIGENE DB"})
+        install(
+            self.archive(program("0.9.1")),
+            self.app,
+            NEW_TAG,
+            cancelled=settings_change_meanwhile,
+            keep=lambda: tuple(names),
+        )
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual(marker["keep"], ["strom"])
+        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
+
+    def test_data_names_that_cannot_be_determined_stop_the_update(self):
+        def broken():
+            raise OSError("Store nicht lesbar")
+
+        archive = self.archive(program("0.9.1"))
+        with self.assertRaises(UpdateError):
+            install(archive, self.app, NEW_TAG, keep=broken)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
 
 
 class RollbackTest(TempDirTest):
