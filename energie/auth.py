@@ -119,8 +119,15 @@ def normalize_token(token):
     return re.sub(r"[\s-]", "", str(token or "")).upper()
 
 
+def _expect_text(value, label):
+    """Fehlt das Feld (None), meldet die Prüfung danach Länge bzw. Zeichen; ein falscher Typ ist ein TypeError."""
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"{label}: Text erwartet")
+
+
 def clean_name(value):
-    name = str(value or "").strip()
+    _expect_text(value, "Name")
+    name = (value or "").strip()
     if not NAME_PATTERN.match(name):
         raise ValueError(
             "Name: 1 bis 32 Zeichen, Buchstaben, Ziffern, Leerzeichen und . _ -"
@@ -129,7 +136,8 @@ def clean_name(value):
 
 
 def clean_password(value):
-    password = value if isinstance(value, str) else ""
+    _expect_text(value, "Passwort")
+    password = value or ""
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ValueError(f"Passwort: {MIN_PASSWORD} bis {MAX_PASSWORD} Zeichen")
     try:

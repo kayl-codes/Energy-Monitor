@@ -149,6 +149,12 @@ class SetupAndLoginTest(StoreCase):
         self.assertTrue(self.auth.setup_required())
         self.assertIsNone(self.store.setting("auth_emergency"))
 
+    def test_wrong_field_types_are_a_type_error_not_a_coerced_value(self):
+        for name, password in ((123, PW), ("ok", 12345678), (["a"], PW)):
+            with self.assertRaises(TypeError):
+                self.auth.setup(name, password)
+        self.assertTrue(self.auth.setup_required())
+
     def test_login_ignores_case_of_name_but_not_of_password(self):
         self.admin()
         self.assertTrue(self.auth.login(" chef ", PW, HERE))

@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS session (
     account TEXT NOT NULL COLLATE NOCASE,
     expires INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS session_expires ON session(expires);
+CREATE INDEX IF NOT EXISTS session_account ON session(account);
 CREATE TABLE IF NOT EXISTS price (
     valid_from INTEGER PRIMARY KEY,
     price REAL NOT NULL
