@@ -324,12 +324,15 @@ des Batterie-Ladestands übernommen.
 - Die Kosten richten sich nach den Preisen mit „gültig ab“. Für alte Zeiträume also die
   früheren Tarife eintragen.
 
-## Aufbau
+## Aufbau und Entwicklung
 
-- `app.py`: Startpunkt. `energie/`: config, periods, store, collector, analysis, sources, server, notify, alarms, reports, export, backup, mdns, `connectors/` (Konnektor-Typen und Verwaltung).
-- `static/`: Oberfläche als ES-Module ohne Build (`main.js`, `period.js`, `charts.js`, `settings.js`),
-  Chart.js liegt lokal unter `static/vendor/`, funktioniert also offline.
-- Tests: `python -m unittest discover -s tests -t .`
+- `app.py`: Startpunkt. `energie/`: Backend (Erfassung, Speicher, Auswertung, HTTP, Alarme, Push,
+  mDNS, Auto-Update), `energie/connectors/`: Konnektor-Typen und Verwaltung.
+- `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
+  funktioniert also offline.
+- Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
+- Aufbau und Regeln für Entwickler: `.claude/CLAUDE.md` (nur im Repository, nicht in Installationen),
+  [docs/ROADMAP.md](docs/ROADMAP.md) (offene Punkte), [CHANGELOG.md](CHANGELOG.md).
 
 ## Hinweise
 

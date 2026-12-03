@@ -10,3 +10,6 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .env
+
+# lokale Claude-Code-Einstellungen
+.claude/settings.local.json
