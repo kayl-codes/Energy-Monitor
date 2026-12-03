@@ -1,3 +1,4 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 import json
 import os
 import re
@@ -28,8 +29,12 @@ class BrandingTest(unittest.TestCase):
 
     def test_page_declares_icon_touch_icon_and_manifest(self):
         page = text("index.html")
-        for rel in ("icon", "apple-touch-icon", "manifest"):
-            self.assertRegex(page, f'<link rel="{rel}" href="/')
+        for rel, url in (
+            ("icon", "/assets/icon.svg"),
+            ("apple-touch-icon", "/assets/icon-512.png"),
+            ("manifest", "/manifest.webmanifest"),
+        ):
+            self.assertIn(f'<link rel="{rel}" href="{url}"', page)
         self.assertIn(f"<title>{about.NAME}</title>", page)
 
     def test_manifest_describes_the_installable_app(self):
@@ -42,7 +47,7 @@ class BrandingTest(unittest.TestCase):
         )
         self.assertEqual(
             {icon["sizes"] for icon in manifest["icons"]},
-            {"any", "256x256", "512x512", "1024x1024"},
+            {"any", "192x192", "256x256", "512x512", "1024x1024"},
         )
 
     def test_manifest_icons_are_served_with_the_declared_type(self):
