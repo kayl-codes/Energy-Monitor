@@ -94,18 +94,22 @@ def server_answers(port):
         return False
 
 
+ENERGY_TABLES = frozenset(
+    {"setting", "channel", "sample_hour"}
+)  # in jeder Fassung vorhanden
+
+
 def is_energy_database(db_path):
     """True, wenn die Datei eine SQLite-Datenbank des Energy Monitors ist; sqlite3.Error, wenn
     sie sich nicht lesen lässt (gesperrt, defekt, keine SQLite-Datei)."""
     db = sqlite3.connect(db_path)
     try:
         db.execute("PRAGMA query_only = ON")  # nur lesen, nichts anlegen
-        row = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'"
-        ).fetchone()
+        rows = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        tables = {name for (name,) in rows}
     finally:
         db.close()
-    return row is not None
+    return ENERGY_TABLES <= tables
 
 
 def require_database(config_path, db_path):
@@ -124,7 +128,7 @@ def require_database(config_path, db_path):
         raise SystemExit(f"{db_path} lässt sich nicht lesen: {exc}") from exc
     if not found:
         raise SystemExit(
-            f"{db_path} ist keine Energy-Monitor-Datenbank (Einstellungstabelle fehlt)."
+            f"{db_path} ist keine Energy-Monitor-Datenbank (Tabellen fehlen)."
         )
     print(f"Datenbank: {db_path}")
 

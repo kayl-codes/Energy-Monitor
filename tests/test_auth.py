@@ -257,6 +257,51 @@ class SetupAndLoginTest(StoreCase):
             for _ in range(MAX_FAILURES + 1):
                 throttle.attempt(("neu", "name:chef"))
 
+    def test_full_table_still_enforces_the_limit_over_all_names_of_a_client(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        throttle._tries = {
+            (f"host{number}", "name:x"): (MAX_FAILURES, 0.0)
+            for number in range(MAX_TRACKED)
+        }
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            for number in range(MAX_PER_CLIENT + 1):
+                throttle.attempt(("neu", f"name:{number}"))
+
+    def test_successful_logins_do_not_relax_the_limit_over_all_names(self):
+        self.admin()
+        self.auth.add_user("Eigen", USER, PW)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            for number in range(MAX_PER_CLIENT + 1):
+                with self.assertRaisesRegex(AuthError, "falsch"):
+                    self.auth.login(f"Fremd{number}", "falsch-000", HERE)
+                self.auth.login("Eigen", PW, HERE)
+
+    def test_database_error_before_the_check_costs_no_attempt(self):
+        self.admin()
+        with (
+            mock.patch.object(
+                self.store, "account", side_effect=sqlite3.OperationalError("locked")
+            ),
+            self.assertRaises(sqlite3.Error),
+        ):
+            for _ in range(MAX_FAILURES + 1):
+                self.auth.login("Chef", PW, HERE)
+        self.assertEqual(self.auth.throttle._tries, {})
+
+    def test_database_error_costs_no_attempt_in_confirmation_and_emergency_reset(self):
+        _session, token = self.admin()
+        broken = sqlite3.OperationalError("locked")
+        for method, call in (
+            ("account", lambda: self.auth.renew_emergency_token("Chef", PW, HERE)),
+            ("setting", lambda: self.auth.emergency_reset(token, "Chef", PW, HERE)),
+        ):
+            with (
+                mock.patch.object(self.store, method, side_effect=broken),
+                self.assertRaises(sqlite3.Error),
+            ):
+                call()
+            self.assertEqual(self.auth.throttle._tries, {}, method)
+
     def test_refund_takes_back_an_unchecked_attempt(self):
         throttle = Throttle(clock=lambda: 0.0)
         key = (HERE, "name:chef")
@@ -283,11 +328,12 @@ class SetupAndLoginTest(StoreCase):
     def test_unknown_account_still_costs_a_password_check(self):
         self.admin()
         with (
-            mock.patch("energie.auth.verify_secret", return_value=False) as check,
+            mock.patch("energie.auth.verify_secret", wraps=verify_secret) as check,
             self.assertRaises(AuthError),
         ):
             self.auth.login("Niemand", PW, HERE)
         check.assert_called_once()
+        self.assertTrue(check.call_args.args[1].startswith("scrypt$"))  # echter Hash
 
     def test_running_checks_already_count(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -605,6 +651,19 @@ class CommandLineTest(unittest.TestCase):
                 require_database(os.path.join(folder, "config.json"), text)
             odd = os.path.join(folder, "a b#c ü")
             os.mkdir(odd)
+            other = sqlite3.connect(os.path.join(folder, "andere.db"))
+            other.execute(
+                "CREATE TABLE setting (key TEXT, value TEXT)"
+            )  # nur eine Tabelle
+            other.close()
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}),
+                self.assertRaisesRegex(SystemExit, "keine Energy-Monitor"),
+            ):
+                require_database(
+                    os.path.join(folder, "config.json"),
+                    os.path.join(folder, "andere.db"),
+                )
             Store(os.path.join(odd, "echt.db"), [], 0.3)._db.close()
             with mock.patch.dict(os.environ, {"ENERGIE_CONFIG": ""}):
                 require_database(
@@ -883,4 +942,5 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(connection.getresponse().status, 400, value)
 
     def test_broken_cookie_is_treated_as_not_signed_in(self):
-        self.assertEqual(self.call("/api/summary", cookie='em_session_1="; ;=')[0], 401)
+        cookie = f'{auth_http.cookie_name(self.port)}="; ;='
+        self.assertEqual(self.call("/api/summary", cookie=cookie)[0], 401)

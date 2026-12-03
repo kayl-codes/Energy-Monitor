@@ -18,6 +18,7 @@ import hmac
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
@@ -291,8 +292,8 @@ class Auth:
     def login(self, name, password, client):
         key = _target(client, name or "")
         self.throttle.attempt(key)
-        account = self.store.account(str(name or "").strip())
-        with self._refund_if_busy(key):
+        with self._refund_if_unchecked(key):
+            account = self.store.account(str(name or "").strip())
             valid = _password_ok(str(password or ""), account)
         if not valid:
             LOG.warning("Anmeldung fehlgeschlagen für %r von %s", key[1], client)
@@ -384,8 +385,8 @@ class Auth:
             raise AuthError(NO_TOKEN)
         key = _target(client)
         self.throttle.attempt(key)
-        stored = self.store.setting(EMERGENCY_KEY)
-        with self._refund_if_busy(key):
+        with self._refund_if_unchecked(key):
+            stored = self.store.setting(EMERGENCY_KEY)
             valid = verify_secret(normalize_token(token), stored)
         if not valid:
             LOG.warning("Falscher Notfall-Token von %s", client)
@@ -439,8 +440,8 @@ class Auth:
     def _confirm(self, name, password, client):
         key = _target(client, name)
         self.throttle.attempt(key)
-        account = self.store.account(name)
-        with self._refund_if_busy(key):
+        with self._refund_if_unchecked(key):
+            account = self.store.account(name)
             valid = _password_ok(str(password or ""), account)
         if not valid:
             LOG.warning(
@@ -451,11 +452,11 @@ class Auth:
         return account
 
     @contextlib.contextmanager
-    def _refund_if_busy(self, key):
-        """Eine Prüfung ohne freien Platz zählt nicht als Fehlversuch."""
+    def _refund_if_unchecked(self, key):
+        """Eine Prüfung, die an Prüfplatz oder Datenbank scheitert, zählt nicht als Fehlversuch."""
         try:
             yield
-        except Busy:
+        except (Busy, sqlite3.Error):
             self.throttle.refund(key)
             raise
 
