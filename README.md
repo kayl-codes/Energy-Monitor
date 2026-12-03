@@ -276,8 +276,11 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
 - **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
   `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
   Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, ebenso jede Datenbank im
-  Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`), der Ordner `backups/` und die in der
-  Konfiguration eingestellten Pfade für Datenbank und Sicherung. Punkt-Dateien des Repos
+  Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`, ebenso `*.sqlite` und `*.sqlite3`),
+  der Ordner `backups/` und die in der Konfiguration eingestellten Pfade für Datenbank und
+  Sicherung. Eine Datenbank in einem Unterordner schützt nur ihr eingestellter Pfad. Liegt ein
+  Datenpfad im Ordner `.update` oder in einem Ordner, den das Release selbst mitbringt (etwa
+  `energie/`), bricht das Update mit einer Meldung ab. Punkt-Dateien des Repos
   (`.github` usw.) werden nicht installiert.
 - **Wichtig bei 0.9.1-rc1:** Diese Fassung schützt nur `data/`, `config.json` und `venv/`. Liegt
   die Datenbank (Standard: `energie.db` neben `app.py`) woanders, verschiebt das Update **von

@@ -60,15 +60,18 @@ FAILED_FILE = "failed.json"
 BACKUP_DIR = "backup"
 KEEP = {"data", "config.json", "__pycache__", "venv"}  # bleiben bei Update und Rückfall
 # Datenbank und Sicherungen im Programmordner (Standard: `energie.db` neben `app.py`) gehören
-# nie zum Programm, auch wenn sie nicht unter `data/` liegen.
+# nie zum Programm, auch wenn sie nicht unter `data/` liegen. Die Muster gelten nur für Einträge
+# direkt im Programmordner; eine Datenbank in einem Unterordner schützt der eingestellte Pfad.
 KEEP_PATTERNS = (
     "*.db",
     "*.db-*",
     "*.db.*",
     "*.sqlite",
     "*.sqlite-*",
+    "*.sqlite.*",
     "*.sqlite3",
     "*.sqlite3-*",
+    "*.sqlite3.*",
     "backups",
 )
 MAX_START_ATTEMPTS = 2
@@ -333,7 +336,9 @@ def _checked_keep(keep, tree):
     Das ist ein `UpdateError`: Nach einer Korrektur der Einstellung klappt das Update.
     """
     try:
-        names = tuple(keep() if callable(keep) else keep)
+        names = keep() if callable(keep) else keep
+        # Ein einzelner String ist ein Name, kein Feld aus Zeichen
+        names = (names,) if isinstance(names, str) else tuple(names)
     except (OSError, ValueError, TypeError) as exc:
         raise UpdateError(f"Geschützte Pfade nicht bestimmbar: {exc}") from exc
     state = os.path.normcase(STATE_DIR)
@@ -342,6 +347,9 @@ def _checked_keep(keep, tree):
             raise UpdateError(
                 f"Ein Datenpfad liegt im Ordner {STATE_DIR} des Updaters, der beim Update geleert wird"
             )
+        # Versteckte Einträge tauscht das Update nie (siehe `_managed`), sie sind unbedenklich
+        if name.startswith("."):
+            continue
         if not _kept(name, ()) and os.path.lexists(os.path.join(tree, name)):
             raise UpdateError(
                 f"Ein Datenpfad liegt in '{name}', das das Release mitbringt: "
@@ -514,7 +522,7 @@ class UpdateWatcher:
         self.app_dir = app_dir
         # Namen im Programmordner, die Daten sind und nie getauscht werden; als Funktion
         # gegeben, gilt der Stand beim Update (Einstellungen ändern sich zur Laufzeit)
-        self.keep = keep if callable(keep) else lambda: tuple(keep)
+        self.keep = keep if callable(keep) else lambda: keep
         self.restart = restart
         self.health = health  # () -> True, wenn der Server auf sich selbst antwortet
         self.interval = interval

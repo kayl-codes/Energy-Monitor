@@ -374,15 +374,17 @@ class DataSafetyTest(TempDirTest):
         names.append("b")  # Sicherungsordner zur Laufzeit geändert
         self.assertEqual(tuple(watcher.keep()), ("a", "b"))
         fixed = UpdateWatcher(
-            FakeStore(), self.app, lambda: None, lambda: True, keep=["c"]
+            FakeStore(), self.app, lambda: None, lambda: True, keep="strom"
         )
-        self.assertEqual(tuple(fixed.keep()), ("c",))
+        self.assertEqual(fixed.keep(), "strom")  # nicht in Zeichen zerlegt
 
     def test_sqlite_files_with_any_suffix_are_kept(self):
         self.assertTrue(updater._kept("x.sqlite", ()))
         self.assertTrue(updater._kept("x.sqlite3", ()))
         self.assertTrue(updater._kept("x.sqlite3-wal", ()))
         self.assertTrue(updater._kept("x.sqlite-shm", ()))
+        self.assertTrue(updater._kept("x.sqlite.bak", ()))
+        self.assertTrue(updater._kept("x.sqlite3.alt", ()))
         self.assertFalse(updater._kept("sqlite_helper.py", ()))
 
     def test_data_path_in_a_folder_of_the_release_stops_the_update(self):
@@ -412,6 +414,23 @@ class DataSafetyTest(TempDirTest):
         self.assertEqual(marker["keep"], ["strom"])
         self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
 
+    def test_a_single_name_is_not_split_into_characters(self):
+        self.put(self.app, {"strom": "EIGENE DB"})
+        install(self.archive(program("0.9.1")), self.app, NEW_TAG, keep="strom")
+        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
+        self.assertEqual(marker["keep"], ["strom"])
+        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
+
+    def test_data_path_under_a_hidden_folder_of_the_release_does_not_block(self):
+        self.put(self.app, {".meins/energie.db": "EIGENE DB"})
+        extra = {".meins/readme": "aus dem Release"}
+        install(
+            self.archive(program("0.9.1", extra)), self.app, NEW_TAG, keep=(".meins",)
+        )
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.read(".meins/energie.db"), "EIGENE DB")
+        self.assertFalse(os.path.exists(os.path.join(self.app, ".meins", "readme")))
+
     def test_data_names_that_cannot_be_determined_stop_the_update(self):
         def broken():
             raise OSError("Store nicht lesbar")
@@ -419,6 +438,8 @@ class DataSafetyTest(TempDirTest):
         archive = self.archive(program("0.9.1"))
         with self.assertRaises(UpdateError):
             install(archive, self.app, NEW_TAG, keep=broken)
+        with self.assertRaises(UpdateError):
+            install(archive, self.app, NEW_TAG, keep=lambda: None)  # keine Namen
         self.assertIn("0.9.0", self.read("energie/about.py"))
 
 
