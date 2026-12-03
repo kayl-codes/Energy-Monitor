@@ -309,11 +309,12 @@ class DataSafetyTest(TempDirTest):
             return real_move(src, dst)
 
         archive = self.archive(program("0.9.1"))
+        keep = frozenset({"strom"})
         with (
             mock.patch("energie.updater.shutil.move", failing_move),
             self.assertRaises(InstallError),
         ):
-            install(archive, self.app, NEW_TAG, keep=frozenset({"strom"}))
+            install(archive, self.app, NEW_TAG, keep=keep)
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
 
