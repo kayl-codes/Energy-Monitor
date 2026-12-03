@@ -155,6 +155,28 @@ class SetupAndLoginTest(StoreCase):
                 self.auth.setup(name, password)
         self.assertTrue(self.auth.setup_required())
 
+    def test_wrong_field_types_in_login_and_recovery_cost_no_attempt(self):
+        self.admin()
+        token = self.auth.renew_emergency_token("Chef", PW, HERE)
+        calls = (
+            lambda: self.auth.login(123, PW, HERE),
+            lambda: self.auth.login("Chef", 12345678, HERE),
+            lambda: self.auth.login("Chef", ["x"], HERE),
+            lambda: self.auth.emergency_reset(12345, "Chef", PW, HERE),
+            lambda: self.auth.renew_emergency_token("Chef", 12345678, HERE),
+            lambda: self.auth.reset_password(123, PW),
+            lambda: self.auth.set_role("Chef", ["admin"]),
+        )
+        for number, call in enumerate(calls):
+            with self.subTest(number), self.assertRaises(TypeError):
+                call()
+        self.assertEqual(self.auth.throttle._tries, {})
+        with self.assertRaisesRegex(AuthError, "falsch"):
+            self.auth.login(
+                None, None, HERE
+            )  # fehlende Felder: wie ein falsches Passwort
+        self.assertTrue(self.auth.emergency_reset(token, "Chef", NEW_PW, HERE))
+
     def test_login_ignores_case_of_name_but_not_of_password(self):
         self.admin()
         self.assertTrue(self.auth.login(" chef ", PW, HERE))
@@ -567,6 +589,54 @@ class RaceTest(StoreCase):
             self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
         self.assertTrue(self.auth.login("Chef", PW, HERE))
 
+    def test_reset_by_another_process_in_the_last_gap_is_not_overwritten_or_followed(
+        self,
+    ):
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)  # eigener Lock
+        guest = self.auth.login("Gast", PW, HERE)
+        # Anmeldung: der Reset fällt zwischen Prüfung und Anlegen der Sitzung
+        with (
+            mock.patch.object(
+                self.store,
+                "purge_sessions",
+                side_effect=lambda _now: other.reset_password("Gast", NEW_PW),
+            ),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.login("Gast", PW, HERE)
+        self.assertEqual(self.sessions(), [])
+        # Passwortänderung: der Reset fällt zwischen Prüfung und Schreiben
+        real_set = self.store.set_password
+        pending = [lambda: other.reset_password("Gast", "dritter-789")]
+
+        def set_after_reset(*args, **kwargs):
+            if pending:  # nur der erste Aufruf löst den Reset aus
+                pending.pop()()
+            return real_set(*args, **kwargs)
+
+        with (
+            mock.patch.object(self.store, "set_password", side_effect=set_after_reset),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.change_password("Gast", NEW_PW, "vierter-000", guest, HERE)
+        self.assertTrue(self.auth.login("Gast", "dritter-789", HERE))
+
+    def test_password_change_of_an_account_deleted_in_the_gap_is_refused(self):
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)
+        guest = self.auth.login("Gast", PW, HERE)
+        real_set = self.store.set_password
+
+        def set_after_delete(*args, **kwargs):
+            other.delete_user("Gast", "Chef")
+            return real_set(*args, **kwargs)
+
+        with (
+            mock.patch.object(self.store, "set_password", side_effect=set_after_delete),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.change_password("Gast", PW, "vierter-000", guest, HERE)
+        self.assertIsNone(self.store.account("Gast"))
+
     def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
         with (
             self.interrupted(lambda: self.auth.delete_user("Gast", "Chef")),
@@ -582,6 +652,55 @@ class RaceTest(StoreCase):
         ):
             self.auth.renew_emergency_token("Chef", PW, HERE)
         self.assertTrue(self.auth.emergency_reset(self.token, "Chef", PW, HERE))
+
+
+class ConditionalWriteTest(StoreCase):
+    def setUp(self):
+        super().setUp()
+        self.admin()
+        self.auth.add_user("Gast", USER, PW)
+        self.old = self.store.account("Gast")["pw"]
+
+    def sessions(self):
+        return [
+            r[0]
+            for r in self.store._rows("SELECT key FROM session WHERE account = 'Gast'")
+        ]
+
+    def test_password_is_set_only_while_the_stored_one_matches(self):
+        self.store.add_session("s1", "Gast", self.now + 100)
+        self.assertFalse(
+            self.store.set_password("Gast", "neu", role=ADMIN, expected="anderer")
+        )
+        account = self.store.account("Gast")
+        self.assertEqual((account["pw"], account["role"]), (self.old, USER))
+        self.assertEqual(self.sessions(), ["s1"])  # nichts beendet
+        self.assertTrue(
+            self.store.set_password("Gast", "neu", role=ADMIN, expected=self.old)
+        )
+        self.assertEqual(self.store.account("Gast")["pw"], "neu")
+        self.assertEqual(self.sessions(), [])
+        self.assertTrue(self.store.set_password("Gast", "noch", expected=None))
+
+    def test_setting_is_written_only_while_the_account_has_that_password(self):
+        self.assertFalse(
+            self.store.set_setting_if_password("k", "v", "Gast", "anderer")
+        )
+        self.assertIsNone(self.store.setting("k"))
+        self.assertTrue(self.store.set_setting_if_password("k", "v", "Gast", self.old))
+        self.assertTrue(self.store.set_setting_if_password("k", "w", "gast", self.old))
+        self.assertEqual(self.store.setting("k"), "w")
+        self.assertFalse(
+            self.store.set_setting_if_password("k", "x", "Niemand", self.old)
+        )
+        self.assertEqual(self.store.setting("k"), "w")
+
+    def test_session_is_added_only_while_the_account_has_that_password(self):
+        self.assertTrue(self.store.add_session("s1", "Gast", self.now, self.old))
+        self.assertFalse(self.store.add_session("s2", "Gast", self.now, "anderer"))
+        self.assertFalse(self.store.add_session("s3", "Niemand", self.now, self.old))
+        self.assertTrue(self.store.add_session("s4", "Niemand", self.now))  # unbedingt
+        self.assertEqual(self.sessions(), ["s1"])
 
 
 class BusyTest(StoreCase):
@@ -923,6 +1042,24 @@ class HttpTest(unittest.TestCase):
         )
         self.assertEqual((status, cookie), (403, None))
         self.assertIn("falsch", answer["error"])
+
+    def test_wrong_json_type_is_a_400_and_costs_no_attempt(self):
+        status, answer, _cookie = self.call(
+            "/api/auth/login", {"name": 123, "password": PW}
+        )
+        self.assertEqual(status, 400, answer)
+        self.assertIn("Text", answer["error"])
+        self.assertEqual(self.app.auth.throttle._tries, {})
+
+    def test_same_site_post_reaches_its_route(self):
+        status, answer, _cookie = self.call(
+            "/api/auth/setup",
+            {"name": "Chef", "password": PW},
+            headers={"Origin": f"http://127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(status, 200, answer)
+        self.assertIn("emergency_token", answer)
+        self.assertFalse(self.app.auth.setup_required())
 
     def test_foreign_site_cannot_post(self):
         status = self.call(

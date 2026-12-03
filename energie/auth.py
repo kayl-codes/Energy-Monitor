@@ -116,7 +116,8 @@ def new_emergency_token():
 
 def normalize_token(token):
     """Eingabe ohne Rücksicht auf Bindestriche, Leerzeichen und Groß-/Kleinschreibung."""
-    return re.sub(r"[\s-]", "", str(token or "")).upper()
+    _expect_text(token, "Notfall-Token")
+    return re.sub(r"[\s-]", "", token or "").upper()
 
 
 def _expect_text(value, label):
@@ -147,7 +148,14 @@ def clean_password(value):
     return password
 
 
+def _text(value, label):
+    """Text oder leer, wenn das Feld fehlt; ein falscher Typ ist ein TypeError."""
+    _expect_text(value, label)
+    return value or ""
+
+
 def clean_role(value):
+    _expect_text(value, "Berechtigung")
     if value not in ROLES:
         raise ValueError("Unbekannte Berechtigungsstufe")
     return value
@@ -298,18 +306,17 @@ class Auth:
         return session, token
 
     def login(self, name, password, client):
-        key = _target(client, name or "")
+        name, password = _text(name, "Name"), _text(password, "Passwort")
+        key = _target(client, name)
         self.throttle.attempt(key)
         with self._refund_if_unchecked(key):
-            account = self.store.account(str(name or "").strip())
-            valid = _password_ok(str(password or ""), account)
+            account = self.store.account(name.strip())
+            valid = _password_ok(password, account)
         if not valid:
             LOG.warning("Anmeldung fehlgeschlagen für %r von %s", key[1], client)
             raise AuthError(WRONG_LOGIN)
         self.throttle.success(key)
-        with self._lock:  # ein Passwort-Reset im Lauf macht die Prüfung hinfällig
-            self._ensure_unchanged(account)
-            return self._start_session(account["name"])
+        return self._start_session(account["name"], account["pw"])
 
     def logout(self, session):
         if session:
@@ -325,9 +332,11 @@ class Auth:
         """Eigenes Passwort ändern; alle anderen Sitzungen des Kontos enden."""
         account = self._confirm(name, old, client)
         pw = hash_secret(clean_password(new))
-        with self._lock:
-            self._ensure_unchanged(account)
-            self.store.set_password(name, pw, keep=_session_key(session))
+        # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Reset auf dem Server)
+        if not self.store.set_password(
+            name, pw, keep=_session_key(session), expected=account["pw"]
+        ):
+            raise AuthError(CHANGED)
 
     # ------------------------------------------------------------ Verwaltung (Admin)
 
@@ -374,11 +383,11 @@ class Auth:
         account = self._confirm(name, password, client)
         token = new_emergency_token()
         token_hash = hash_secret(normalize_token(token))
-        with (
-            self._lock
-        ):  # Wechsel von Prüfung und Notfall-Reset nicht überlappen lassen
-            self._ensure_unchanged(account)
-            self.store.set_setting(EMERGENCY_KEY, token_hash)
+        # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Reset auf dem Server)
+        if not self.store.set_setting_if_password(
+            EMERGENCY_KEY, token_hash, account["name"], account["pw"]
+        ):
+            raise AuthError(CHANGED)
         LOG.info("Neuer Notfall-Token, erzeugt von %r", name)
         return token
 
@@ -391,11 +400,14 @@ class Auth:
         """Mit dem Notfall-Token ein Admin-Passwort setzen (Konto wird bei Bedarf angelegt)."""
         if not self.has_emergency_token():
             raise AuthError(NO_TOKEN)
+        token = normalize_token(
+            token
+        )  # falscher Typ: TypeError, bevor ein Versuch zählt
         key = _target(client)
         self.throttle.attempt(key)
         with self._refund_if_unchecked(key):
             stored = self.store.setting(EMERGENCY_KEY)
-            valid = verify_secret(normalize_token(token), stored)
+            valid = verify_secret(token, stored)
         if not valid:
             LOG.warning("Falscher Notfall-Token von %s", client)
             raise AuthError("Notfall-Token falsch")
@@ -439,18 +451,21 @@ class Auth:
         session = secrets.token_urlsafe(32)
         return session, _session_key(session), self._now() + SESSION_S
 
-    def _start_session(self, name):
+    def _start_session(self, name, pw=None):
+        """Mit `pw` nur, solange das Konto noch dieses Passwort hat (Reset im Lauf)."""
         session, key, expires = self._new_session()
         self.store.purge_sessions(self._now())
-        self.store.add_session(key, name, expires)
+        if not self.store.add_session(key, name, expires, pw):
+            raise AuthError(CHANGED)
         return session
 
     def _confirm(self, name, password, client):
+        password = _text(password, "Passwort")
         key = _target(client, name)
         self.throttle.attempt(key)
         with self._refund_if_unchecked(key):
             account = self.store.account(name)
-            valid = _password_ok(str(password or ""), account)
+            valid = _password_ok(password, account)
         if not valid:
             LOG.warning(
                 "Passwortbestätigung fehlgeschlagen für %r von %s", name, client
@@ -468,14 +483,8 @@ class Auth:
             self.throttle.refund(key)
             raise
 
-    def _ensure_unchanged(self, account):
-        """Unter dem Lock: das Passwort darf seit der Prüfung nicht neu gesetzt worden sein."""
-        current = self.store.account(account["name"])
-        if current is None or current["pw"] != account["pw"]:
-            raise AuthError(CHANGED)
-
     def _existing(self, name):
-        account = self.store.account(str(name or "").strip())
+        account = self.store.account(_text(name, "Name").strip())
         if account is None:
             raise ValueError(NO_ACCOUNT)
         return account

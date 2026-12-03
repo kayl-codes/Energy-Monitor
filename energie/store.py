@@ -234,24 +234,42 @@ class Store:
     def set_account_role(self, name, role):
         self._write("UPDATE account SET role = ? WHERE name = ?", (role, name))
 
-    def set_password(self, name, pw, role=None, keep=""):
-        """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt."""
+    def set_password(self, name, pw, role=None, keep="", expected=None):
+        """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
+
+        Mit `expected` nur, solange das Konto noch dieses gespeicherte Passwort hat (auch gegen
+        einen anderen Prozess, etwa den Reset auf dem Server) → False, wenn nichts geändert wurde.
+        """
+        sql = "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?"
+        args = [pw, role, name]
+        if expected is not None:
+            sql += " AND pw = ?"
+            args.append(expected)
         with self._lock, self._db:
-            self._db.execute(
-                "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?",
-                (pw, role, name),
-            )
+            if self._db.execute(sql, args).rowcount == 0 and expected is not None:
+                return False
             self._db.execute(
                 "DELETE FROM session WHERE account = ? AND key != ?", (name, keep)
             )
+        return True
 
     def delete_account(self, name):
         with self._lock, self._db:
             self._db.execute("DELETE FROM session WHERE account = ?", (name,))
             self._db.execute("DELETE FROM account WHERE name = ?", (name,))
 
-    def add_session(self, key, name, expires):
-        self._write(INSERT_SESSION, (key, name, expires))
+    def add_session(self, key, name, expires, pw=None):
+        """Sitzung anlegen; mit `pw` nur, solange das Konto noch dieses Passwort hat → False sonst."""
+        if pw is None:
+            self._write(INSERT_SESSION, (key, name, expires))
+            return True
+        with self._lock, self._db:
+            found = self._db.execute(
+                "INSERT INTO session(key, account, expires) SELECT ?, ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?)",
+                (key, name, expires, name, pw),
+            )
+        return found.rowcount == 1
 
     def session_account(self, key, now):
         """{name, role} einer gültigen Sitzung; die Rolle gilt immer so, wie sie jetzt ist."""
@@ -276,6 +294,17 @@ class Store:
 
     def set_setting(self, key, value):
         self._write(UPSERT_SETTING, (key, value))
+
+    def set_setting_if_password(self, key, value, name, pw):
+        """Einstellung nur setzen, solange das Konto noch dieses Passwort hat → False sonst."""
+        with self._lock, self._db:
+            found = self._db.execute(
+                "INSERT INTO setting(key, value) SELECT ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value, name, pw),
+            )
+        return found.rowcount == 1
 
     def prices(self, kind="import"):
         """Preisplan [(gültig_ab_ts, €/kWh)], aufsteigend; nie leer.
