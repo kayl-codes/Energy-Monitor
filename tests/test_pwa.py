@@ -408,7 +408,8 @@ class ServedTest(unittest.TestCase):
         calls = []
 
         def vanished_once(files):
-            calls.append(files)
+            # Kopie: ein späteres Ändern der Liste verfälscht den Vergleich nicht
+            calls.append(list(files))
             if len(calls) == 1:
                 # die Datei der alten Liste verschwindet wirklich, bevor das Hashen scheitert
                 os.remove(os.path.join(folder, "alt.js"))

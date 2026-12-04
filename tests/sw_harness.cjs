@@ -55,7 +55,8 @@ function build(opts) {
     return {
       addAll: async (requests) => {
         log.added.push(...requests.map((request) => `${request.url} ${request.cache}`));
-        // wie im Browser kann ein Teil schon im Speicher liegen, wenn eine Anfrage scheitert
+        // strenger als der Browser (dort ist addAll atomar): bleibt ein Teilstand liegen, muss das
+        // Aufräumen des Workers ihn trotzdem entfernen
         for (const request of opts.addAllFails ? requests.slice(0, 1) : requests) {
           entries.set(request.url, makeResponse("vorgeladen"));
         }
