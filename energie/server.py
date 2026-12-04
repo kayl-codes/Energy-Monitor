@@ -90,6 +90,8 @@ TEXT_TYPE = "text/plain; charset=utf-8"
 LICENSE_URL = "/license"
 API_PREFIX = "/api/"
 NOT_FOUND = "nicht gefunden"
+DATABASE_ERROR = "Datenbankfehler, Einzelheiten stehen im Server-Log"
+INTERNAL_ERROR = "Interner Fehler, Einzelheiten stehen im Server-Log"
 LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
 
 
@@ -962,6 +964,8 @@ def make_handler(app, static_dir):
             try:
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
+                # meist ein Eingabefehler; ein echter Fehler im Code bliebe sonst unsichtbar
+                LOG.debug("Eingabefehler bei %s", self.path, exc_info=exc)
                 return self._send_json({"error": str(exc)}, 400)
             except Busy as exc:
                 return self._send_json({"error": str(exc)}, 503)
@@ -969,6 +973,9 @@ def make_handler(app, static_dir):
                 return self._send_json({"error": str(exc)}, 403)
             except sqlite3.Error as exc:
                 return self._database_error(exc)
+            except Exception:  # Antwort statt abgebrochener Verbindung
+                LOG.exception("Unerwarteter Fehler bei %s", self.path)
+                return self._send_json({"error": INTERNAL_ERROR}, 500)
             if as_file:
                 return self._send_file(*result)
             if port is None:
@@ -978,8 +985,9 @@ def make_handler(app, static_dir):
             return self._send_json(payload, cookie=cookie)
 
         def _database_error(self, exc):
+            # der SQLite-Text nennt Tabellen und Spalten: nur ins Log, auch vor der Anmeldung
             LOG.error("Datenbankfehler", exc_info=exc)
-            return self._send_json({"error": f"Datenbankfehler: {exc}"}, 500)
+            return self._send_json({"error": DATABASE_ERROR}, 500)
 
         def _send_file(self, body, name, ctype):
             self.send_response(200)

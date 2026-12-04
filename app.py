@@ -19,7 +19,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from energie.alarms import AlarmMonitor
-from energie.auth import Auth
+from energie.auth import Auth, Busy
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
 from energie.config import load_config
@@ -135,16 +135,27 @@ def require_database(config_path, db_path):
 
 def reset_password(store, name, ask=getpass.getpass):
     """Notfall auf dem Server: Passwort neu setzen, das Konto ist danach Administrator."""
-    password = ask("Neues Passwort: ")
-    if password != ask("Passwort wiederholen: "):
+    try:
+        password = ask("Neues Passwort: ")
+        repeated = ask("Passwort wiederholen: ")
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise SystemExit("Abgebrochen, das Passwort wurde nicht geändert.") from exc
+    if password != repeated:
         raise SystemExit("Die Eingaben stimmen nicht überein")
     auth = Auth(store)
     try:
         saved = auth.make_admin(name, password)
+        has_token = auth.has_emergency_token()
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    except (sqlite3.Error, Busy) as exc:
+        # der Server läuft meist noch: kurz warten und erneut versuchen
+        raise SystemExit(
+            f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "
+            "notfalls den Server vorher anhalten."
+        ) from exc
     print(f"Passwort gesetzt, {saved} ist Administrator.")
-    if not auth.has_emergency_token():
+    if not has_token:
         print(
             "Es gibt noch keinen Notfall-Token: unter Einstellungen → Konto erzeugen."
         )
@@ -168,24 +179,25 @@ def main():
         help="Passwort eines Kontos neu setzen (Konto wird bei Bedarf als Admin angelegt)",
     )
     args = parser.parse_args()
-    if args.import_ha and args.reset_password:
+    resetting = args.reset_password is not None  # auch ein leerer Name ist ein Befehl
+    if args.import_ha and resetting:
         parser.error("--import-ha und --reset-password nicht zusammen angeben")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
-    command = args.import_ha or args.reset_password  # kein Serverstart
+    command = args.import_ha or resetting  # kein Serverstart
     if not command and startup_guard(BASE_DIR):
         respawn()
     config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
     cfg = load_config(config_path, BASE_DIR)
-    if args.reset_password:
+    if resetting:
         require_database(config_path, cfg["db_path"])
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
         return
-    if args.reset_password:
+    if resetting:
         reset_password(store, args.reset_password)
         return
     connectors = ConnectorManager(store)

@@ -100,7 +100,7 @@ def verify_secret(secret, stored):
                 "nicht unterstützte Kostenparameter"
             )  # kein beliebiger Aufwand
         expected = base64.b64decode(digest)
-        found = _derive(secret, base64.b64decode(salt), int(n), int(r), int(p))
+        salt = base64.b64decode(salt)
     except (
         ValueError,
         OverflowError,
@@ -111,6 +111,9 @@ def verify_secret(secret, stored):
             "Gespeicherte Prüfsumme eines Passworts oder Tokens ist unbrauchbar"
         )
         return False
+    # die Kosten sind oben auf die festen Werte geprüft; ein Fehler von scrypt selbst
+    # (Speichergrenze, kein freier Platz) ist kein Defekt der Prüfsumme und läuft durch
+    found = _derive(secret, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
     return hmac.compare_digest(found, expected)
 
 
@@ -321,7 +324,11 @@ class Auth:
             account = self.store.account(name.strip())
             valid = _password_ok(password, account)
         if not valid:
-            LOG.warning("Anmeldung fehlgeschlagen für %r von %s", key[1], client)
+            # kein Text, der ein ins Namensfeld getipptes Passwort sein könnte
+            shown = (
+                name if NAME_PATTERN.match(name.strip()) else f"<{len(name)} Zeichen>"
+            )
+            LOG.warning("Anmeldung fehlgeschlagen für %r von %s", shown, client)
             raise AuthError(WRONG_LOGIN)
         self.throttle.success(key)
         return self._start_session(account["name"], account["pw"])
@@ -433,11 +440,13 @@ class Auth:
             if self.store.setting(EMERGENCY_KEY) != stored:
                 raise AuthError(CHANGED)
             saved = self._save_admin(name, pw)
-            session = self._start_session(
+            # sofort loggen: das Passwort gilt ab hier, auch wenn die Sitzung scheitert
+            LOG.warning(
+                "Notfall-Token benutzt von %s: %r ist Administrator", client, saved
+            )
+            return self._start_session(
                 saved, pw
             )  # nur, solange der Reset nicht überholt wird
-        LOG.warning("Notfall-Token benutzt von %s: %r ist Administrator", client, saved)
-        return session
 
     def make_admin(self, name, password):
         """Konto als Admin mit neuem Passwort anlegen oder zurücksetzen → Name."""

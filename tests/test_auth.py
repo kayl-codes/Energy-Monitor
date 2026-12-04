@@ -44,7 +44,7 @@ from energie.auth import (
 from energie.collector import Collector
 from energie.config import load_config
 from energie.connectors import ConnectorManager
-from energie.server import App, make_handler
+from energie.server import DATABASE_ERROR, INTERNAL_ERROR, App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
 
@@ -91,12 +91,16 @@ class SecretTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             clean_password(lone * MIN_PASSWORD)
 
-    def test_oversized_scrypt_parameter_is_logged_on_every_python(self):
+    def test_scrypt_failure_is_not_blamed_on_the_stored_hash(self):
+        # etwa eine Speichergrenze von OpenSSL: kein Defekt der Prüfsumme, kein „falsches Passwort“
+        stored = hash_secret_fixed()
+        failure = ValueError("memory limit")
         with (
-            mock.patch("energie.auth.hashlib.scrypt", side_effect=TypeError("r")),
-            self.assertLogs("energie", "ERROR"),
+            mock.patch("energie.auth.hashlib.scrypt", side_effect=failure),
+            self.assertNoLogs("energie", "ERROR"),
+            self.assertRaisesRegex(ValueError, "memory limit"),
         ):
-            self.assertFalse(verify_secret(PW, hash_secret_fixed()))
+            verify_secret(PW, stored)
 
     def test_extreme_stored_cost_parameters_are_refused_before_scrypt(self):
         with (
@@ -417,15 +421,14 @@ class SetupAndLoginTest(StoreCase):
 
     def test_database_error_before_the_check_costs_no_attempt(self):
         self.admin()
-        with (
-            mock.patch.object(
-                self.store, "account", side_effect=sqlite3.OperationalError("locked")
-            ),
-            self.assertRaises(sqlite3.Error),
+        with mock.patch.object(
+            self.store, "account", side_effect=sqlite3.OperationalError("locked")
         ):
-            for _ in range(MAX_FAILURES + 1):
-                self.auth.login("Chef", PW, HERE)
+            for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
+                with self.assertRaises(sqlite3.Error):
+                    self.auth.login("Chef", PW, HERE)
         self.assertEqual(self.auth.throttle._tries, {})
+        self.auth.login("Chef", PW, HERE)  # nicht gesperrt
 
     def test_database_error_costs_no_attempt_in_confirmation_and_emergency_reset(self):
         _session, token = self.admin()
@@ -440,6 +443,36 @@ class SetupAndLoginTest(StoreCase):
             ):
                 call()
             self.assertEqual(self.auth.throttle._tries, {}, method)
+
+    def test_failed_login_logs_only_text_that_looks_like_a_name(self):
+        self.admin()
+        typed_password = "Mein-Passwort-123!"  # kein gültiger Name
+        with (
+            self.assertLogs("energie", "WARNING") as logs,
+            self.assertRaises(AuthError),
+        ):
+            self.auth.login(typed_password, PW, HERE)
+        self.assertNotIn("Passwort-123", "\n".join(logs.output))
+        self.assertIn("Zeichen", "\n".join(logs.output))
+        with (
+            self.assertLogs("energie", "WARNING") as logs,
+            self.assertRaises(AuthError),
+        ):
+            self.auth.login("Chef", "falsch-000", HERE)
+        self.assertIn("'Chef'", "\n".join(logs.output))
+
+    def test_emergency_use_is_logged_even_when_the_session_cannot_start(self):
+        _session, token = self.admin()
+        with (
+            mock.patch.object(
+                self.auth, "_start_session", side_effect=AuthError("geändert")
+            ),
+            self.assertLogs("energie", "WARNING") as logs,
+            self.assertRaises(AuthError),
+        ):
+            self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
+        self.assertIn("Notfall-Token benutzt", "\n".join(logs.output))
+        self.assertTrue(verify_secret(NEW_PW, self.store.account("Chef")["pw"]))
 
     def test_refund_takes_back_an_unchecked_attempt(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -877,6 +910,54 @@ class CommandLineTest(unittest.TestCase):
         reset.assert_called_once_with(store.return_value, "Chef")
         required.assert_called_once()
 
+    def run_main(self, argv):
+        """main() mit Attrappen; liefert die Reihenfolge der Aufrufe von Prüfung und Store."""
+        order = mock.Mock()
+        with (
+            mock.patch.object(sys, "argv", ["app.py", *argv]),
+            mock.patch.object(program.logging, "basicConfig"),
+            mock.patch.object(program, "startup_guard") as guard,
+            mock.patch.object(program, "load_config"),
+            mock.patch.object(program, "require_database", order.required),
+            mock.patch.object(program, "Store", order.store),
+            mock.patch.object(program, "reset_password", order.reset),
+            mock.patch.object(program, "ConnectorManager", order.connectors),
+        ):
+            program.main()
+        guard.assert_not_called()
+        return [name for name, _args, _kw in order.mock_calls]
+
+    def test_database_is_checked_before_the_store_creates_one(self):
+        self.assertEqual(
+            self.run_main(["--reset-password", "Chef"]), ["required", "store", "reset"]
+        )
+
+    def test_empty_name_still_is_a_reset_and_never_starts_the_server(self):
+        calls = self.run_main(["--reset-password", ""])
+        self.assertEqual(calls, ["required", "store", "reset"])
+
+    def test_reset_password_reports_instead_of_crashing(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)  # läuft nach dem Schließen der Datenbank
+        store = Store(os.path.join(folder.name, "a.db"), [], 0.3)
+        self.addCleanup(store._db.close)
+        for error, text in (
+            (sqlite3.OperationalError("database is locked"), "locked"),
+            (Busy("ausgelastet"), "ausgelastet"),
+        ):
+            with (
+                mock.patch.object(Auth, "make_admin", side_effect=error),
+                self.assertRaisesRegex(SystemExit, text),
+            ):
+                reset_password(store, "Chef", ask=lambda _prompt: PW)
+
+        def interrupted(_prompt):
+            raise KeyboardInterrupt
+
+        with self.assertRaisesRegex(SystemExit, "Abgebrochen"):
+            reset_password(store, "Chef", ask=interrupted)
+        self.assertTrue(Auth(store).setup_required())  # nichts angelegt
+
     def test_reset_refuses_to_create_a_new_database(self):
         with tempfile.TemporaryDirectory() as folder:
             missing = os.path.join(folder, "weg.db")
@@ -1106,6 +1187,12 @@ class HttpTest(unittest.TestCase):
         "/api/system",
         "/api/system/restart",
         "/api/alarms/clear",
+        "/api/alarm-settings",
+        "/api/group/delete",
+        "/api/price/delete",
+        "/api/push/test",
+        "/api/backup/run",
+        "/api/connectors/delete",
         "/api/auth/users",
         "/api/auth/users/password",
         "/api/auth/users/role",
@@ -1128,6 +1215,26 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(self.call(path, {})[0], 401, path)
             self.assertEqual(self.call(path, {}, guest)[0], 403, path)
         self.assertEqual(self.call("/api/ui", {"visible": {}}, guest)[0], 200)
+        for path in auth_http.USER_POST:  # offen für Konten, nicht für Fremde
+            self.assertEqual(self.call(path, {})[0], 401, path)
+
+    def test_every_route_a_guest_may_read_exists_and_answers(self):
+        _admin, guest, _token = self.two_accounts()
+        for path in sorted(auth_http.USER_GET):
+            status = self.call(path, cookie=guest)[0]
+            self.assertIn(status, (200, 400), path)  # nicht 401, 403 oder 404
+
+    def test_setup_works_only_once_over_http(self):
+        admin, answer = self.signed_in(
+            "/api/auth/setup", {"name": "Chef", "password": PW}
+        )
+        self.assertIn("emergency_token", answer)
+        second = {"name": "Zweiter", "password": PW}
+        for cookie in (None, admin):
+            status, again, _c = self.call("/api/auth/setup", second, cookie)
+            self.assertEqual(status, 403, again)
+            self.assertNotIn("emergency_token", again)
+        self.assertEqual([u["name"] for u in self.app.auth.users()], ["Chef"])
 
     def test_account_routes_over_http(self):
         admin, guest, _token = self.two_accounts()
@@ -1163,6 +1270,18 @@ class HttpTest(unittest.TestCase):
         _s, _a, cookie = self.call("/api/auth/setup", {"name": "Chef", "password": PW})
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
+        self.assertIn(f"Max-Age={SESSION_S}", cookie)
+
+    def test_every_sign_in_sets_a_cookie_that_lasts(self):
+        _admin, _guest, token = self.two_accounts()
+        for path, body in (
+            ("/api/auth/login", {"name": "Gast", "password": PW}),
+            ("/api/auth/emergency", {"token": token, "name": "Chef", "password": PW}),
+        ):
+            status, answer, cookie = self.call(path, body)
+            self.assertEqual(status, 200, answer)
+            self.assertIn(f"Max-Age={SESSION_S}", cookie, path)
+            self.assertIn("Path=/", cookie, path)
 
     def test_wrong_password_is_refused_without_cookie(self):
         self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
@@ -1188,11 +1307,37 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(self.call("/api/health", cookie=cookie)[0], 200)
             self.assertEqual(self.call("/api/summary", cookie=cookie)[0], 500)
 
+    def test_internal_errors_answer_without_details(self):
+        cookie = f"{auth_http.cookie_name(self.port)}=irgendeine"
+        with (
+            mock.patch.object(
+                self.app.auth.store,
+                "session_account",
+                side_effect=sqlite3.Error("UNIQUE constraint failed: account.name"),
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            status, answer, _c = self.call("/api/summary", cookie=cookie)
+        self.assertEqual((status, answer["error"]), (500, DATABASE_ERROR))
+        with (
+            mock.patch.object(
+                self.app.collector,
+                "snapshot",
+                side_effect=RuntimeError("interne Pfade"),
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            admin, _a = self.signed_in(
+                "/api/auth/setup", {"name": "Chef", "password": PW}
+            )
+            status, answer, _c = self.call("/api/summary", cookie=admin)
+        self.assertEqual((status, answer["error"]), (500, INTERNAL_ERROR))
+
     def test_malformed_origin_gets_a_normal_answer(self):
-        status = self.call(
+        status, answer, _c = self.call(
             "/api/auth/login", {"name": "x"}, headers={"Origin": "http://["}
-        )[0]
-        self.assertEqual(status, 403)
+        )
+        self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
 
     def test_same_site_post_reaches_its_route(self):
         status, answer, _cookie = self.call(
@@ -1205,12 +1350,14 @@ class HttpTest(unittest.TestCase):
         self.assertFalse(self.app.auth.setup_required())
 
     def test_foreign_site_cannot_post(self):
-        status = self.call(
-            "/api/auth/setup",
-            {"name": "x", "password": PW},
-            headers={"Origin": "http://boese.example"},
-        )[0]
-        self.assertEqual(status, 403)
+        foreign = {"Origin": "http://boese.example"}
+        for path in ("/api/auth/setup", "/api/system/restart", "/api/ingest"):
+            status, answer, _c = self.call(
+                path, {"name": "x", "password": PW}, headers=foreign
+            )
+            self.assertEqual(
+                (status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN), path
+            )
         self.assertTrue(self.app.auth.setup_required())
 
     def test_ingest_needs_its_secret_but_no_login(self):
