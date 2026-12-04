@@ -84,7 +84,8 @@ def _derive(secret, salt, n, r, p):
         raise Busy(BUSY)  # nicht beliebig viele Anfragen hier aufstauen
     try:
         return hashlib.scrypt(data, salt=salt, n=n, r=r, p=p)
-    except ValueError as exc:  # Speichergrenze von OpenSSL: Umgebung, keine Eingabe
+    except (ValueError, MemoryError) as exc:
+        # Speichergrenze von OpenSSL oder kein freier Speicher: Umgebung, keine Eingabe
         raise HashUnavailable(UNAVAILABLE) from exc
     finally:
         SCRYPT_SLOTS.release()
@@ -416,15 +417,18 @@ class Auth:
 
     def renew_emergency_token(self, name, password, client):
         """Neuer Notfall-Token (der alte wird ungültig); verlangt das eigene Passwort."""
+        # vor der Prüfung gelesen: von zwei gleichzeitigen Erneuerungen gewinnt nur eine,
+        # sonst könnte eine Oberfläche den schon wieder ungültigen Token anzeigen
+        previous = self.store.setting(EMERGENCY_KEY)
         account = self._confirm(name, password, client)
         token = new_emergency_token()
         token_hash = hash_secret(normalize_token(token))
         with (
             self._lock
         ):  # gegen einen Notfall-Reset mit dem alten Token (liest ihn unter dem Lock)
-            # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Server-Reset)
-            if not self.store.set_setting_if_password(
-                EMERGENCY_KEY, token_hash, account["name"], account["pw"]
+            # nur, wenn Token und Passwort gleich blieben (auch gegen den Server-Reset)
+            if not self.store.replace_setting_if_password(
+                EMERGENCY_KEY, token_hash, previous, account["name"], account["pw"]
             ):
                 raise AuthError(CHANGED)
         LOG.info("Neuer Notfall-Token, erzeugt von %r", name)

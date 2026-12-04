@@ -133,6 +133,24 @@ def require_database(config_path, db_path):
     print(f"Datenbank: {db_path}")
 
 
+def not_reset(exc):
+    """Abbruch des Resets, wenn die Datenbank nicht mitspielt (der Server läuft meist noch)."""
+    return SystemExit(
+        f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "
+        "notfalls den Server vorher anhalten."
+    )
+
+
+def reset_command(config_path, cfg, name):
+    """`--reset-password`: vorhandene Datenbank prüfen, öffnen und das Passwort setzen."""
+    require_database(config_path, cfg["db_path"])
+    try:  # schon das Öffnen schreibt (Tabellen ergänzen) und kann an der Sperre scheitern
+        store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+    except sqlite3.Error as exc:
+        raise not_reset(exc) from exc
+    reset_password(store, name)
+
+
 def reset_password(store, name, ask=getpass.getpass):
     """Notfall auf dem Server: Passwort neu setzen, das Konto ist danach Administrator."""
     try:
@@ -154,16 +172,14 @@ def reset_password(store, name, ask=getpass.getpass):
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     except HashUnavailable as exc:
+        cause = exc.__cause__  # ein MemoryError bringt keinen Text mit
+        reason = str(cause or "ohne Angabe") or type(cause).__name__
         raise SystemExit(
-            f"Das Passwort wurde nicht geändert ({exc}: {exc.__cause__ or 'ohne Angabe'}). "
+            f"Das Passwort wurde nicht geändert ({exc}: {reason}). "
             "Arbeitsspeicher und OpenSSL dieses Servers prüfen."
         ) from exc
     except (sqlite3.Error, Busy) as exc:
-        # der Server läuft meist noch: kurz warten und erneut versuchen
-        raise SystemExit(
-            f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "
-            "notfalls den Server vorher anhalten."
-        ) from exc
+        raise not_reset(exc) from exc
     print(f"Passwort gesetzt, {saved} ist Administrator.")
     if not has_token:
         print(
@@ -202,13 +218,11 @@ def main():
     config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
     cfg = load_config(config_path, BASE_DIR)
     if resetting:
-        require_database(config_path, cfg["db_path"])
+        reset_command(config_path, cfg, args.reset_password)
+        return
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
-        return
-    if resetting:
-        reset_password(store, args.reset_password)
         return
     connectors = ConnectorManager(store)
     collector = Collector(

@@ -10,6 +10,7 @@ import bisect
 import contextlib
 import json
 import os
+import secrets
 import sqlite3
 import threading
 
@@ -135,17 +136,16 @@ def _latest(rows):
 
 
 INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
-# als Bedingung derselben Anweisung wie die Änderung: So bleibt immer ein Administrator,
-# auch wenn ein zweiter Prozess gerade den anderen herabstuft oder löscht
-OTHER_ADMIN_STAYS = (
-    "(role != 'admin' OR "
-    "EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
-)
+# „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
+# ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
 SQL_SET_ROLE = (
-    "UPDATE account SET role = ? WHERE name = ? AND "
-    f"(? = 'admin' OR {OTHER_ADMIN_STAYS})"
+    "UPDATE account SET role = ? WHERE name = ? AND (? = 'admin' OR role != 'admin' "
+    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
 )
-SQL_DELETE_ACCOUNT = f"DELETE FROM account WHERE name = ? AND {OTHER_ADMIN_STAYS}"
+SQL_DELETE_ACCOUNT = (
+    "DELETE FROM account WHERE name = ? AND (role != 'admin' "
+    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
 INSERT_SESSION = "INSERT INTO session(key, account, expires) VALUES (?, ?, ?)"
 UPSERT_SETTING = (
     "INSERT INTO setting(key, value) VALUES (?, ?) "
@@ -333,14 +333,16 @@ class Store:
     def set_setting(self, key, value):
         self._write(UPSERT_SETTING, (key, value))
 
-    def set_setting_if_password(self, key, value, name, pw):
-        """Einstellung nur setzen, solange das Konto noch dieses Passwort hat → False sonst."""
+    def replace_setting_if_password(self, key, value, previous, name, pw):
+        """Einstellung nur ersetzen, solange sie noch `previous` ist (None: sie fehlt) und das
+        Konto noch dieses Passwort hat → False sonst."""
         with self._lock, self._db:
             found = self._db.execute(
                 "INSERT INTO setting(key, value) SELECT ?, ? "
-                "WHERE EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?) "
+                "WHERE (SELECT value FROM setting WHERE key = ?) IS ? "
+                "AND EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value, name, pw),
+                (key, value, key, previous, name, pw),
             )
         return found.rowcount == 1
 
@@ -380,7 +382,8 @@ class Store:
         """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei),
         ohne Sitzungen: beim Zurückspielen soll keine beendete Anmeldung wieder gelten.
         Unter `path` liegt sie erst, wenn sie fertig ist; scheitert sie, bleibt nichts liegen."""
-        part = f"{path}.part"
+        # eigener Name: zwei gleichzeitige Sicherungen stören sich nicht
+        part = f"{path}.{secrets.token_hex(4)}.part"
         try:
             self._copy_without_sessions(part)
             os.replace(part, path)

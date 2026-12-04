@@ -102,15 +102,16 @@ class SecretTest(unittest.TestCase):
             hash_secret(lone)
 
     def test_scrypt_failure_is_not_blamed_on_the_stored_hash(self):
-        # etwa eine Speichergrenze von OpenSSL: kein Defekt der Prüfsumme, kein „falsches Passwort“
+        # Speichergrenze von OpenSSL oder kein Speicher: kein Defekt der Prüfsumme,
+        # kein „falsches Passwort“
         stored = hash_secret_fixed()
-        failure = ValueError("memory limit")
-        with (
-            mock.patch("energie.auth.hashlib.scrypt", side_effect=failure),
-            self.assertNoLogs("energie", "ERROR"),
-            self.assertRaisesRegex(HashUnavailable, "nicht möglich"),
-        ):
-            verify_secret(PW, stored)
+        for failure in (ValueError("memory limit"), MemoryError()):
+            with (
+                mock.patch("energie.auth.hashlib.scrypt", side_effect=failure),
+                self.assertNoLogs("energie", "ERROR"),
+                self.assertRaisesRegex(HashUnavailable, "nicht möglich"),
+            ):
+                verify_secret(PW, stored)
 
     def test_extreme_stored_cost_parameters_are_refused_before_scrypt(self):
         # Salz und Prüfsumme in richtiger Länge: abweisen kann nur die Kostenprüfung
@@ -759,6 +760,11 @@ class AccountTest(StoreCase):
         self.store._write("DELETE FROM setting WHERE key = 'auth_emergency'")
         with self.assertRaisesRegex(AuthError, "kein Notfall-Token"):
             self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
+        # nach dem Reset auf dem Server gibt es noch keinen: der erste lässt sich erzeugen
+        first = self.auth.renew_emergency_token("Chef", PW, HERE)
+        self.assert_signed_in(
+            self.auth.emergency_reset(first, "Chef", NEW_PW, HERE), "Chef"
+        )
 
     def test_deleted_account_takes_its_sessions_with_it(self):
         self.auth.add_user("Zweit", ADMIN, PW)
@@ -968,6 +974,21 @@ class RaceTest(StoreCase):
             ):
                 change()
 
+    def test_of_two_overlapping_token_renewals_only_one_wins(self):
+        won = []
+
+        def other():
+            won.append(self.auth.renew_emergency_token("Chef", PW, HERE))
+
+        with (
+            self.interrupted(other),
+            self.assertRaisesRegex(AuthError, "inzwischen"),
+        ):
+            self.auth.renew_emergency_token("Chef", PW, HERE)
+        self.assert_signed_in(
+            self.auth.emergency_reset(won[0], "Chef", NEW_PW, HERE), "Chef"
+        )
+
     def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
         with (
             self.interrupted(lambda: self.auth.delete_user("Gast", "Chef")),
@@ -1015,18 +1036,34 @@ class ConditionalWriteTest(StoreCase):
         self.assertEqual(self.sessions(), [])
         self.assertTrue(self.store.set_password("Gast", "noch", expected=None))
 
-    def test_setting_is_written_only_while_the_account_has_that_password(self):
-        self.assertFalse(
-            self.store.set_setting_if_password("k", "v", "Gast", "anderer")
-        )
+    def test_setting_is_replaced_only_while_it_and_the_password_are_unchanged(self):
+        replace = self.store.replace_setting_if_password
+        self.assertFalse(replace("k", "v", None, "Gast", "anderer"))
+        self.assertFalse(replace("k", "v", "alt", "Gast", self.old))  # fehlt noch
         self.assertIsNone(self.store.setting("k"))
-        self.assertTrue(self.store.set_setting_if_password("k", "v", "Gast", self.old))
-        self.assertTrue(self.store.set_setting_if_password("k", "w", "gast", self.old))
+        self.assertTrue(replace("k", "v", None, "Gast", self.old))
+        self.assertFalse(replace("k", "w", None, "Gast", self.old))  # inzwischen da
+        self.assertFalse(replace("k", "w", "alt", "Gast", self.old))
+        self.assertFalse(replace("k", "w", "v", "Niemand", self.old))
+        self.assertEqual(self.store.setting("k"), "v")
+        self.assertTrue(replace("k", "w", "v", "gast", self.old))
         self.assertEqual(self.store.setting("k"), "w")
-        self.assertFalse(
-            self.store.set_setting_if_password("k", "x", "Niemand", self.old)
-        )
-        self.assertEqual(self.store.setting("k"), "w")
+
+    def test_two_backups_to_the_same_file_do_not_disturb_each_other(self):
+        folder = os.path.join(self.tmp.name, "zwei")
+        os.mkdir(folder)
+        target = os.path.join(folder, "kopie.db")
+        real, pending = os.replace, [True]
+
+        def other_one_first(source, goal):
+            if pending:  # während die erste fertig wird, läuft eine zweite ganz durch
+                pending.pop()
+                self.store.backup_to(target)
+            real(source, goal)
+
+        with mock.patch("energie.store.os.replace", other_one_first):
+            self.store.backup_to(target)
+        self.assertEqual(os.listdir(folder), ["kopie.db"])
 
     def test_backups_carry_no_sessions(self):
         self.assertTrue(self.store.add_session("s1", "Gast", self.now, self.old))
@@ -1117,9 +1154,10 @@ class CommandLineTest(unittest.TestCase):
         reset.assert_called_once_with(store.return_value, "Chef")
         required.assert_called_once()
 
-    def run_main(self, argv):
+    def run_main(self, argv, opening=None):
         """main() mit Attrappen; liefert die Reihenfolge der Aufrufe von Prüfung und Store."""
         order = mock.Mock()
+        order.store.side_effect = opening
         with (
             mock.patch.object(sys, "argv", ["app.py", *argv]),
             mock.patch.object(program.logging, "basicConfig"),
@@ -1141,6 +1179,11 @@ class CommandLineTest(unittest.TestCase):
             self.run_main(["--reset-password", "Chef"]), ["required", "store", "reset"]
         )
 
+    def test_a_database_that_cannot_be_opened_for_the_reset_is_reported(self):
+        locked = sqlite3.OperationalError("database is locked")
+        with self.assertRaisesRegex(SystemExit, "nicht geändert.*locked"):
+            self.run_main(["--reset-password", "Chef"], opening=locked)
+
     def test_empty_name_still_is_a_reset_and_never_starts_the_server(self):
         calls = self.run_main(["--reset-password", ""])
         self.assertEqual(calls, ["required", "store", "reset"])
@@ -1153,7 +1196,10 @@ class CommandLineTest(unittest.TestCase):
         for error, text in (
             (sqlite3.OperationalError("database is locked"), "nicht geändert.*locked"),
             (Busy("ausgelastet"), "nicht geändert.*ausgelastet"),
-            (HashUnavailable("kein scrypt"), "nicht geändert.*kein scrypt"),
+            (
+                HashUnavailable("kein scrypt"),
+                "nicht geändert.*kein scrypt: ohne Angabe",
+            ),
         ):
             with (
                 mock.patch.object(Auth, "make_admin", side_effect=error),
@@ -1186,6 +1232,13 @@ class CommandLineTest(unittest.TestCase):
             self.assertRaisesRegex(
                 SystemExit, "nicht geändert.*memory limit exceeded.*OpenSSL"
             ),
+        ):
+            reset_password(store, "Chef", ask=lambda _prompt: PW)
+        silent = HashUnavailable("scrypt")
+        silent.__cause__ = MemoryError()  # ohne Text: dann wenigstens die Art
+        with (
+            mock.patch.object(program, "Auth", side_effect=silent),
+            self.assertRaisesRegex(SystemExit, "scrypt: MemoryError"),
         ):
             reset_password(store, "Chef", ask=lambda _prompt: PW)
         asked = []
