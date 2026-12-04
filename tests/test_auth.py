@@ -63,6 +63,12 @@ STATIC = os.path.join(
 )
 
 
+def squashed(text):
+    """Text so, wie die Einrichtung einen Code liest: Großbuchstaben ohne Leerraum und Bindestriche.
+    Ein Code, der in irgendeiner angenommenen Schreibweise im Text steht, steht auch hier."""
+    return normalize_token(text, "Text")
+
+
 def wrong_code(code):
     """Ein Einrichtungscode, der sicher nicht der gültige ist (der echte ist zufällig)."""
     return f"{'B' if code[0] == 'A' else 'A'}{code[1:]}"
@@ -242,7 +248,7 @@ class SetupAndLoginTest(StoreCase):
             self.auth.setup("Chef", PW, code, HERE)
         text = "\n".join(logged.output)
         self.assertIn(HERE, text)
-        self.assertNotIn(code, text)
+        self.assertNotIn(normalize_token(code), squashed(text))
         self.assertNotIn("ZZZZ", text)
 
     def test_setup_code_comes_from_the_secure_source(self):
@@ -261,6 +267,17 @@ class SetupAndLoginTest(StoreCase):
         self.assertIsNone(self.auth.setup_code)
         # nach einem Neustart gibt es mit Konto keinen Code mehr
         self.assertIsNone(Auth(self.store, Throttle()).setup_code)
+
+    def test_used_code_is_not_valid_again_when_the_accounts_vanish(self):
+        old = self.auth.setup_code
+        self.admin()
+        # etwa eine ausgetauschte Datenbank: ohne Neustart wieder ohne Konto
+        with self.store._lock, self.store._db:
+            self.store._db.execute("DELETE FROM account")
+        self.assertTrue(self.auth.setup_required())
+        self.assertNotEqual(self.auth.setup_code, old)
+        with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+            self.auth.setup("Neu", PW, old, HERE)
 
     def test_every_start_has_its_own_code(self):
         codes = {Auth(self.store, Throttle()).setup_code for _ in range(5)}
@@ -1974,18 +1991,21 @@ class HttpTest(unittest.TestCase):
 
     def test_setup_over_http_needs_the_code_and_never_shows_it(self):
         code = self.app.auth.setup_code
-        self.assertNotIn(code.encode(), json.dumps(self.call("/api/auth")[1]).encode())
+        shown = json.dumps(self.call("/api/auth")[1])
+        self.assertNotIn(normalize_token(code), squashed(shown))
         body = self.chef()
         for sent in (None, "", wrong_code(code)):
             status, answer, cookie = self.call("/api/auth/setup", body | {"code": sent})
             self.assertEqual(status, 403, answer)
             self.assertIn("Einrichtungscode", answer["error"])
-            self.assertNotIn(code, json.dumps(answer))
+            self.assertNotIn(normalize_token(code), squashed(json.dumps(answer)))
             self.assertIsNone(cookie)
         self.assertTrue(self.app.auth.setup_required())
         status, answer, cookie = self.call("/api/auth/setup", body)
         self.assertEqual(status, 200, answer)
         self.assertIn("emergency_token", answer)
+        # auch die erfolgreiche Antwort gibt den eingesandten Code nicht zurück
+        self.assertNotIn(normalize_token(code), squashed(json.dumps(answer)))
         self.assertIsNotNone(cookie)
 
     def test_setup_over_http_is_locked_per_client_and_names_it(self):

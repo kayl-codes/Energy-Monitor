@@ -374,6 +374,9 @@ class Auth:
                 (key, name, expires),
             ):
                 raise AuthError(SETUP_DONE)  # ein anderer Prozess war schneller
+            # verbraucht: wird die Kontentabelle später ohne Neustart leer, gilt er nicht wieder
+            # (ein neuer Code steht dann nicht im Protokoll: erst der nächste Start nennt ihn)
+            self._setup_code = None
         LOG.info("Ersteinrichtung: Admin-Konto %r angelegt", name)
         return session, token
 
