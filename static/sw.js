@@ -12,15 +12,19 @@ const NETWORK_ONLY = ["/api/", "/license", "/sw.js"];
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
+      // Gab es den Speicher schon, gehört er dem aktiven Worker derselben Version: nicht anfassen
+      const existed = await caches.has(CACHE);
       const cache = await caches.open(CACHE);
       try {
         // no-cache: am Server nachfragen statt eine alte Fassung aus dem HTTP-Cache zu nehmen
         await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "no-cache" }))); // NOSONAR S4158: der Server füllt die Liste beim Ausliefern
       } catch (err) {
         // Der Worker wird nie aktiv, `activate` räumt also nicht auf: den halben Cache selbst löschen
-        await caches
-          .delete(CACHE)
-          .catch((error_) => console.warn("Web-App: halber Speicher nicht gelöscht", error_));
+        if (!existed) {
+          await caches
+            .delete(CACHE)
+            .catch((error_) => console.warn("Web-App: halber Speicher nicht gelöscht", error_));
+        }
         throw err;
       }
       await self.skipWaiting();
@@ -32,7 +36,12 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const old = (await caches.keys()).filter((key) => key.startsWith(PREFIX) && key !== CACHE);
-      await Promise.all(old.map((key) => caches.delete(key)));
+      // Ein Speicher, der sich nicht löschen lässt, darf die Aktivierung nicht aufhalten
+      await Promise.all(
+        old.map((key) =>
+          caches.delete(key).catch((error_) => console.warn("Web-App: alter Speicher bleibt", key, error_)),
+        ),
+      );
       await self.clients.claim();
     })(),
   );

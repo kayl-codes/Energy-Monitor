@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
@@ -196,8 +197,21 @@ class ServedTest(unittest.TestCase):
         )
 
     def test_page_loads_the_web_app_module(self):
+        class Scripts(HTMLParser):
+            """Aktive script-Elemente: ein Tag in einem Kommentar zählt nicht."""
+
+            def __init__(self):
+                super().__init__()
+                self.found = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "script":
+                    self.found.append(dict(attrs))
+
+        scripts = Scripts()
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
-            self.assertIn('<script type="module" src="/pwa.js"></script>', fh.read())
+            scripts.feed(fh.read())
+        self.assertIn({"type": "module", "src": "/pwa.js"}, scripts.found)
 
     def test_static_file_is_revalidated_by_etag(self):
         response, body = self.get("/main.js")
@@ -382,18 +396,29 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(build.call_count, 2)
 
     def test_worker_reads_the_new_tree_when_a_listed_file_vanished(self):
-        # nach einem FileNotFoundError versucht der Server es ein zweites Mal
+        # Der Tausch kommt nach dem Durchlaufen des Ordners: der erste echte Aufruf scheitert beim
+        # Hashen, der zweite liest den Ordner neu und liefert Version und Liste des neuen Stands
         folder = self.tmp_folder()
         write(folder, "index.html", "")
+        write(folder, "neu.js", "export {};")
+        write(folder, pwa.SW_FILE, TEMPLATE)
         server = self.start(folder)
-        new_worker = b"const VERSION = 'neu';"
-        with mock.patch(
-            "energie.server.service_worker",
-            side_effect=[FileNotFoundError("alte Liste"), new_worker],
-        ) as build:
+        real_version = pwa.shell_version
+        calls = []
+
+        def vanished_once(files):
+            calls.append(files)
+            if len(calls) == 1:
+                raise FileNotFoundError("alte Liste")
+            return real_version(files)
+
+        with mock.patch("energie.pwa.shell_version", side_effect=vanished_once):
             response, body = self.get(pwa.SW_URL, server=server)
-        self.assertEqual((response.status, body), (200, new_worker))
-        self.assertEqual(build.call_count, 2)
+        version, precache = worker_values(body)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(version, real_version(pwa.static_files(folder, CONTENT_TYPES)))
+        self.assertEqual(precache, ["/", "/neu.js"])
 
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = self.tmp_folder()
