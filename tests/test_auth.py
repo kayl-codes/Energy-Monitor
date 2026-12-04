@@ -1436,6 +1436,51 @@ class RuleTest(unittest.TestCase):
         self.assertTrue(foreign("energymonitor.local:8097", "ws://boese.example"))
         self.assertTrue(foreign("energymonitor", "http://energymonitor80"))
 
+    def test_origin_behind_a_proxy_counts_the_forwarded_host(self):
+        # tailscale serve: Host kann die Adresse des Servers sein, der Name kommt mitgegeben
+        proxied = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.tail1.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(proxied | {"Origin": "https://em.tail1.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(proxied | {"Origin": "https://boese.example"})
+        )
+        # mehrere Proxys hintereinander: jeder genannte Name zählt
+        chain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "a.example, em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(chain | {"Origin": "https://boese.example"})
+        )
+        # ohne beide Köpfe gibt es nichts, womit ein Origin übereinstimmen könnte
+        self.assertTrue(auth_http.foreign_origin({"Origin": "https://em.tail1.ts.net"}))
+        # nur Kommas und Leerzeichen zählen nicht als Name
+        empty = {"Host": "", "X-Forwarded-Host": " , ,"}
+        self.assertTrue(
+            auth_http.foreign_origin(empty | {"Origin": "https://em.ts.net"})
+        )
+
+    def test_forwarded_host_alone_is_enough(self):
+        # der Proxy nennt den Namen, ein Host-Kopf fehlt
+        only = {"X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(only | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(only | {"Origin": "https://boese.example"})
+        )
+
+    def test_forwarded_host_ignores_case_and_default_port(self):
+        upper = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "EM.TS.NET:443"}
+        self.assertFalse(
+            auth_http.foreign_origin(upper | {"Origin": "https://em.ts.net"})
+        )
+        other_port = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net:8443"}
+        self.assertTrue(
+            auth_http.foreign_origin(other_port | {"Origin": "https://em.ts.net"})
+        )
+
 
 class HttpTest(unittest.TestCase):
     """Echte Anfragen gegen den Handler."""

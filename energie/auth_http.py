@@ -74,17 +74,26 @@ def _authority(text, scheme):
 
 
 def foreign_origin(headers):
-    """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
+    """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt.
+
+    Hinter einem Proxy (z. B. `tailscale serve`) kann der Host-Kopf die Adresse des Servers
+    tragen; dann zählt der Name, den der Proxy in X-Forwarded-Host mitgibt. Eine fremde Seite
+    kann diesen Kopf nicht setzen: der Browser verlangt dafür eine CORS-Vorabfrage, die der
+    Server nicht beantwortet.
+    """
     origin = headers.get("Origin")
     if not origin:
         return False
+    # mehrere Proxys hintereinander tragen eine Liste ein
+    forwarded = headers.get("X-Forwarded-Host", "").split(",")
+    own = {headers.get("Host", ""), *(name.strip() for name in forwarded)} - {""}
     try:
         parts = urlparse(origin)
-        host = headers.get("Host", "")
         # ohne Host oder ohne Rechner im Origin („null“) gibt es nichts zu vergleichen
-        if not host or not parts.netloc:
+        if not own or not parts.netloc:
             return True
-        return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
+        mine = {_authority(name, parts.scheme) for name in own}
+        return _authority(parts.netloc, parts.scheme) not in mine
     except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
         return True
 

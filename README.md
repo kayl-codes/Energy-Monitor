@@ -47,11 +47,45 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   Webseiten-Karte eines Dashboards). So kann keine fremde Seite Klicks in einer angemeldeten
   Sitzung unterschieben.
 - **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
-  `proxy_set_header Host $http_host;`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die
-  Sperre nach Fehlversuchen gilt dann für alle gemeinsam.
+  `proxy_set_header Host $http_host;`) oder ihn als `X-Forwarded-Host` mitgeben (das tut
+  `tailscale serve`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die Sperre nach
+  Fehlversuchen gilt dann für alle gemeinsam.
 - **Grenzen:** Die Seite spricht http. Passwörter laufen im Heimnetz unverschlüsselt, und die
   Datenbank selbst ist nicht verschlüsselt: Wer Zugriff auf die Datei oder ein Backup hat, kann sie
   lesen. Nicht ins Internet freigeben.
+
+## Als App aufs Handy
+
+Die Seite lässt sich auf dem Handy als App auf den Startbildschirm legen. Die App zeigt nur an,
+auf dem Handy läuft nichts vom Server. Ein Service Worker (`static/sw.js`) hält die Oberfläche auf
+dem Gerät, beim Öffnen gehen nur noch die Daten (`/api/…`) übers Netz. Nach einem Update des
+Servers holt die App die neue Oberfläche von selbst und lädt einmal neu.
+
+Browser erlauben das nur über https (oder `localhost`). Über `http://<Rechner>:8097` funktioniert
+die Seite wie bisher, bleibt aber nicht auf dem Gerät. Auch dort fragt der Browser je Datei nur
+noch nach, ob sie sich geändert hat (ETag), und lädt sie nur dann neu.
+
+**https und unterwegs mit Tailscale** (der Server bleibt dabei aus dem Internet unerreichbar):
+
+1. [Tailscale](https://tailscale.com) auf dem Server-Rechner installieren und anmelden. In der
+   Tailscale-Verwaltung unter *DNS* „MagicDNS“ und „HTTPS Certificates“ einschalten.
+2. Auf dem Server `tailscale serve --bg 8097` ausführen (Linux mit `sudo`). Die App ist dann unter
+   `https://<rechner>.<tailnet>.ts.net` erreichbar, `tailscale serve status` zeigt die Adresse. Die
+   Einstellung bleibt über Neustarts erhalten.
+3. Auf dem Handy die Tailscale-App installieren, mit demselben Konto anmelden, VPN einschalten.
+4. Die `ts.net`-Adresse öffnen und anmelden. iPhone: Safari → Teilen → „Zum Home-Bildschirm“.
+   Android: Chrome → Menü → „App installieren“.
+
+- **Eine Adresse für alles:** Die `ts.net`-Adresse geht zu Hause und unterwegs, solange Tailscale
+  auf dem Handy an ist; zu Hause läuft die Verbindung direkt durchs WLAN. Eine App von der
+  http-Adresse wäre eine zweite, getrennte App.
+- **Anmeldung:** Die App auf dem Startbildschirm hat eigene Cookies, also einmal darin anmelden
+  (Sitzung 30 Tage). Über `tailscale serve` kommen alle Anfragen von `127.0.0.1`, die Sperre nach
+  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam.
+- **Zertifikat:** Es stammt von Let's Encrypt, der Name `<rechner>.<tailnet>.ts.net` steht damit in
+  den öffentlichen Zertifikats-Logs.
+- **Ohne Verbindung** öffnet die App trotzdem und meldet „Der Server antwortet nicht“.
+- **Push-Meldungen** kommen weiter über ntfy (siehe Alarme).
 
 ## Quellen
 

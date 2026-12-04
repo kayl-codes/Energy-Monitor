@@ -67,6 +67,7 @@ from .flows import (
 )
 from .mdns import DEFAULT_HOSTNAME, clean_hostname
 from .notify import DEFAULTS, Notifier, split_topic_url
+from .pwa import SW_URL, service_worker
 from .sources import PushReader, to_watts
 from .units import entity_hints
 from .updater import InternalUpdateError, UpdateError
@@ -856,6 +857,72 @@ def _static_path(static_dir, url_path):
     return full, CONTENT_TYPES[ext]
 
 
+def _etag_matches(header, tag):
+    """True, wenn If-None-Match den ETag nennt (auch in einer Liste oder als schwacher W/)."""
+    if not header:
+        return False
+    tags = {part.strip().removeprefix("W/") for part in header.split(",")}
+    return tag in tags or "*" in tags
+
+
+def _static_reply(path, ctype, if_none_match):
+    """(Status, Kopfzeilen, Inhalt); kennt der Browser den Stand schon, „304“ ohne Inhalt."""
+    stat = os.stat(path)
+    tag = f'"{stat.st_size:x}-{stat.st_mtime_ns:x}"'
+    # jedes Mal nachfragen: nach einem Update gilt sofort die neue Datei
+    headers = {"ETag": tag, "Cache-Control": "no-cache"}
+    if _etag_matches(if_none_match, tag):
+        return 304, headers, b""
+    with open(path, "rb") as fh:
+        body = fh.read()
+    return (
+        200,
+        headers | {"Content-Type": ctype, "Content-Length": str(len(body))},
+        body,
+    )
+
+
+def _fresh_reply(status, body, ctype, extra=None):
+    """Antwort, die nie zwischengespeichert wird."""
+    headers = {
+        "Content-Type": ctype,
+        "Content-Length": str(len(body)),
+        "Cache-Control": "no-store",
+    }
+    return status, headers | (extra or {}), body
+
+
+def _service_worker_reply(static_dir):
+    """Antwort für /sw.js. Fehlt die Vorlage oder ist sie kaputt: 500 und Eintrag im Log.
+
+    Kein 404: das Handy behält dann seinen bisherigen Worker und dessen Oberfläche.
+    """
+    try:
+        body = service_worker(static_dir, CONTENT_TYPES)
+    except (OSError, ValueError) as exc:
+        LOG.error("Service Worker nicht auslieferbar", exc_info=exc)
+        return _fresh_reply(500, b"service worker unavailable", TEXT_TYPE)
+    return _fresh_reply(200, body, CONTENT_TYPES[".js"])
+
+
+def _file_reply(static_dir, url_path, if_none_match):
+    """(Status, Kopfzeilen, Inhalt) für alles außerhalb von /api/; None heißt 404."""
+    if url_path == SW_URL:
+        return _service_worker_reply(static_dir)
+    if url_path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
+        found = (LICENSE_FILE, TEXT_TYPE)
+    else:
+        found = _static_path(static_dir, url_path)
+    if found is None:
+        return None
+    try:
+        return _static_reply(*found, if_none_match)
+    except OSError as exc:
+        # Datei zwischen Prüfung und Lesen verschwunden, etwa beim Tausch durch das Update
+        LOG.warning("Datei %s nicht lesbar: %s", found[0], exc)
+        return _fresh_reply(503, b"try again", TEXT_TYPE, {"Retry-After": "2"})
+
+
 def _content_length(headers):
     """Länge des Anfragetexts; None, wenn die Angabe unbrauchbar ist."""
     try:
@@ -913,14 +980,17 @@ def make_handler(app, static_dir):
             if parsed.path.startswith(API_PREFIX):
                 qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
                 return self._api("GET", parsed.path, qs)
-            if parsed.path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
-                found = (LICENSE_FILE, TEXT_TYPE)
-            else:
-                found = _static_path(static_dir, parsed.path)
-            if found is None:
+            reply = _file_reply(
+                static_dir, parsed.path, self.headers.get("If-None-Match")
+            )
+            if reply is None:
                 return self._send_json({"error": NOT_FOUND}, 404)
-            with open(found[0], "rb") as fh:
-                return self._respond(200, fh.read(), found[1])
+            status, headers, body = reply
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_POST(self):
             length = _content_length(self.headers)

@@ -63,6 +63,7 @@
       </form>
       <div id="gate-error" class="stack" hidden>
         <output id="gate-error-msg" class="msg"></output>
+        <p class="muted small">Unterwegs braucht das Handy eine Verbindung ins Heimnetz, zum Beispiel Tailscale.</p>
         <button type="button" id="gate-retry">Erneut versuchen</button>
       </div>
     </div>
@@ -579,6 +580,7 @@
   </dialog>
 
   <script src="/vendor/chart.umd.js"></script>
+  <script type="module" src="/pwa.js"></script>
   <script type="module" src="/main.js"></script>
 </body>
 </html>

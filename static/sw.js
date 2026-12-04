@@ -1,0 +1,63 @@
+// Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+// Service Worker der Web-App: hält die Oberfläche auf dem Gerät, übers Netz gehen dann nur noch
+// Daten. Der Server setzt VERSION und PRECACHE beim Ausliefern ein (energie/pwa.py); ändert sich
+// eine Datei der Oberfläche, ändert sich die Version, und der Browser installiert diesen Worker neu.
+const VERSION = "__VERSION__";
+const PRECACHE = [/* __PRECACHE__ */];
+const PREFIX = "energy-shell-";
+const CACHE = PREFIX + VERSION;
+// Nie aus dem Speicher: Daten, Lizenztext und der Worker selbst
+const NETWORK_ONLY = ["/api/", "/license", "/sw.js"];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE);
+      // no-cache: am Server nachfragen statt eine alte Fassung aus dem HTTP-Cache zu nehmen
+      await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "no-cache" }))); // NOSONAR S4158: der Server füllt die Liste beim Ausliefern
+      await self.skipWaiting();
+    })(),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    (async () => {
+      const old = (await caches.keys()).filter((key) => key.startsWith(PREFIX) && key !== CACHE);
+      await Promise.all(old.map((key) => caches.delete(key)));
+      await self.clients.claim();
+    })(),
+  );
+});
+
+// Teil der Oberfläche: aus dem Speicher, sonst einmal vom Server holen und merken
+function partOfShell(request, url) {
+  return (
+    request.method === "GET" &&
+    url.origin === self.location.origin &&
+    !NETWORK_ONLY.some((path) => url.pathname.startsWith(path))
+  );
+}
+
+// Die Startseite liegt unter „/“, auch wenn sie als /index.html aufgerufen wird
+async function cached(url) {
+  const key = url.pathname === "/index.html" ? "/" : url.pathname;
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  const response = await fetch(key, { cache: "no-cache" });
+  if (response.ok) {
+    try {
+      await cache.put(key, response.clone());
+    } catch (err) {
+      // Speicher voll oder geräumt: die Datei kommt trotzdem an, nur nicht gemerkt
+      console.warn("Web-App: nicht gespeichert", key, err);
+    }
+  }
+  return response;
+}
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (partOfShell(event.request, url)) event.respondWith(cached(url));
+});

@@ -11,8 +11,9 @@ Geprüft gegen den Code am 02.12.2026.
 2. Zweisprachigkeit Deutsch/Englisch (Oberfläche, Hilfe, Servermeldungen). Gewünscht.
 3. Vergleich zum Vorzeitraum in den Kacheln.
 4. Grundlast und Standby-Verbraucher je Kreis.
-5. „Als App aufs Handy“ vervollständigen: Das Web-Manifest ist da, die Installation bräuchte HTTPS
-   und einen Service Worker. HTTPS würde auch die Anmeldung im Heimnetz verschlüsseln.
+5. HTTPS direkt im Server, ohne Tailscale: verschlüsselte die Anmeldung auch im Heimnetz und machte
+   die Web-App ohne `tailscale serve` installierbar. Offen ist das Zertifikat (ein selbst
+   signiertes muss jedes Gerät einzeln als vertrauenswürdig eintragen).
 6. Optional: Shelly-Suche per mDNS, SMA-Wechselrichter direkt, „Zähler suchen“ beim SMA Energy
    Meter.
 7. Optional, bisher nur besprochen: Lizenzschlüssel als signierte Lizenzdatei.
@@ -36,4 +37,6 @@ Geprüft gegen den Code am 02.12.2026.
 14. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
     (siehe Punkt 8).
 15. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
-16. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
+16. **Web-App:** „Zum Home-Bildschirm“, Service Worker und Anmeldung über `tailscale serve` auf
+    einem echten iPhone nicht geprüft (nur Edge am PC über `localhost`). Dabei prüfen, ob
+    `tailscale serve` `Host` oder `X-Forwarded-Host` mitgibt (sonst lehnt der Server Eingaben ab).
