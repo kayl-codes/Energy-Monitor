@@ -6,6 +6,8 @@ const sw = window.isSecureContext && "serviceWorker" in navigator ? navigator.se
 
 // Neu laden, aber keinen offenen Dialog (z. B. Einstellungen mit Eingaben) wegwerfen
 function reloadWhenIdle() {
+  // Der Notfall-Token der Ersteinrichtung wird nur einmal gezeigt; „Weiter“ lädt die Seite ohnehin neu
+  if (document.getElementById("gate-token")?.hidden === false) return;
   const open = document.querySelector("dialog[open]");
   if (open) open.addEventListener("close", reloadWhenIdle, { once: true });
   else window.location.reload();

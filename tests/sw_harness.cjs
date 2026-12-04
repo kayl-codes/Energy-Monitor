@@ -79,7 +79,10 @@ function build(opts) {
       if (!stores.has(name)) stores.set(name, new Map());
       return cacheOf(name);
     },
-    keys: async () => [...stores.keys()],
+    keys: async () => {
+      if (opts.keysFails) throw new Error("Aufzählung kaputt");
+      return [...stores.keys()];
+    },
     delete: async (name) => {
       log.order.push(`delete ${name}`);
       if ((opts.deleteFails ?? []).includes(name)) throw new Error("nicht löschbar");
@@ -164,6 +167,14 @@ const CASES = {
   async activate_with_undeletable_old_caches() {
     const old = ["energy-shell-alt1", "energy-shell-alt2"];
     const { listeners, log } = build({ existing: [CURRENT, ...old, "fremd"], deleteFails: old });
+    return { ...(await fire(listeners, "activate")), order: log.order, warned: log.warned };
+  },
+  async activate_with_failing_enumeration() {
+    // alte Speicher sind da, werden aber nicht gefunden und darum nicht angefasst
+    const { listeners, log } = build({
+      existing: [CURRENT, "energy-shell-alt1", "fremd"],
+      keysFails: true,
+    });
     return { ...(await fire(listeners, "activate")), order: log.order, warned: log.warned };
   },
   async fetch_hit_comes_from_storage() {

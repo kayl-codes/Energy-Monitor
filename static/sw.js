@@ -36,8 +36,12 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const old = (await caches.keys()).filter((key) => key.startsWith(PREFIX) && key !== CACHE);
-      // Ein Speicher, der sich nicht löschen lässt, darf die Aktivierung nicht aufhalten
+      // Die Aufzählung und das Löschen eines Speichers dürfen die Aktivierung nicht aufhalten
+      const keys = await caches.keys().catch((error_) => {
+        console.warn("Web-App: Speicher nicht aufzählbar", error_);
+        return [];
+      });
+      const old = keys.filter((key) => key.startsWith(PREFIX) && key !== CACHE);
       await Promise.all(
         old.map((key) =>
           caches.delete(key).catch((error_) => console.warn("Web-App: alter Speicher bleibt", key, error_)),

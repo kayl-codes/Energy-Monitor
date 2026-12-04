@@ -93,6 +93,18 @@ class ServiceWorkerTest(unittest.TestCase):
             },
         )
 
+    def test_activation_succeeds_when_the_caches_cannot_be_listed(self):
+        self.assertEqual(
+            self.run_case("activate_with_failing_enumeration"),
+            {
+                "rejected": False,
+                "order": ["claim"],
+                "warned": [
+                    "Web-App: Speicher nicht aufzählbar Error: Aufzählung kaputt"
+                ],
+            },
+        )
+
     def test_a_file_in_the_cache_is_served_without_the_network(self):
         self.assertEqual(
             self.run_case("fetch_hit_comes_from_storage"),
