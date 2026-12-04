@@ -695,8 +695,12 @@ export class Settings {
 
   async saveSystem(ev) {
     ev.preventDefault();
+    if (this.savingSystem) return; // ein zweites Absenden vergliche gegen den Stand vor dem ersten
+    this.savingSystem = true;
+    const form = $("system-form");
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true; // sichtbar: das Speichern läuft
     try {
-      const form = $("system-form");
       const fields = {
         hostname: form.hostname.value,
         holiday_state: form.holiday_state.value,
@@ -712,6 +716,9 @@ export class Settings {
       this.showSystem(saved);
     } catch (err) {
       setMsg($("system-msg"), err.message, true);
+    } finally {
+      this.savingSystem = false;
+      button.disabled = false;
     }
   }
 

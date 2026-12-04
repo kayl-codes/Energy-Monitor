@@ -586,18 +586,44 @@ class HttpErrorTest(ServerCase):
         self.assertEqual(seen, [True])
         self.assertFalse(app._system_lock.locked())
 
-    def test_mdns_is_renamed_under_the_lock(self):
+    def test_a_second_save_waits_for_the_whole_first_one(self):
         # sonst können zwei Speichern den Namen in der Datenbank und im Responder vertauschen
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, True)
         app, _port = self.start(folder)
-        seen = []
+        in_rename, release = threading.Event(), threading.Event()
+        renamed = []
+
+        def slow_rename(name):
+            renamed.append(name)
+            app.mdns.hostname = name  # wie der echte Responder
+            in_rename.set()
+            release.wait(10)
+
         app.mdns = mock.Mock(hostname="alt", address=None)
-        app.mdns.rename.side_effect = lambda name: seen.append(
-            (name, app._system_lock.locked())
+        app.mdns.rename.side_effect = slow_rename
+        first = threading.Thread(
+            target=app.save_system, args=({"hostname": "a"},), daemon=True
         )
-        app.save_system({"hostname": "neu"})
-        self.assertEqual(seen, [("neu", True)])
+        second = threading.Thread(
+            target=app.save_system, args=({"hostname": "b"},), daemon=True
+        )
+        # LIFO: erst freigeben, dann auf die Threads warten, dann den Ordner löschen
+        self.addCleanup(first.join, 10)
+        self.addCleanup(second.join, 10)
+        self.addCleanup(release.set)
+        first.start()
+        self.assertTrue(in_rename.wait(10))
+        second.start()
+        second.join(0.5)
+        # das erste Speichern steckt im Umbenennen: das zweite hat noch nichts gespeichert
+        self.assertTrue(second.is_alive())
+        self.assertEqual(app.store.json_setting("system", {})["hostname"], "a")
+        release.set()
+        first.join(10)
+        second.join(10)
+        self.assertEqual(renamed, ["a", "b"])
+        self.assertEqual(app.store.json_setting("system", {})["hostname"], "b")
         self.assertFalse(app._system_lock.locked())
 
     def test_fields_missing_from_the_request_keep_their_stored_value(self):
@@ -666,8 +692,13 @@ class FrontendRuntimeTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        page = json.loads(result.stdout)
+        self.assertEqual(page["overlap"], 1)  # zweimal abgesendet, einmal gesendet
         self.assertEqual(
-            json.loads(result.stdout)["system"],
+            page["afterFailure"], 2
+        )  # nach einem Fehler geht der nächste raus
+        self.assertEqual(
+            page["system"],
             [
                 {"language": "en"},  # nur die Sprache wurde gewählt
                 {},  # danach nichts mehr geändert (der Server antwortet mit Deutsch)

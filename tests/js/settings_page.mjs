@@ -78,8 +78,13 @@ const serverState = {
   address: null,
   running: false,
 };
+let failNext = false;
 globalThis.fetch = async (_path, options) => {
   sent.push(JSON.parse(options.body));
+  if (failNext) {
+    failNext = false;
+    return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
+  }
   return { ok: true, status: 200, json: async () => serverState };
 };
 
@@ -111,12 +116,30 @@ const fresh = new Settings(
 ); // ohne showSystem: kein Stand zum Vergleichen, alles wird gesendet
 systemForm.holiday_state.value = "BY"; // der Konstruktor baut die Auswahl neu auf
 await submit(fresh);
+const systemSent = sent.slice();
+
+// zweimal kurz hintereinander absenden: nur das erste geht raus, das zweite verglich sonst
+// gegen den Stand vor dem ersten
+systemForm.language.value = "en";
+const before = sent.length;
+await Promise.all([submit(settings), submit(settings)]);
+const overlap = sent.length - before;
+
+// ein fehlgeschlagenes Speichern gibt das Formular wieder frei: der nächste Versuch geht raus
+systemForm.language.value = "en";
+failNext = true;
+const beforeFailure = sent.length;
+await submit(settings);
+await submit(settings);
+const afterFailure = sent.length - beforeFailure;
 
 console.log(
   JSON.stringify({
     options: select.children.map((o) => [o.tag, o.attrs.value, o.textContent]),
     initial,
     shown,
-    system: sent,
+    system: systemSent,
+    overlap,
+    afterFailure,
   }),
 );
