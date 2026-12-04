@@ -73,6 +73,10 @@ def hash_secret_fixed(n=16384, r=8, p=1):
     return f"scrypt${n}${r}${p}${salt}${digest}"
 
 
+# Anfragen an den Testserver nie über einen Proxy der Umgebung schicken
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class SecretTest(unittest.TestCase):
     def test_hash_verifies_only_the_same_secret_and_is_salted(self):
         stored = hash_secret(PW)
@@ -1414,7 +1418,7 @@ class HttpTest(unittest.TestCase):
             f"http://127.0.0.1:{self.port}{path}", data=data, headers=sent
         )
         try:
-            with urllib.request.urlopen(request, timeout=10) as resp:
+            with OPENER.open(request, timeout=10) as resp:
                 raw, status, found = resp.read(), resp.status, resp.headers
         except urllib.error.HTTPError as exc:
             with exc:
@@ -1444,7 +1448,9 @@ class HttpTest(unittest.TestCase):
 
     def test_update_health_check_works_with_password_protection(self):
         self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
-        self.assertTrue(server_answers(self.port))
+        loopback = {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        with mock.patch.dict(os.environ, loopback):  # Proxy der Umgebung umgehen
+            self.assertTrue(server_answers(self.port))
 
     def answer_headers(self, method, path, cookie=None, body=None):
         """(Status, Kopfzeilen der Antwort)"""
@@ -1455,7 +1461,7 @@ class HttpTest(unittest.TestCase):
             method=method,
         )
         try:
-            with urllib.request.urlopen(request, timeout=10) as resp:
+            with OPENER.open(request, timeout=10) as resp:
                 return resp.status, resp.headers
         except urllib.error.HTTPError as exc:
             with exc:
