@@ -2,7 +2,6 @@ import base64
 import contextlib
 import hashlib
 import http.client
-import inspect
 import io
 import itertools
 import json
@@ -222,7 +221,7 @@ class SetupAndLoginTest(StoreCase):
         code = self.auth.setup_code
         other_last = "B" if code[-1] == "A" else "A"
         flipped = f"{code[:-1]}{other_last}"
-        for wrong in (code[:-1], code[:4], code + "A", flipped):
+        for wrong in (code[:-1], code[:4], f"{code}A", flipped):
             with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
                 self.auth.setup("Chef", PW, wrong, HERE)
         self.assert_signed_in(self.auth.setup("Chef", PW, code, HERE)[0], "Chef")
@@ -236,7 +235,8 @@ class SetupAndLoginTest(StoreCase):
 
     def test_log_never_shows_the_code(self):
         code = self.auth.setup_code
-        with self.assertLogs("energie", "INFO") as logged:
+        # auch eine Meldung unterhalb von INFO darf den Code nicht verraten
+        with self.assertLogs("energie", "DEBUG") as logged:
             with self.assertRaises(AuthError):
                 self.auth.setup("Chef", PW, "ZZZZ-ZZZZ", HERE)
             self.auth.setup("Chef", PW, code, HERE)
@@ -1282,21 +1282,77 @@ class AnnouncementTest(StoreCase):
 
     def test_log_is_silent_once_an_account_exists(self):
         self.admin()
-        with self.assertNoLogs("energie", "WARNING"):
+        # auch unterhalb von WARNING darf nichts stehen
+        with self.assertNoLogs("energie", "DEBUG"):
             program.announce_setup(self.auth)
 
 
 class CommandLineTest(unittest.TestCase):
-    def test_server_start_announces_the_setup_code(self):
-        # ohne diese Zeile im Protokoll käme niemand mehr an die Ersteinrichtung
-        source = inspect.getsource(program.main)
-        self.assertIn("announce_setup(app.auth)", source)
-        # und erst nach dem Binden: sonst nennt ein am belegten Port scheiternder zweiter
-        # Prozess einen Code, den der laufende Server nicht kennt
-        self.assertGreater(
-            source.index("announce_setup(app.auth)"),
-            source.index("ThreadingHTTPServer("),
-        )
+    # alles, was main() beim Serverstart baut oder startet und der Test nicht braucht
+    SERVER_PARTS = (
+        "ConnectorManager",
+        "Collector",
+        "make_reader",
+        "Notifier",
+        "AlarmMonitor",
+        "BackupManager",
+        "MdnsResponder",
+        "ReportScheduler",
+        "BackupScheduler",
+        "make_handler",
+        "MdnsWatchdog",
+        "UpdateWatcher",
+        "write_pidfile",  # sonst schriebe der Test eine echte PID-Datei
+        "restart_process",  # nur nach request_restart(), das der Test nie auslöst
+    )
+
+    def start_server(self, bind_error=None):
+        """main() als Serverstart mit Attrappen; `self.order` hält Binden und Ankündigung."""
+        self.order = order = mock.Mock()
+        order.bind.side_effect = bind_error
+        order.bind.return_value.serve_forever.side_effect = KeyboardInterrupt
+        cfg = self.config() | {
+            "poll_seconds": 1,
+            "retention_days": 1,
+            "backup_dir": "sicherung",
+            "port": 8099,
+            "source": "sim",
+        }
+        with (
+            mock.patch.object(sys, "argv", ["app.py"]),
+            mock.patch.object(program.logging, "basicConfig"),
+            mock.patch.object(program, "load_config", return_value=cfg),
+            mock.patch.object(program, "startup_guard", return_value=False),
+            mock.patch.object(program, "Store"),
+            mock.patch.multiple(
+                program,
+                announce_setup=order.announce,
+                ThreadingHTTPServer=order.bind,
+                App=order.App,
+                respawn=mock.Mock(
+                    side_effect=AssertionError
+                ),  # kein Neustart des Tests
+                **dict.fromkeys(self.SERVER_PARTS, mock.DEFAULT),
+            ),
+        ):
+            program.main()
+
+    def announce_and_bind_calls(self):
+        return [n for n, _a, _k in self.order.mock_calls if n in ("bind", "announce")]
+
+    def test_server_start_announces_the_setup_code_after_binding(self):
+        # ohne diese Zeile im Protokoll käme niemand mehr an die Ersteinrichtung; und erst
+        # nach dem Binden, sonst nennt ein am belegten Port scheiternder zweiter Prozess
+        # einen Code, den der laufende Server nicht kennt
+        self.start_server()
+        self.assertEqual(self.announce_and_bind_calls(), ["bind", "announce"])
+        # der Code gehört zur Auth des laufenden Servers, nicht zu irgendeinem Objekt
+        self.order.announce.assert_called_once_with(self.order.App.return_value.auth)
+
+    def test_failed_bind_announces_no_setup_code(self):
+        with self.assertRaises(OSError):
+            self.start_server(OSError("Port belegt"))
+        self.assertEqual(self.announce_and_bind_calls(), ["bind"])
 
     @staticmethod
     def config():
