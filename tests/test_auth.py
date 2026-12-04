@@ -1448,6 +1448,9 @@ class RuleTest(unittest.TestCase):
         # mehrere Proxys hintereinander: jeder genannte Name zählt
         chain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "a.example, em.ts.net"}
         self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://a.example"})
+        )
+        self.assertFalse(
             auth_http.foreign_origin(chain | {"Origin": "https://em.ts.net"})
         )
         self.assertTrue(

@@ -3,7 +3,7 @@
 
 Der Service Worker hält die Oberfläche auf dem Gerät, danach gehen nur noch Daten (`/api/`)
 übers Netz. Der Server setzt beim Ausliefern zwei Dinge in `static/sw.js` ein: die Dateien zum
-Vorladen und eine Version aus Größe und Änderungszeit aller Dateien. Ändert sich eine Datei
+Vorladen und eine Version aus dem Inhalt aller Dateien. Ändert sich eine Datei
 (Update, Entwicklung), ändert sich `sw.js`, und der Browser holt die neue Oberfläche.
 """
 
@@ -33,11 +33,16 @@ def static_files(static_dir, extensions):
 
 
 def shell_version(files):
-    """Kurzer Fingerabdruck aus Adresse, Größe und Änderungszeit jeder Datei."""
+    """Kurzer Fingerabdruck aus Adresse und Inhalt jeder Datei.
+
+    Der Inhalt zählt, nicht Größe und Änderungszeit: Eine Änderung gleicher Länge bei
+    erhaltener Zeit (Kopie mit übernommenem Zeitstempel) würde sonst unbemerkt bleiben.
+    """
     digest = hashlib.sha256()
     for url, path in files:
-        stat = os.stat(path)
-        digest.update(f"{url}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode())
+        with open(path, "rb") as fh:
+            content = hashlib.sha256(fh.read()).digest()
+        digest.update(url.encode() + b"\0" + content)
     return digest.hexdigest()[:16]
 
 

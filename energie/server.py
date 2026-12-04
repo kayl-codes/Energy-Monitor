@@ -1,6 +1,7 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """HTTP-Schicht: JSON-API und Auslieferung der statischen Oberfläche."""
 
+import hashlib
 import hmac
 import json
 import logging
@@ -867,14 +868,14 @@ def _etag_matches(header, tag):
 
 def _static_reply(path, ctype, if_none_match):
     """(Status, Kopfzeilen, Inhalt); kennt der Browser den Stand schon, „304“ ohne Inhalt."""
-    stat = os.stat(path)
-    tag = f'"{stat.st_size:x}-{stat.st_mtime_ns:x}"'
+    with open(path, "rb") as fh:
+        body = fh.read()
+    # aus dem Inhalt, nicht aus Größe und Zeit: auch eine Änderung gleicher Länge fällt auf
+    tag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
     # jedes Mal nachfragen: nach einem Update gilt sofort die neue Datei
     headers = {"ETag": tag, "Cache-Control": "no-cache"}
     if _etag_matches(if_none_match, tag):
         return 304, headers, b""
-    with open(path, "rb") as fh:
-        body = fh.read()
     return (
         200,
         headers | {"Content-Type": ctype, "Content-Length": str(len(body))},
@@ -905,22 +906,44 @@ def _service_worker_reply(static_dir):
     return _fresh_reply(200, body, CONTENT_TYPES[".js"])
 
 
+def _retry_reply():
+    """503 mit Wartezeit: kurz darauf noch einmal fragen."""
+    return _fresh_reply(503, b"try again", TEXT_TYPE, {"Retry-After": "2"})
+
+
+def _shell_missing(static_dir):
+    """True, wenn die Oberfläche fehlt: Ohne index.html gibt es keine.
+
+    Das ist der Tausch durch das Update (der alte Ordner ist weg, der neue noch nicht da oder
+    noch nicht vollständig) oder eine beschädigte Installation.
+    """
+    if os.path.isfile(os.path.join(static_dir, "index.html")):
+        return False
+    LOG.warning(
+        "Oberfläche in %s fehlt (Update im Gang oder Installation beschädigt)",
+        static_dir,
+    )
+    return True
+
+
 def _file_reply(static_dir, url_path, if_none_match):
     """(Status, Kopfzeilen, Inhalt) für alles außerhalb von /api/; None heißt 404."""
     if url_path == SW_URL:
+        if _shell_missing(static_dir):
+            return _retry_reply()
         return _service_worker_reply(static_dir)
     if url_path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
         found = (LICENSE_FILE, TEXT_TYPE)
     else:
         found = _static_path(static_dir, url_path)
     if found is None:
-        return None
+        return _retry_reply() if _shell_missing(static_dir) else None
     try:
         return _static_reply(*found, if_none_match)
     except OSError as exc:
         # Datei zwischen Prüfung und Lesen verschwunden, etwa beim Tausch durch das Update
         LOG.warning("Datei %s nicht lesbar: %s", found[0], exc)
-        return _fresh_reply(503, b"try again", TEXT_TYPE, {"Retry-After": "2"})
+        return _retry_reply()
 
 
 def _content_length(headers):

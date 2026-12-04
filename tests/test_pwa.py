@@ -62,24 +62,45 @@ class ShellTest(unittest.TestCase):
         self.assertNotIn("/notes.txt", urls)
         self.assertIn("/assets/icon-192.png", urls)
 
+    def rewrite_keeping_time(self, rel, text):
+        """Neuer Inhalt, Änderungszeit wie vorher: nur der Inhalt verrät die Änderung."""
+        path = os.path.join(self.dir, *rel.split("/"))
+        stat = os.stat(path)
+        write(self.dir, rel, text)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
     def test_version_is_stable_and_follows_every_change(self):
         first = pwa.shell_version(self.files())
         self.assertEqual(first, pwa.shell_version(self.files()))
         self.assertRegex(first, r"^[0-9a-f]{16}$")
-        path = os.path.join(self.dir, "main.js")
-        stat = os.stat(path)
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-        touched = pwa.shell_version(self.files())
-        self.assertNotEqual(first, touched)
-        # auch eine Änderung an einem Icon, das erst bei Bedarf geladen wird
-        write(self.dir, "assets/icon-192.png", "neues png")
+        # gleiche Länge („export {};“ und „export 12;“), gleiche Zeit: nur der Inhalt ändert sich
+        self.rewrite_keeping_time("main.js", "export 12;")
+        same_size = pwa.shell_version(self.files())
+        self.assertNotEqual(first, same_size)
+        # auch eine Änderung an einem Icon, das erst bei Bedarf geladen wird, mit neuer Länge
+        self.rewrite_keeping_time("assets/icon-192.png", "neues png")
         icon = pwa.shell_version(self.files())
-        self.assertNotEqual(touched, icon)
+        self.assertNotEqual(same_size, icon)
         write(self.dir, "extra.css", "")
         added = pwa.shell_version(self.files())
         self.assertNotEqual(icon, added)
         os.remove(os.path.join(self.dir, "extra.css"))
-        self.assertNotEqual(added, pwa.shell_version(self.files()))
+        self.assertEqual(icon, pwa.shell_version(self.files()))
+
+    def test_version_follows_the_address_of_a_file(self):
+        before = pwa.shell_version(self.files())
+        os.rename(
+            os.path.join(self.dir, "lang", "en.js"),
+            os.path.join(self.dir, "lang", "de.js"),
+        )
+        self.assertNotEqual(before, pwa.shell_version(self.files()))
+
+    def test_version_ignores_a_changed_time_alone(self):
+        before = pwa.shell_version(self.files())
+        path = os.path.join(self.dir, "main.js")
+        stat = os.stat(path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        self.assertEqual(before, pwa.shell_version(self.files()))
 
     def test_worker_gets_version_and_list(self):
         version, precache = worker_values(pwa.service_worker(self.dir, CONTENT_TYPES))
@@ -160,7 +181,7 @@ class ServedTest(unittest.TestCase):
         self.assertGreater(len(body), 0)
         self.assertEqual(response.headers["Cache-Control"], "no-cache")
         tag = response.headers["ETag"]
-        self.assertRegex(tag, r'^"[0-9a-f]+-[0-9a-f]+"$')
+        self.assertRegex(tag, r'^"[0-9a-f]{16}"$')
         self.assertEqual(int(response.headers["Content-Length"]), len(body))
         self.assertEqual(response.headers["Content-Type"], JS_TYPE)
         for known in (tag, f"W/{tag}", f'"alt", {tag}', "*"):
@@ -174,19 +195,57 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(stale.status, 200)
         self.assertEqual(stale_body, body)
 
-    def test_changed_file_gets_a_new_etag(self):
+    def test_etag_follows_the_content_not_size_or_time(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)
         path = write(folder, "index.html", "eins")
         server = self.start(folder)
         first, _body = self.get("/", server=server)
-        write(folder, "index.html", "zwei!")
-        os.utime(path, ns=(0, os.stat(path).st_mtime_ns + 1_000_000_000))
         etag = first.headers["ETag"]
+        stat = os.stat(path)
+        # nur die Zeit ändert sich: derselbe Inhalt, also weiter „304“
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        same, _body = self.get("/", {"If-None-Match": etag}, server=server)
+        self.assertEqual(same.status, 304)
+        # gleiche Länge, Zeit wie beim ersten Abruf: nur der Inhalt ändert sich
+        write(folder, "index.html", "zwei")
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         second, body = self.get("/", {"If-None-Match": etag}, server=server)
         self.assertEqual(second.status, 200)
-        self.assertEqual(body, b"zwei!")
+        self.assertEqual(body, b"zwei")
         self.assertNotEqual(second.headers["ETag"], etag)
+
+    def test_missing_static_folder_asks_to_retry(self):
+        # Update im Gang: der alte Ordner ist weg, der neue noch nicht da
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        write(folder, "index.html", "eins")
+        server = self.start(folder)
+        missing, _body = self.get("/fehlt.js", server=server)
+        self.assertEqual(missing.status, 404)
+        shutil.rmtree(folder)
+        with self.assertLogs("energie", "WARNING") as logs:
+            page, _body = self.get("/", server=server)
+            script, _body = self.get("/main.js", server=server)
+            worker, _body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual((page.status, script.status, worker.status), (503, 503, 503))
+        self.assertEqual(page.headers["Retry-After"], "2")
+        self.assertEqual(script.headers["Cache-Control"], "no-store")
+        self.assertEqual(worker.headers["Retry-After"], "2")
+        self.assertEqual(len(logs.output), 3)
+        self.assertTrue(all("Update im Gang" in line for line in logs.output))
+
+    def test_half_filled_static_folder_asks_to_retry(self):
+        # Ordner da, die Startseite noch nicht: beim Kopieren über Laufwerke möglich
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        write(folder, "lang/en.js", "export default {};")
+        server = self.start(folder)
+        with self.assertLogs("energie", "WARNING"):
+            missing, _body = self.get("/main.js", server=server)
+        self.assertEqual(missing.status, 503)
+        present, _body = self.get("/lang/en.js", server=server)
+        self.assertEqual(present.status, 200)
 
     def test_license_is_served_with_etag(self):
         response, body = self.get("/license")
@@ -217,6 +276,7 @@ class ServedTest(unittest.TestCase):
     def test_broken_worker_template_is_logged_and_not_served(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)
+        write(folder, "index.html", "")
         write(folder, pwa.SW_FILE, "// ohne Platzhalter\n")
         server = self.start(folder)
         with self.assertLogs("energie", "ERROR") as logs:
