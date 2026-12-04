@@ -280,6 +280,43 @@ class SetupAndLoginTest(StoreCase):
         with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
             self.auth.setup("Neu", PW, old, HERE)
 
+    def empty_accounts(self):
+        with self.store._lock, self.store._db:
+            self.store._db.execute("DELETE FROM account")
+
+    def test_code_is_dropped_when_another_process_created_the_account(self):
+        old = self.auth.setup_code
+        self.store.create_first_admin(
+            ("Anderer", ADMIN, hash_secret(PW), 1.0), ("x", "y"), ("k", "Anderer", 9.0)
+        )
+        with self.assertRaisesRegex(AuthError, "bereits"):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.empty_accounts()
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_code_is_dropped_when_the_account_appears_during_the_check(self):
+        old = self.auth.setup_code
+        real = self.auth.setup_required
+        # Vorprüfung und Holen des Codes sehen noch kein Konto, das Anlegen schon
+        calls = iter([True, True, False])
+        with (
+            mock.patch.object(
+                self.auth, "setup_required", side_effect=lambda: next(calls, real())
+            ),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_code_is_dropped_when_another_process_wins_the_race(self):
+        old = self.auth.setup_code
+        with (
+            mock.patch.object(self.store, "create_first_admin", return_value=False),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.assertNotEqual(self.auth.setup_code, old)
+
     def test_every_start_has_its_own_code(self):
         codes = {Auth(self.store, Throttle()).setup_code for _ in range(5)}
         self.assertEqual(len(codes), 5)

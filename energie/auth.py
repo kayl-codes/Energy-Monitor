@@ -339,12 +339,19 @@ class Auth:
                 self._setup_code = new_setup_code()
             return self._setup_code
 
+    def _forget_setup_code(self):
+        """Es gibt ein Konto: der Code ist verbraucht. Wird die Kontentabelle später ohne
+        Neustart leer, gilt der alte, schon im Protokoll genannte Code nicht wieder."""
+        with self._lock:
+            self._setup_code = None
+
     def setup(self, name, password, code, client):
         """Erstes Admin-Konto → (Sitzung, Notfall-Token). Nur solange es kein Konto gibt und nur
         mit dem Einrichtungscode aus dem Protokoll des Servers."""
         name, password = clean_name(name), clean_password(password)
         given = normalize_token(code, "Einrichtungscode")
         if not self.setup_required():
+            self._forget_setup_code()  # auch ein anderer Prozess kann das Konto angelegt haben
             raise AuthError(SETUP_DONE)
         tries = (client, SETUP_KEY)
         self.throttle.attempt(tries)
@@ -366,6 +373,7 @@ class Auth:
         pw, token_hash = hash_secret(password), hash_secret(normalize_token(token))
         with self._lock:  # gehasht wird vorher: unter dem Lock soll nichts warten
             if not self.setup_required():
+                self._setup_code = None  # verbraucht, siehe unten
                 raise AuthError(SETUP_DONE)
             session, key, expires = self._new_session()
             if not self.store.create_first_admin(
@@ -373,7 +381,8 @@ class Auth:
                 (EMERGENCY_KEY, token_hash),
                 (key, name, expires),
             ):
-                raise AuthError(SETUP_DONE)  # ein anderer Prozess war schneller
+                self._setup_code = None  # ein anderer Prozess war schneller: verbraucht
+                raise AuthError(SETUP_DONE)
             # verbraucht: wird die Kontentabelle später ohne Neustart leer, gilt er nicht wieder
             # (ein neuer Code steht dann nicht im Protokoll: erst der nächste Start nennt ihn)
             self._setup_code = None
