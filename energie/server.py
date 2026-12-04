@@ -900,7 +900,8 @@ def _build_service_worker(static_dir):
     den neuen Stand; erst ein erneuter Fehler zählt."""
     try:
         return service_worker(static_dir, CONTENT_TYPES)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        LOG.debug("sw.js: Datei verschwunden (%s), zweiter Versuch", exc)
         return service_worker(static_dir, CONTENT_TYPES)
 
 

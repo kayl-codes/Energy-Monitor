@@ -297,11 +297,31 @@ class ServedTest(unittest.TestCase):
         write(folder, "index.html", "")
         write(folder, pwa.SW_FILE, "// ohne Platzhalter\n")
         server = self.start(folder)
-        with self.assertLogs("energie", "ERROR") as logs:
+        with (
+            mock.patch(
+                "energie.server.service_worker", wraps=pwa.service_worker
+            ) as build,
+            self.assertLogs("energie", "ERROR") as logs,
+        ):
             response, _body = self.get(pwa.SW_URL, server=server)
         self.assertEqual(response.status, 500)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("Service Worker nicht auslieferbar", logs.output[0])
+        # eine kaputte Vorlage ändert sich nicht: kein zweiter Versuch
+        self.assertEqual(build.call_count, 1)
+
+    def test_worker_is_built_once_when_nothing_goes_wrong(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        write(folder, "index.html", "")
+        write(folder, pwa.SW_FILE, TEMPLATE)
+        server = self.start(folder)
+        with mock.patch(
+            "energie.server.service_worker", wraps=pwa.service_worker
+        ) as build:
+            response, _body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(build.call_count, 1)
 
     def test_worker_asks_to_retry_when_the_folder_goes_during_the_read(self):
         # Update: die Prüfung auf die Oberfläche war noch gut, beim Lesen ist sie weg
@@ -316,7 +336,7 @@ class ServedTest(unittest.TestCase):
             raise FileNotFoundError("weg")
 
         with (
-            mock.patch("energie.server.service_worker", side_effect=swapped),
+            mock.patch("energie.server.service_worker", side_effect=swapped) as build,
             self.assertLogs("energie", "WARNING") as logs,
         ):
             response, _body = self.get(pwa.SW_URL, server=server)
@@ -324,10 +344,11 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(response.headers["Retry-After"], "2")
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual([entry.split(":")[0] for entry in logs.output], ["WARNING"])
+        # genau ein zweiter Versuch, dann gilt der Fehler
+        self.assertEqual(build.call_count, 2)
 
     def test_worker_reads_the_new_tree_when_a_listed_file_vanished(self):
-        # der Tausch kam nach dem Durchlaufen des Ordners: die Datei der alten Liste fehlt,
-        # ein zweiter Versuch sieht den neuen Stand und liefert den Worker
+        # nach einem FileNotFoundError versucht der Server es ein zweites Mal
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)
         write(folder, "index.html", "")
@@ -346,11 +367,18 @@ class ServedTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder)
         write(folder, "index.html", "")
         server = self.start(folder)
-        with self.assertLogs("energie", "ERROR") as logs:
+        with (
+            mock.patch(
+                "energie.server.service_worker", wraps=pwa.service_worker
+            ) as build,
+            self.assertLogs("energie", "ERROR") as logs,
+        ):
             response, _body = self.get(pwa.SW_URL, server=server)
         self.assertEqual(response.status, 500)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("Service Worker nicht auslieferbar", logs.output[0])
+        # fehlt die Vorlage auch beim zweiten Versuch, gilt der Fehler
+        self.assertEqual(build.call_count, 2)
 
 
 if __name__ == "__main__":
