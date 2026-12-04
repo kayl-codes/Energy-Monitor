@@ -13,6 +13,7 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 - mDNS-Name mit Selbstschutz und Warnung auf der Seite.
 - Auto-Update aus GitHub-Releases mit Prüfintervall, Release-Candidate-Schalter und Rückfall.
 - Logo, Icons, Banner (`static/assets/`, `docs/brand/`).
+- Anmeldung mit Rollen Administrator/Benutzer, Notfall-Token und Passwort-Reset.
 
 ## Entscheidungen
 
@@ -21,3 +22,6 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 - Prüfintervall wählbar (1× täglich bis jede Minute), Standard jede Stunde.
 - Vue-Hauptwandler: Position (Unterverteilung oder Netzanschluss) ist je Installation einstellbar.
 - Produktname in der Oberfläche: „Energy Monitor“.
+- Die Ersteinrichtung ist verpflichtend: ohne Admin-Konto keine Daten.
+- Der Notfall-Token bleibt nach Gebrauch gültig (später Schlüssel für die DB-Verschlüsselung);
+  ein neuer wird nur ausdrücklich erzeugt.

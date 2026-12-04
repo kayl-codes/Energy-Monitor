@@ -10,7 +10,64 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="locked">
+  <div id="gate" class="gate" hidden>
+    <div class="card gate-card">
+      <p class="brand">
+        <img src="/assets/icon.svg" alt="" width="36" height="36">
+        <span><b>Energy</b> <small>Monitor</small></span>
+      </p>
+      <form id="gate-setup" class="stack" hidden>
+        <h2>Ersteinrichtung</h2>
+        <p class="muted small">Lege das erste Konto an. Es ist Administrator und darf alles ändern.</p>
+        <label>Name <input type="text" name="account" required maxlength="32" autocomplete="username"></label>
+        <label>Passwort (mindestens 8 Zeichen)
+          <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <label>Passwort wiederholen
+          <input type="password" name="repeat" required maxlength="128" autocomplete="new-password"></label>
+        <button type="submit" class="primary">Konto anlegen</button>
+        <output class="msg"></output>
+      </form>
+      <div id="gate-token" class="stack" hidden>
+        <h2>Dein Notfall-Token</h2>
+        <p class="muted small">Geht das Admin-Passwort verloren, kommst du nur damit wieder an die Daten.
+          Er wird <strong>nur jetzt</strong> angezeigt. Außerhalb dieses Rechners aufbewahren, z. B. ausgedruckt
+          oder im Passwortmanager.</p>
+        <div id="gate-token-value" class="stack"></div>
+        <label class="choice"><input type="checkbox" id="gate-token-saved"> Ich habe den Token sicher aufbewahrt</label>
+        <button type="button" id="gate-token-done" class="primary" disabled>Weiter</button>
+      </div>
+      <form id="gate-login" class="stack" hidden>
+        <h2>Anmelden</h2>
+        <label>Name <input type="text" name="account" required maxlength="32" autocomplete="username"></label>
+        <label>Passwort <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+        <button type="submit" class="primary">Anmelden</button>
+        <output class="msg"></output>
+        <button type="button" id="gate-forgot" class="ghost">Passwort vergessen?</button>
+      </form>
+      <form id="gate-emergency" class="stack" hidden>
+        <h2>Zugang wiederherstellen</h2>
+        <p class="muted small">Benutzer ohne Admin-Rechte bitten den Administrator um ein neues Passwort.
+          Der Administrator nutzt den Notfall-Token. Ist auch der weg, geht es nur direkt auf dem Server:
+          <code>python app.py --reset-password NAME</code></p>
+        <label>Notfall-Token <input type="text" name="token" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <label>Name des Admin-Kontos (ein neuer Name legt es an)
+          <input type="text" name="account" required maxlength="32" autocomplete="username"></label>
+        <label>Neues Passwort
+          <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <label>Passwort wiederholen
+          <input type="password" name="repeat" required maxlength="128" autocomplete="new-password"></label>
+        <button type="submit" class="primary">Passwort setzen und anmelden</button>
+        <output class="msg"></output>
+        <button type="button" id="gate-back" class="ghost">Zurück zur Anmeldung</button>
+      </form>
+      <div id="gate-error" class="stack" hidden>
+        <output id="gate-error-msg" class="msg"></output>
+        <button type="button" id="gate-retry">Erneut versuchen</button>
+      </div>
+    </div>
+  </div>
+
   <header class="top">
     <h1 class="brand">
       <img src="/assets/icon.svg" alt="" width="36" height="36">
@@ -112,7 +169,7 @@
     <section class="card" data-view="alarms">
       <div class="card-head">
         <h2>Alarme</h2>
-        <button type="button" id="alarm-clear" class="ghost">Abgeschlossene löschen</button>
+        <button type="button" id="alarm-clear" class="ghost" data-admin>Abgeschlossene löschen</button>
       </div>
       <p id="alarm-notify-hint" class="muted small" hidden></p>
       <button type="button" id="alarm-notify" class="ghost" hidden>Browser-Benachrichtigungen erlauben</button>
@@ -158,16 +215,17 @@
       <button type="button" id="close-settings" class="icon" aria-label="Schließen">✕</button>
     </div>
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="groups" aria-selected="true">Gruppen</button>
-      <button type="button" role="tab" data-tab="channels" aria-selected="false">Kreise</button>
-      <button type="button" role="tab" data-tab="prices" aria-selected="false">Preise</button>
-      <button type="button" role="tab" data-tab="connectors" aria-selected="false">Konnektoren</button>
-      <button type="button" role="tab" data-tab="sources" aria-selected="false">Quellen</button>
-      <button type="button" role="tab" data-tab="alarm" aria-selected="false">Alarme</button>
-      <button type="button" role="tab" data-tab="push" aria-selected="false">Push</button>
+      <button type="button" role="tab" data-tab="groups" aria-selected="true" data-admin>Gruppen</button>
+      <button type="button" role="tab" data-tab="channels" aria-selected="false" data-admin>Kreise</button>
+      <button type="button" role="tab" data-tab="prices" aria-selected="false" data-admin>Preise</button>
+      <button type="button" role="tab" data-tab="connectors" aria-selected="false" data-admin>Konnektoren</button>
+      <button type="button" role="tab" data-tab="sources" aria-selected="false" data-admin>Quellen</button>
+      <button type="button" role="tab" data-tab="alarm" aria-selected="false" data-admin>Alarme</button>
+      <button type="button" role="tab" data-tab="push" aria-selected="false" data-admin>Push</button>
       <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
-      <button type="button" role="tab" data-tab="system" aria-selected="false">System</button>
+      <button type="button" role="tab" data-tab="system" aria-selected="false" data-admin>System</button>
       <button type="button" role="tab" data-tab="about" aria-selected="false">Info</button>
+      <button type="button" role="tab" data-tab="account" aria-selected="false">Konto</button>
     </div>
 
     <section id="tab-groups" role="tabpanel">
@@ -419,6 +477,77 @@
     <section id="tab-about" role="tabpanel" hidden>
       <dl id="about-list" class="about"></dl>
       <p class="muted small">Diagramme: Chart.js (MIT-Lizenz, Text im <a href="/license" target="_blank" rel="noopener">Lizenztext</a>), liegt lokal im Ordner static/vendor.</p>
+    </section>
+    <section id="tab-account" role="tabpanel" hidden>
+      <div class="stack">
+        <fieldset class="stack">
+          <legend>Angemeldet</legend>
+          <div class="actions">
+            <strong id="account-who"></strong>
+            <button type="button" id="account-logout">Abmelden</button>
+            <output id="account-logout-msg" class="msg"></output>
+          </div>
+        </fieldset>
+        <form id="account-password">
+          <fieldset class="stack">
+            <legend>Eigenes Passwort ändern</legend>
+            <label>Aktuelles Passwort <input type="password" name="old" required maxlength="128" autocomplete="current-password"></label>
+            <label>Neues Passwort (mindestens 8 Zeichen)
+              <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+            <label>Neues Passwort wiederholen
+              <input type="password" name="repeat" required maxlength="128" autocomplete="new-password"></label>
+            <div class="actions">
+              <button type="submit" class="primary">Passwort ändern</button>
+              <output class="msg"></output>
+            </div>
+          </fieldset>
+        </form>
+        <fieldset class="stack" data-admin>
+          <legend>Konten</legend>
+          <p class="muted small">Administratoren dürfen alles. Benutzer sehen die Auswertungen und können
+            exportieren, aber nichts ändern.</p>
+          <ul id="account-users" class="group-list"></ul>
+          <output id="account-users-msg" class="msg"></output>
+        </fieldset>
+        <form id="account-add" data-admin>
+          <fieldset class="stack">
+            <legend>Konto anlegen</legend>
+            <label>Name <input type="text" name="account" required maxlength="32" autocomplete="off"></label>
+            <label>Berechtigung <select name="role"></select></label>
+            <label>Passwort (mindestens 8 Zeichen)
+              <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+            <div class="actions">
+              <button type="submit" class="primary">Anlegen</button>
+              <output class="msg"></output>
+            </div>
+          </fieldset>
+        </form>
+        <form id="account-reset" data-admin hidden>
+          <fieldset class="stack">
+            <legend>Passwort eines anderen Kontos zurücksetzen</legend>
+            <label>Konto <select name="account"></select></label>
+            <label>Neues Passwort
+              <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+            <div class="actions">
+              <button type="submit">Zurücksetzen</button>
+              <output class="msg"></output>
+            </div>
+          </fieldset>
+        </form>
+        <form id="account-token" data-admin>
+          <fieldset class="stack">
+            <legend>Notfall-Token erneuern</legend>
+            <p class="muted small">Nötig, wenn der Token verloren ging oder jemand anderes ihn kennt.
+              Der bisherige Token wird damit ungültig.</p>
+            <label>Dein Passwort <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+            <div class="actions">
+              <button type="submit" class="warn">Neuen Token erzeugen</button>
+              <output class="msg"></output>
+            </div>
+            <div id="account-token-value" class="stack"></div>
+          </fieldset>
+        </form>
+      </div>
     </section>
     <section id="tab-export" role="tabpanel" hidden>
       <p class="muted small">CSV für Excel (Semikolon, Dezimalkomma). Exportiert wird der Zeitraum, der

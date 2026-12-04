@@ -17,7 +17,41 @@ python app.py
 Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
 (Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite).
 
-Dann im Browser: `http://<Rechner>:8080`
+Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf wird das Admin-Konto angelegt.
+
+## Anmeldung und Benutzer
+
+Ohne Anmeldung zeigt die Seite keine Daten.
+
+- **Ersteinrichtung:** Wer die Seite zuerst aufruft, legt das Admin-Konto an. Nach der Installation
+  (oder nach dem Update auf die erste Version mit Anmeldung) also gleich selbst aufrufen.
+- **Berechtigungsstufen:** *Administrator* darf alles. *Benutzer* sieht Übersicht, Verlauf, Gruppen,
+  Phasen, Kreise und Alarme, kann exportieren, die Auswahl der Diagrammreihen speichern (gilt für
+  alle) und das eigene Passwort ändern. Konten verwaltet der Administrator unter
+  Einstellungen → Konto.
+- **Notfall-Token:** Er wird bei der Ersteinrichtung einmal angezeigt. Mit ihm lässt sich über
+  „Passwort vergessen?“ ein Admin-Passwort neu setzen. Er bleibt gültig, bis unter
+  Einstellungen → Konto ein neuer erzeugt wird. Gespeichert ist nur seine Prüfsumme.
+- **Auch der Token ist weg:** direkt auf dem Server, mit derselben Konfiguration wie der Dienst:
+  ```
+  python app.py --reset-password NAME
+  ```
+  Unter Linux als Dienstbenutzer (`sudo -u energie python3 /opt/energie-web/app.py --reset-password NAME`).
+  Läuft die Installation mit `ENERGIE_CONFIG`, die Variable vorher genauso setzen. Das Konto wird
+  bei Bedarf angelegt und ist danach Administrator.
+- **Sitzungen** gelten 30 Tage und überstehen einen Neustart. Nach fünf Fehlversuchen ist die
+  Anmeldung von diesem Gerät 5 Minuten gesperrt.
+- **Schnittstelle:** Alles unter `/api/` verlangt die Anmeldung. Ausnahmen: `/api/health` (nur
+  „läuft“), die Anmelde-Adressen unter `/api/auth` und `/api/ingest` mit seinem eigenen Geheimnis.
+- **Einbetten:** Die Seite lässt sich nicht in andere Seiten einbetten (iframe, etwa die
+  Webseiten-Karte eines Dashboards). So kann keine fremde Seite Klicks in einer angemeldeten
+  Sitzung unterschieben.
+- **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
+  `proxy_set_header Host $http_host;`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die
+  Sperre nach Fehlversuchen gilt dann für alle gemeinsam.
+- **Grenzen:** Die Seite spricht http. Passwörter laufen im Heimnetz unverschlüsselt, und die
+  Datenbank selbst ist nicht verschlüsselt: Wer Zugriff auf die Datei oder ein Backup hat, kann sie
+  lesen. Nicht ins Internet freigeben.
 
 ## Quellen
 
@@ -208,7 +242,8 @@ Einstellungen → Export lädt den gewählten Zeitraum als CSV (Semikolon, Dezim
 BOM, öffnet sich direkt in Excel). Wählbar: Gruppen, Kreise, Hauptphasen, Energie (Haus, Netz,
 PV, Batterie), mit oder ohne Kosten und Preis je kWh, und die Art: Summe des Zeitraums (eine
 Zeile je Eintrag) oder Verlauf (eine Zeile je Zeitabschnitt wie im Diagramm). Direkt auch
-über `/api/export.csv?period=…&anchor=…&parts=groups,energy&costs=1&price=1&mode=series`.
+über `/api/export.csv?period=…&anchor=…&parts=groups,energy&costs=1&price=1&mode=series`
+(mit angemeldeter Sitzung).
 
 ## Anlage, Kalender, Neustart, Info
 
@@ -279,7 +314,7 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   (`.github` usw.) werden nicht installiert.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
-  `/api/about`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
+  `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
   versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
   `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
@@ -302,7 +337,9 @@ der Server die Uhrzeit, läuft die Sicherung beim nächsten Start. Schlägt sie 
 Push. „Jetzt sichern“ legt sofort eine an.
 
 Zurückspielen: Server beenden, die gewünschte Kopie über die Datenbankdatei legen, die Dateien
-`<db>-wal` und `<db>-shm` löschen, Server starten. Der Backup-Ordner sollte zusätzlich auf
+`<db>-wal` und `<db>-shm` löschen, Server starten. Sicherungen enthalten keine Sitzungen (nach
+dem Zurückspielen neu anmelden), aber Passwörter und Notfall-Token vom Zeitpunkt der Sicherung:
+Waren sie inzwischen geändert, weil jemand sie kannte, danach neu setzen. Der Backup-Ordner sollte zusätzlich auf
 einem anderen Datenträger gesichert werden, sonst schützt er nicht vor einem Plattenausfall.
 
 ## Verlauf aus Home Assistant übernehmen
@@ -343,7 +380,7 @@ des Batterie-Ladestands übernommen.
 
 ## Hinweise
 
-- Keine Anmeldung. Nur im lokalen Netz betreiben, nicht ins Internet freigeben.
+- Nur im lokalen Netz betreiben, nicht ins Internet freigeben (siehe „Anmeldung und Benutzer“).
 - Die Preise sind Platzhalter (Standard 0,30 €/kWh), bitte den echten Tarif eintragen.
 
 ## Lizenz

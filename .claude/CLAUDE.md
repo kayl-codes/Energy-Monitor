@@ -32,6 +32,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 |---|---|
 | `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
 | `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`) |
+| `energie/auth.py`, `auth_http.py` | Konten, Sitzungen, Notfall-Token; Rechte je Adresse |
 | `energie/collector.py` | liest zyklisch, integriert Leistung zu Wh, speichert |
 | `energie/store.py` | SQLite: Zählerstände, Kanäle, Gruppen, Einstellungen |
 | `energie/periods.py`, `analysis.py`, `flows.py` | Zeiträume, Auswertung, Netz/PV/Batterie |
@@ -54,6 +55,9 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 - Neuer Konnektor: Klasse mit `@register` in eigener Datei, Import in `connectors/__init__.py`,
   `unit(name)` liefern, Test gegen eine nachgebaute Gegenstelle. Ungetestete Hardware so benennen.
 - Geheimnisse (Tokens, Passwörter) gibt die API nie zurück; leeres Feld behält den gespeicherten Wert.
+  Ausnahme: der Notfall-Token genau einmal beim Erzeugen.
+- Jede neue Adresse unter `/api/` ist ohne Zutun nur für Administratoren. Für Benutzer oder ohne
+  Anmeldung nur nach Eintrag in den Listen in `energie/auth_http.py`.
 - Datenbank-Änderungen nur ergänzend (`ADDED_COLUMNS` in `store.py`): Nach einem Rückfall des
   Updaters muss die **alte** Version die geänderte Datenbank weiter öffnen können.
 - Neue Funktion: Test, `README.md`, `static/help.html` und `CHANGELOG.md` mitziehen.

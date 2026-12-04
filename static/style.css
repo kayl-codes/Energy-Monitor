@@ -143,6 +143,28 @@ input[type="text"], input[type="password"], input[type="date"], select {
   min-width: 0;
 }
 
+/* ---------------------------------------------------------------- Anmeldung und Rechte */
+
+/* Ohne Anmeldung ist nur die Anmeldeseite zu sehen */
+body.locked > header, body.locked > main, body.locked > nav { display: none !important; }
+.gate { display: flex; justify-content: center; padding: 40px 16px; }
+.gate-card { display: grid; gap: 16px; align-content: start; width: min(420px, 100%); margin: 0; }
+.gate-card p { margin: 0; }
+.token {
+  display: block;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font: 600 1rem/1.6 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+/* Konto-Reiter auf schmalen Anzeigen: Felder dürfen schrumpfen, Zeilen umbrechen */
+#tab-account fieldset { min-width: 0; }
+#tab-account .group-item { flex-wrap: wrap; }
+/* Bedienelemente für Administratoren; der Server prüft die Rechte unabhängig davon */
+body[data-role="user"] [data-admin] { display: none !important; }
+
 /* ---------------------------------------------------------------- Kopfzeile */
 
 .top {

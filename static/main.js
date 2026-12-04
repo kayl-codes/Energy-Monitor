@@ -8,6 +8,7 @@ import { FlowView } from "./flow.js";
 import { AlarmView } from "./alarms.js";
 import { HelpView } from "./help.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
+import { requireLogin } from "./auth.js";
 
 const ENERGY_NAMES = {
   house: "Hausverbrauch",
@@ -23,6 +24,8 @@ const SERIES_REFRESH_MS = 60_000;
 
 const state = { summary: null, uiLoaded: false, saveTimer: null, lastSeries: 0 };
 
+const user = await requireLogin(); // ohne Anmeldung geht es hier nicht weiter
+
 const period = new PeriodBar(() => void loadAll());
 window.addEventListener("energie-system", (ev) => {
   period.holidayState = ev.detail.holiday_state ?? "";
@@ -36,6 +39,7 @@ new HelpView();
 const settings = new Settings(
   () => loadAll(),
   () => ({ query: query().toString(), label: period.label() }),
+  user,
 );
 const flow = new FlowView(
   $("flow"),
@@ -311,7 +315,8 @@ function renderGroups(data) {
   body.replaceChildren();
   if (!data.groups.length) {
     const tr = el("tr");
-    tr.append(el("td", "Noch keine Gruppe angelegt. Über ⚙ Einstellungen → Gruppen.", { colspan: "5", class: "muted" }));
+    const how = user.role === "admin" ? " Über ⚙ Einstellungen → Gruppen." : "";
+    tr.append(el("td", `Noch keine Gruppe angelegt.${how}`, { colspan: "5", class: "muted" }));
     body.append(tr);
     return;
   }

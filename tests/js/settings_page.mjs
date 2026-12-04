@@ -57,7 +57,11 @@ globalThis.document = {
 };
 
 const { Settings } = await import(settingsUrl);
-const settings = new Settings(() => {});
+const settings = new Settings(
+  () => {},
+  () => ({}),
+  { name: "Chef", role: "admin" },
+);
 const initial = select.value;
 const shown = intervals.map((interval) => {
   settings.showUpdate({ enabled: false, repo: "", interval_s: Number(interval), rc: false });

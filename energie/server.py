@@ -33,6 +33,16 @@ from .analysis import (
     sum_series,
     totals,
 )
+from .auth import Auth, Busy
+from .auth_http import (
+    FOREIGN_ORIGIN,
+    AuthApi,
+    foreign_origin,
+    read_session,
+    refusal,
+    session_cookie,
+    visible_to,
+)
 from .config import HOLIDAY_STATES, PHASES
 from .connectors import CATEGORIES, TYPES, type_infos
 from .flows import (
@@ -79,6 +89,10 @@ CONTENT_TYPES = {
 
 TEXT_TYPE = "text/plain; charset=utf-8"
 LICENSE_URL = "/license"
+API_PREFIX = "/api/"
+NOT_FOUND = "nicht gefunden"
+DATABASE_ERROR = "Datenbankfehler, Einzelheiten stehen im Server-Log"
+INTERNAL_ERROR = "Interner Fehler, Einzelheiten stehen im Server-Log"
 LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
 
 
@@ -171,6 +185,7 @@ class App:
         mdns=None,
     ):
         self.store = store
+        self.auth = Auth(store)
         self.backup = backup
         self.mdns = mdns
         self.connectors = getattr(collector, "connectors", None)
@@ -841,7 +856,17 @@ def _static_path(static_dir, url_path):
     return full, CONTENT_TYPES[ext]
 
 
+def _content_length(headers):
+    """Länge des Anfragetexts; None, wenn die Angabe unbrauchbar ist."""
+    try:
+        length = int(headers.get("Content-Length") or 0)
+    except ValueError:
+        return None
+    return length if length >= 0 else None
+
+
 def make_handler(app, static_dir):
+    accounts = AuthApi(app.auth)
     get_routes = {
         "/api/summary": app.summary,
         "/api/series": app.series,
@@ -880,32 +905,30 @@ def make_handler(app, static_dir):
         "/api/connectors/test": app.test_connector,
         "/api/connectors/delete": app.delete_connector,
     }
+    get_routes["/api/health"] = lambda _qs: {"ok": True}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urlparse(self.path)
-            route = get_routes.get(parsed.path)
-            if route is not None:
+            if parsed.path.startswith(API_PREFIX):
                 qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-                return self._run(lambda: route(qs))
-            route = file_routes.get(parsed.path)
-            if route is not None:
-                qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-                return self._run(lambda: route(qs), as_file=True)
+                return self._api("GET", parsed.path, qs)
             if parsed.path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
                 found = (LICENSE_FILE, TEXT_TYPE)
             else:
                 found = _static_path(static_dir, parsed.path)
             if found is None:
-                return self._send_json({"error": "nicht gefunden"}, 404)
+                return self._send_json({"error": NOT_FOUND}, 404)
             with open(found[0], "rb") as fh:
                 return self._respond(200, fh.read(), found[1])
 
         def do_POST(self):
-            route = post_routes.get(urlparse(self.path).path)
-            if route is None:
-                return self._send_json({"error": "nicht gefunden"}, 404)
-            length = int(self.headers.get("Content-Length", 0) or 0)
+            length = _content_length(self.headers)
+            if foreign_origin(self.headers):
+                self._drain(length)
+                return self._send_json({"error": FOREIGN_ORIGIN}, 403)
+            if length is None:
+                return self._send_json({"error": "ungültige Content-Length"}, 400)
             if length > MAX_BODY:
                 return self._send_json({"error": "Anfrage zu groß"}, 413)
             try:
@@ -914,23 +937,82 @@ def make_handler(app, static_dir):
                 return self._send_json({"error": "ungültiges JSON"}, 400)
             if not isinstance(data, dict):
                 return self._send_json({"error": "JSON-Objekt erwartet"}, 400)
-            return self._run(lambda: route(data))
+            return self._api("POST", urlparse(self.path).path, data)
 
-        def _run(self, action, as_file=False):
+        def _api(self, method, path, data):
+            """Erst prüfen, ob das Konto das darf, dann die Route ausführen."""
+            port = self.server.server_address[1]
+            session = read_session(self.headers, port)
+            try:
+                # die Lebenszeichen-Abfrage braucht keine Sitzung: kein Datenbankzugriff
+                is_health = method == "GET" and path == "/api/health"
+                user = None if is_health else app.auth.user_for(session)
+            except sqlite3.Error as exc:
+                return self._database_error(exc)
+            denied = refusal(method, path, user)
+            if denied is not None:
+                status, message = denied
+                return self._send_json({"error": message}, status)
+            account_routes = (
+                accounts.get_routes if method == "GET" else accounts.post_routes
+            )
+            if path in account_routes:
+                ctx = {
+                    "session": session,
+                    "user": user,
+                    "client": self.client_address[0],
+                }
+                return self._run(lambda: account_routes[path](data, ctx), port=port)
+            routes = get_routes if method == "GET" else post_routes
+            if path in routes:
+                return self._run(lambda: visible_to(user, path, routes[path](data)))
+            if method == "GET" and path in file_routes:
+                return self._run(lambda: file_routes[path](data), as_file=True)
+            return self._send_json({"error": NOT_FOUND}, 404)
+
+        def _run(self, action, as_file=False, port=None):
+            """port gesetzt: Anmelde-Route, die (Antwort, neue Sitzung) liefert."""
             try:
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
+                path = self._log_path()
+                LOG.debug("Eingabefehler bei %s", path, exc_info=exc)  # mit Traceback
+                if not isinstance(exc, ValueError):  # fehlendes Feld, falscher Typ
+                    LOG.warning("Eingabefehler bei %s: %r", path, exc)  # eine Zeile
                 return self._send_json({"error": str(exc)}, 400)
+            except Busy as exc:
+                return self._send_json({"error": str(exc)}, 503)
             except PermissionError as exc:
                 return self._send_json({"error": str(exc)}, 403)
             except ServerFault as exc:
                 return self._send_json({"error": str(exc)}, 500)
             except sqlite3.Error as exc:
-                LOG.exception("Datenbankfehler")
-                return self._send_json({"error": f"Datenbankfehler: {exc}"}, 500)
+                return self._database_error(exc)
+            except Exception:  # Antwort statt abgebrochener Verbindung
+                LOG.exception("Unerwarteter Fehler bei %s", self._log_path())
+                return self._send_json({"error": INTERNAL_ERROR}, 500)
             if as_file:
                 return self._send_file(*result)
-            return self._send_json(result)
+            if port is None:
+                return self._send_json(result)
+            payload, session = result
+            cookie = None if session is None else session_cookie(port, session)
+            return self._send_json(payload, cookie=cookie)
+
+        def _drain(self, length):
+            """Den Körper einer abgelehnten Anfrage lesen: sonst setzt das Schließen die
+            Verbindung zurück, und der Client sieht die Antwort nicht."""
+            if length and length <= MAX_BODY:
+                self.rfile.read(length)
+
+        def _log_path(self):
+            """Adresse ohne Abfrage und ohne Zeilenumbrüche für das Log (kein Einschleusen)."""
+            return self.path.partition("?")[0].replace("\r", "").replace("\n", "")
+
+        def _database_error(self, exc):
+            # der SQLite-Text nennt Tabellen und Spalten: nur ins Log, auch vor der Anmeldung
+            LOG.error("Datenbankfehler", exc_info=exc)
+            return self._send_json({"error": DATABASE_ERROR}, 500)
 
         def _send_file(self, body, name, ctype):
             self.send_response(200)
@@ -941,17 +1023,26 @@ def make_handler(app, static_dir):
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_json(self, payload, status=200):
+        def _send_json(self, payload, status=200, cookie=None):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._respond(status, body, "application/json; charset=utf-8")
+            self._respond(status, body, "application/json; charset=utf-8", cookie)
 
-        def _respond(self, status, body, ctype):
+        def _respond(self, status, body, ctype, cookie=None):
             self.send_response(status)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def end_headers(self):  # gilt für jede Antwort, auch Fehlerseiten
+            # keine Einbettung in andere Seiten: SameSite schützt nicht vor einem Rahmen
+            # derselben Site (anderer Dienst auf demselben Rechner), dort ginge das Cookie mit
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
 
         def log_message(self, fmt, *args):
             LOG.debug(fmt, *args)
