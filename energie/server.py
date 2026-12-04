@@ -904,7 +904,8 @@ def _service_worker_reply(static_dir):
     try:
         body = service_worker(static_dir, CONTENT_TYPES)
     except (OSError, ValueError) as exc:
-        if isinstance(exc, FileNotFoundError) and _shell_missing(static_dir):
+        # ValueError: kaputte Vorlage, das bleibt ein Fehler; OSError ohne Oberfläche: Tausch
+        if not isinstance(exc, ValueError) and _shell_missing(static_dir):
             return _retry_reply()
         LOG.error("Service Worker nicht auslieferbar", exc_info=exc)
         return _fresh_reply(500, b"service worker unavailable", TEXT_TYPE)

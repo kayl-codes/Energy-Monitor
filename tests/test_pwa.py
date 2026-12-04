@@ -64,6 +64,11 @@ class ShellTest(unittest.TestCase):
             pwa.precache_urls(self.files()), ["/", "/lang/en.js", "/main.js"]
         )
 
+    def test_missing_folder_is_an_error_not_an_empty_list(self):
+        gone = os.path.join(self.dir, "weg")
+        with self.assertRaises(FileNotFoundError):
+            pwa.static_files(gone, CONTENT_TYPES)
+
     def test_unknown_file_types_are_not_part_of_the_shell(self):
         urls = [url for url, _path in self.files()]
         self.assertNotIn("/notes.txt", urls)
@@ -312,11 +317,13 @@ class ServedTest(unittest.TestCase):
 
         with (
             mock.patch("energie.server.service_worker", side_effect=swapped),
-            self.assertLogs("energie", "WARNING"),
+            self.assertLogs("energie", "WARNING") as logs,
         ):
             response, _body = self.get(pwa.SW_URL, server=server)
         self.assertEqual(response.status, 503)
         self.assertEqual(response.headers["Retry-After"], "2")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual([entry.split(":")[0] for entry in logs.output], ["WARNING"])
 
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = tempfile.mkdtemp()

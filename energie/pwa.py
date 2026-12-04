@@ -19,10 +19,18 @@ PRECACHE_MARK = "[/* __PRECACHE__ */]"
 LAZY_EXTENSIONS = (".png",)
 
 
+def _raise(exc):
+    raise exc
+
+
 def static_files(static_dir, extensions):
-    """Sortierte Liste (Adresse, Pfad) aller auslieferbaren Dateien unter static_dir."""
+    """Sortierte Liste (Adresse, Pfad) aller auslieferbaren Dateien unter static_dir.
+
+    Ein Ordner, der fehlt oder beim Durchlaufen verschwindet (Tausch durch das Update), ist ein
+    Fehler und keine kürzere Liste: sonst käme ein Worker mit halber Dateiliste und neuer Version.
+    """
     found = []
-    for root, _dirs, names in os.walk(static_dir):
+    for root, _dirs, names in os.walk(static_dir, onerror=_raise):
         for name in names:
             if os.path.splitext(name)[1] not in extensions:
                 continue
