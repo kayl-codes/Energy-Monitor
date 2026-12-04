@@ -472,6 +472,14 @@ class FrontendCatalogueTest(unittest.TestCase):
             self.assertEqual(german.count("{}"), english.count("{}"), german)
             self.assertTrue(english.strip(), german)
 
+    def test_attributes_the_css_shows_are_translated(self):
+        # Texte, die das Stylesheet per attr() einblendet, stehen in einem Attribut
+        shown = set(re.findall(r"attr\(([\w-]+)\)", read("static", "style.css")))
+        listed = re.search(r"const ATTRIBUTES = \[(.*?)\]", read("static", "i18n.js"))
+        translated = set(re.findall(r'"([\w-]+)"', listed.group(1)))
+        self.assertTrue(shown)  # sonst fand das Muster nichts
+        self.assertEqual(sorted(shown - translated), [])
+
     def test_every_holiday_name_has_an_english_text(self):
         # der Kalender übersetzt den Namen vor dem Zusammensetzen mit der Tageszahl
         source = read("static", "holidays.js")

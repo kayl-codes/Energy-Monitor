@@ -233,6 +233,7 @@ export default {
   "{} fehlgeschlagen: {}": "{} failed: {}",
   "Wert hinzufügen": "Add value",
   "Wert entfernen": "Remove value",
+  "{} entfernen": "Remove {}",
   "Name, z. B. leistung": "Name, e.g. power",
   "Wertname": "Value name",
   "Pfad, z. B. apower": "Path, e.g. apower",

@@ -445,7 +445,7 @@ export class Settings {
       const chips = el("div", null, { class: "entity-chips" });
       for (const ent of cfg.entities) {
         const chip = el("span", null, { class: "entity-chip" });
-        const rm = el("button", "✕", { type: "button", "aria-label": `${ent} entfernen` });
+        const rm = el("button", "✕", { type: "button", "aria-label": t("{} entfernen", ent) });
         rm.addEventListener("click", () => {
           cfg.entities = cfg.entities.filter((e) => e !== ent);
           this.buildRoles();

@@ -7,7 +7,8 @@
 const STORE_KEY = "em_lang";
 export const DE = "de";
 export const EN = "en";
-const ATTRIBUTES = ["title", "placeholder", "aria-label", "alt"];
+// data-label: die Tabellenköpfe der Handy-Ansicht zeigt das CSS über attr() an
+const ATTRIBUTES = ["title", "placeholder", "aria-label", "alt", "data-label"];
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA"]);
 
 function stored() {
