@@ -369,6 +369,20 @@ class SetupAndLoginTest(StoreCase):
                     self.auth.setup("Chef", PW, code, HERE)
         self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
 
+    def test_wrong_code_is_reported_as_done_when_setup_finished_during_the_check(self):
+        wrong = wrong_code(self.auth.setup_code)
+        real = self.auth.setup_required
+        # Vorprüfung und Holen des Codes sehen noch kein Konto, der Vergleich danach schon
+        calls = iter([True, True, False])
+        with (
+            mock.patch.object(
+                self.auth, "setup_required", side_effect=lambda: next(calls, real())
+            ),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Chef", PW, wrong, HERE)
+        self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
+
     def test_wrong_code_type_is_a_type_error_and_not_counted(self):
         for _ in range(MAX_FAILURES + 1):
             with self.assertRaises(TypeError):

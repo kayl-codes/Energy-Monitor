@@ -366,6 +366,9 @@ class Auth:
         if not hmac.compare_digest(
             given.encode("utf-8"), normalize_token(wanted).encode("utf-8")
         ):
+            if not self.setup_required():  # ein anderer Aufruf war inzwischen schneller
+                self.throttle.refund(tries)
+                raise AuthError(SETUP_DONE)
             LOG.warning("Falscher Einrichtungscode von %s", client)
             raise AuthError(WRONG_SETUP_CODE)
         self.throttle.success(tries)
