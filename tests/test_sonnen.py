@@ -118,13 +118,15 @@ class SonnenTest(unittest.TestCase):
 
     def test_foreign_device_raises(self):
         Battery.payload = {"hello": "world"}
+        connector = self.connector()
         with self.assertRaisesRegex(ConnectorError, "keine Messwerte"):
-            self.connector().read()
+            connector.read()
 
     def test_token_is_sent_and_missing_token_is_explained(self):
         Battery.token = "geheim"
+        connector = self.connector()
         with self.assertRaisesRegex(ConnectorError, "Auth-Token"):
-            self.connector().read()
+            connector.read()
         self.assertEqual(self.connector(token="geheim").read()[0]["soc"], 42)
         self.assertEqual(Battery.seen[-1], "geheim")
 

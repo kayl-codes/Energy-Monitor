@@ -25,7 +25,7 @@ from .base import Connector, ConnectorError, clean_host, finite_number, register
 PATH = "/api/v2/status"
 TIMEOUT_S = 5
 MAX_BYTES = 65_536
-EXAMPLE_HOST = "192.168.0.217"
+EXAMPLE_HOST = "192.168.0.217"  # NOSONAR S1313: nur Beispiel im Formular
 # Wert → (Feld in der Antwort, Faktor, Einheit); GridFeedIn_W meldet die Batterie mit Einspeisung positiv
 SIGNALS = {
     "battery": ("Pac_total_W", 1, "W"),
@@ -85,7 +85,8 @@ class SonnenConnector(Connector):
     def _fetch(self):
         headers = {"Auth-Token": self.config["token"]} if self.config["token"] else {}
         req = urllib.request.Request(
-            f"http://{self.config['host']}{PATH}", headers=headers
+            f"http://{self.config['host']}{PATH}",  # NOSONAR S5332: die Batterie bietet nur HTTP
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(

@@ -179,7 +179,8 @@ class HaDbStatistics:
     """
 
     def __init__(self, path):
-        self.db = sqlite3.connect(f"{_sqlite_uri(path)}?mode=ro&immutable=1", uri=True)
+        uri = f"{_sqlite_uri(path)}?mode=ro&immutable=1"
+        self.db = sqlite3.connect(uri, uri=True)  # NOSONAR S8706: quote() im Pfad
 
     def hourly_means(self, entities, start, end):
         """{Stunde (ts): {Entität: W}} für [start, end); Einheit kW/MW wird umgerechnet."""
@@ -404,7 +405,7 @@ def run_import(store, cfg, stats, since=None):
     if not plan:
         return {}
     backup = f"{cfg['db_path']}.vor-import-{time.strftime('%Y%m%d-%H%M%S')}"
-    store.backup(backup)
+    store.backup_to(backup)
     LOG.info("Sicherung: %s", backup)
     for key, (rows, _kwh) in plan.items():
         store.insert_hours(key, rows)

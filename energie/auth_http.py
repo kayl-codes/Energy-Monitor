@@ -1,0 +1,199 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Anmeldung über HTTP: wer darf welche Adresse, Sitzungs-Cookie und die Anmelde-Endpunkte.
+
+Grundsatz: Alles unter `/api/` braucht ein Admin-Konto, außer es steht in einer der Listen.
+Eine neue Route ist damit ohne weiteres Zutun geschützt.
+"""
+
+from urllib.parse import urlparse
+
+from .auth import ADMIN, SESSION_S, AuthError
+
+# ohne Anmeldung erreichbar (/api/ingest prüft sein eigenes Geheimnis)
+PUBLIC_GET = frozenset({"/api/health", "/api/auth"})
+PUBLIC_POST = frozenset(
+    {
+        "/api/auth/setup",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/emergency",
+        "/api/ingest",
+    }
+)
+# für jedes angemeldete Konto
+USER_GET = frozenset(
+    {
+        "/api/summary",
+        "/api/series",
+        "/api/ui",
+        "/api/alarms",
+        "/api/about",
+        "/api/system",
+        "/api/export.csv",
+    }
+)
+USER_POST = frozenset({"/api/ui", "/api/auth/password"})
+# Antworten, von denen Benutzerkonten nur diese Felder sehen (der Kalender braucht das Bundesland)
+USER_FIELDS = {"/api/system": ("holiday_state",)}
+
+LOGIN_NEEDED = "Anmeldung erforderlich"
+ADMIN_NEEDED = "Dafür sind Administrator-Rechte nötig"
+FOREIGN_ORIGIN = "Anfrage von einer fremden Seite abgelehnt"
+
+
+def refusal(method, path, user):
+    """None, wenn erlaubt; sonst (HTTP-Status, Meldung)."""
+    public, open_to_users = (
+        (PUBLIC_GET, USER_GET) if method == "GET" else (PUBLIC_POST, USER_POST)
+    )
+    if path in public:
+        return None
+    if user is None:
+        return 401, LOGIN_NEEDED
+    if path in open_to_users or user["role"] == ADMIN:
+        return None
+    return 403, ADMIN_NEEDED
+
+
+def visible_to(user, path, answer):
+    """Die Antwort, gekürzt auf das, was dieses Konto sehen darf."""
+    fields = USER_FIELDS.get(path)
+    if fields is None or user["role"] == ADMIN:
+        return answer
+    return {key: answer[key] for key in fields}
+
+
+DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def _authority(text, scheme):
+    """Rechner und Port ohne Groß-/Kleinschreibung und ohne den Standardport des Schemas."""
+    text = text.lower()
+    port = DEFAULT_PORTS.get(scheme, "")
+    return text[: -len(port)] if port and text.endswith(port) else text
+
+
+def foreign_origin(headers):
+    """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
+    origin = headers.get("Origin")
+    if not origin:
+        return False
+    try:
+        parts = urlparse(origin)
+        host = headers.get("Host", "")
+        return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
+    except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
+        return True
+
+
+def cookie_name(port):
+    # Cookies gelten je Rechner, nicht je Port: mehrere Instanzen brauchen eigene Namen
+    return f"em_session_{port}"
+
+
+def read_session(headers, port):
+    # selbst zerlegen: SimpleCookie verwirft alles, wenn ein fremdes Cookie desselben
+    # Rechners nicht seinen Regeln folgt, und die Anmeldung ginge dann still verloren
+    wanted = cookie_name(port)
+    for part in headers.get("Cookie", "").split(";"):
+        name, _sep, value = part.strip().partition("=")
+        if name == wanted and value:
+            return value
+    return None
+
+
+def session_cookie(port, session):
+    """Set-Cookie-Wert; leere Sitzung löscht das Cookie."""
+    age = SESSION_S if session else 0
+    return (
+        f"{cookie_name(port)}={session or ''}; Path=/; Max-Age={age}; "
+        "HttpOnly; SameSite=Strict"
+    )  # NOSONAR S2092: ohne Secure, der Server spricht nur http im lokalen Netz
+
+
+class AuthApi:
+    """Anmelde-Endpunkte. Jede Methode: (Daten, Kontext) → (Antwort, neue Sitzung oder None).
+
+    Kontext: {"session", "user", "client"}. Neue Sitzung "" bedeutet: Cookie löschen.
+    """
+
+    def __init__(self, auth):
+        self.auth = auth
+        self.get_routes = {"/api/auth": self.state, "/api/auth/users": self.users}
+        self.post_routes = {
+            "/api/auth/setup": self.setup,
+            "/api/auth/login": self.login,
+            "/api/auth/logout": self.logout,
+            "/api/auth/emergency": self.emergency,
+            "/api/auth/password": self.password,
+            "/api/auth/users": self.add_user,
+            "/api/auth/users/password": self.reset_password,
+            "/api/auth/users/role": self.set_role,
+            "/api/auth/users/delete": self.delete_user,
+            "/api/auth/token": self.new_token,
+        }
+
+    def state(self, _data, ctx):
+        return {
+            "setup_required": self.auth.setup_required(),
+            "user": ctx["user"],
+        }, None
+
+    def setup(self, data, _ctx):
+        session, token = self.auth.setup(data.get("name"), data.get("password"))
+        return {"ok": True, "emergency_token": token}, session
+
+    def login(self, data, ctx):
+        session = self.auth.login(data.get("name"), data.get("password"), ctx["client"])
+        return {"ok": True}, session
+
+    def logout(self, _data, ctx):
+        self.auth.logout(ctx["session"])
+        return {"ok": True}, ""
+
+    def emergency(self, data, ctx):
+        session = self.auth.emergency_reset(
+            data.get("token"), data.get("name"), data.get("password"), ctx["client"]
+        )
+        return {"ok": True}, session
+
+    def password(self, data, ctx):
+        self.auth.change_password(
+            self._name(ctx),
+            data.get("old"),
+            data.get("new"),
+            ctx["session"],
+            ctx["client"],
+        )
+        return {"ok": True}, None
+
+    def users(self, _data, _ctx):
+        return {"users": self.auth.users()}, None
+
+    def add_user(self, data, ctx):
+        self.auth.add_user(data.get("name"), data.get("role"), data.get("password"))
+        return self.users(data, ctx)
+
+    def reset_password(self, data, ctx):
+        self.auth.reset_password(data.get("name"), data.get("password"))
+        return self.users(data, ctx)
+
+    def set_role(self, data, ctx):
+        self.auth.set_role(data.get("name"), data.get("role"))
+        return self.users(data, ctx)
+
+    def delete_user(self, data, ctx):
+        self.auth.delete_user(data.get("name"), self._name(ctx))
+        return self.users(data, ctx)
+
+    def new_token(self, data, ctx):
+        token = self.auth.renew_emergency_token(
+            self._name(ctx), data.get("password"), ctx["client"]
+        )
+        return {"emergency_token": token}, None
+
+    @staticmethod
+    def _name(ctx):
+        if ctx["user"] is None:
+            raise AuthError(LOGIN_NEEDED)
+        return ctx["user"]["name"]

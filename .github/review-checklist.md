@@ -23,9 +23,16 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 ## Geheimnisse und Eingaben
 
 - Tokens und Passwörter stehen in keiner API-Antwort, keinem Log und keiner Fehlermeldung.
+  Freitext aus Anmeldefeldern (z. B. ein Name, in den jemand sein Passwort getippt hat) wird
+  nur geloggt, wenn er zu einem bestehenden Konto gehört. Datenbankfehler gehen nur ins Log, die
+  Antwort nennt keine Tabellen oder Spalten.
+  Einzige Ausnahme: der Notfall-Token wird bei der Ersteinrichtung und bei seiner Erneuerung
+  genau einmal in der Antwort ausgeliefert (er wird nur als Hash gespeichert, ein späteres
+  Anzeigen ist nicht möglich).
 - Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
 - API-Eingaben werden geprüft; Fehler kommen als `ValueError` (falscher Feldtyp: `TypeError`) mit
-  lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort.
+  lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort. Fehler des Servers
+  selbst (nicht der Anfrage) kommen als `ServerFault` und werden zu 500.
 - Neue statische Dateitypen stehen in `CONTENT_TYPES`; kein Pfad-Ausbruch möglich.
 
 ## Netzwerk und Geräte

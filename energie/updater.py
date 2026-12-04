@@ -13,6 +13,7 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import contextlib
 import fnmatch
 import functools
 import json
@@ -96,6 +97,10 @@ class UpdateError(Exception):
 
 class InstallError(UpdateError):
     """Das Release selbst ist unbrauchbar; es wird nicht noch einmal versucht."""
+
+
+class InternalUpdateError(UpdateError):
+    """Unerwarteter Fehler im Updater selbst; kein Fehler des Aufrufers (Traceback im Log)."""
 
 
 # ---------------------------------------------------------------- Versionen
@@ -414,14 +419,17 @@ def restore(app_dir, state_dir, keep=()):
         shutil.move(os.path.join(backup, name), target)
 
 
-def install(archive, app_dir, tag, cancelled=None, repo=None, keep=()):
+def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()):
     """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
 
     `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
-    die alte Fassung stehen und das Ergebnis ist False, sonst True. `repo` kommt in die Marke,
-    damit ein Rückfall das Release nur für dieses Repo sperrt. `keep` sind Namen im
-    Programmordner, die zu den Daten gehören (siehe `protected_names`), oder eine Funktion, die
-    sie liefert und erst vor dem Tausch gefragt wird; sie stehen auch in der Marke, weil der
+    die alte Fassung stehen und das Ergebnis ist False, sonst True. `lock` (ein Kontextmanager)
+    gilt von dieser Abfrage bis zum Ende des Tauschs: Wer währenddessen etwas ändern will,
+    kommt erst danach an die Reihe. `cancelled` läuft unter `lock` und darf ihn nicht erneut
+    nehmen (die Sperre ist nicht wiederholbar). `repo` kommt in die Marke, damit ein
+    Rückfall das Release nur für dieses Repo sperrt. `keep` sind Namen im Programmordner, die
+    zu den Daten gehören (siehe `protected_names`), oder eine Funktion, die sie liefert und
+    erst unter `lock` vor dem Tausch gefragt wird; sie stehen auch in der Marke, weil der
     Rückfall beim Start ohne Konfiguration auskommen muss.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
@@ -430,12 +438,12 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, keep=()):
     try:
         tree = extract(archive, work)
         validate(tree, tag)
-        if cancelled and cancelled():
-            return False
-        keep = _checked_keep(
-            keep, tree
-        )  # erst jetzt: die Einstellungen können sich ändern
-        swap(app_dir, tree, state_dir, keep)
+        with lock if lock is not None else contextlib.nullcontext():
+            if cancelled and cancelled():
+                return False
+            # erst jetzt, unter der Sperre: die Einstellungen können sich nicht mehr ändern
+            keep = _checked_keep(keep, tree)
+            swap(app_dir, tree, state_dir, keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     marker = {"from": VERSION, "to": tag, "attempts": 0, "keep": sorted(keep)}
@@ -725,7 +733,7 @@ class UpdateWatcher:
             LOG.exception("Update-Prüfung: interner Fehler")
             message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
             self._note_error(message)
-            raise UpdateError(message) from exc
+            raise InternalUpdateError(message) from exc
         else:
             self._errors = 0
             self.state["error"] = None
@@ -751,9 +759,15 @@ class UpdateWatcher:
         with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
             return revision != self._settings_rev
 
-    def _outdated(self, revision, tag):
-        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation."""
-        if not self._changed_since(revision):
+    def _outdated(self, revision, tag, locked=False):
+        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation.
+
+        `locked`: Der Aufrufer hält `_save_lock` schon (die Sperre ist nicht wiederholbar).
+        """
+        changed = (
+            revision != self._settings_rev if locked else self._changed_since(revision)
+        )
+        if not changed:
             return False
         LOG.info(
             "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
@@ -791,9 +805,19 @@ class UpdateWatcher:
             download(repo, tag, token, archive)
             if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
                 return
-            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch
-            cancelled = functools.partial(self._outdated, revision, tag)
-            if not install(archive, self.app_dir, tag, cancelled, repo, self.keep):
+            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch,
+            # unter der Speichersperre. Ein Speichern kommt so vor der Abfrage (die Installation
+            # unterbleibt) oder nach dem Tausch an die Reihe, nie dazwischen.
+            cancelled = functools.partial(self._outdated, revision, tag, locked=True)
+            if not install(
+                archive,
+                self.app_dir,
+                tag,
+                cancelled,
+                repo,
+                self._save_lock,
+                self.keep,
+            ):
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
