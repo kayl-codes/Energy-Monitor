@@ -248,7 +248,7 @@ class ConnectorManager:
             runner.stop()
 
     def stop_all(self):
-        for connector_id in list(self.runners):
+        for connector_id in list(self.runners):  # NOSONAR S7504: _stop ändert runners
             self._stop(connector_id)
 
     def owns(self, entity):
@@ -268,10 +268,15 @@ class ConnectorManager:
             out[entity] = cache[connector_id].get(signal)
         return out
 
+    def _runner_snapshot(self):
+        """Kopie von runners; save() und delete() ändern es unter derselben Sperre."""
+        with self._lock:
+            return list(self.runners.items())
+
     def available(self, now):
         """Aktuelle Werte aller Konnektoren für die Zuordnung in der Oberfläche."""
         out = {}
-        for connector_id, runner in list(self.runners.items()):
+        for connector_id, runner in self._runner_snapshot():
             for name, value in runner.fresh(now).items():
                 if value is not None:
                     out[entity_name(connector_id, name)] = value
@@ -284,7 +289,7 @@ class ConnectorManager:
         Kreise und Hauptphasen gehören in keine Quelle.
         """
         out = {}
-        for connector_id, runner in list(self.runners.items()):
+        for connector_id, runner in self._runner_snapshot():
             circuits = TYPES[runner.spec["type"]].provides_channels
             for name, value in runner.fresh(now).items():
                 if value is not None:

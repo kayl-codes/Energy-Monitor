@@ -48,9 +48,8 @@ def grid_summary():
 class DuePeriodTest(unittest.TestCase):
     def test_day_is_yesterday(self):
         key, start, end = due_period("day", dt.date(2026, 3, 1))
-        self.assertEqual(
-            (key, start, end), ("2026-02-28",) + (dt.date(2026, 2, 28),) * 2
-        )
+        day = dt.date(2026, 2, 28)
+        self.assertEqual((key, start, end), ("2026-02-28", day, day))
 
     def test_week_is_previous_monday_to_sunday(self):
         key, start, end = due_period("week", dt.date(2026, 12, 2))  # Mittwoch
@@ -65,9 +64,8 @@ class DuePeriodTest(unittest.TestCase):
 
     def test_now_is_today(self):
         key, start, end = due_period("now", dt.date(2026, 12, 2))
-        self.assertEqual(
-            (key, start, end), ("2026-12-02",) + (dt.date(2026, 12, 2),) * 2
-        )
+        day = dt.date(2026, 12, 2)
+        self.assertEqual((key, start, end), ("2026-12-02", day, day))
         self.assertEqual(query("now", start, end)["period"], "day")
 
     def test_queries(self):

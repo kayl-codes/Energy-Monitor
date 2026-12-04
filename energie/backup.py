@@ -85,8 +85,8 @@ class BackupManager:
         """Ordner anlegen und eine Testdatei schreiben, damit Fehler gleich beim Speichern auffallen."""
         try:
             os.makedirs(folder, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=folder, prefix=".probe-"):
-                pass
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=".probe-") as probe:
+                probe.write(b"probe")
         except OSError as exc:
             raise ValueError(f"Backup-Ordner nicht beschreibbar: {exc}") from exc
 
@@ -185,7 +185,7 @@ class BackupManager:
         try:
             self.run(now)
         except (OSError, sqlite3.Error, RuntimeError) as exc:
-            LOG.error("Backup fehlgeschlagen: %s", exc)
+            LOG.exception("Backup fehlgeschlagen")
             if self.notifier is not None:
                 self.notifier.notify(
                     "Backup fehlgeschlagen",

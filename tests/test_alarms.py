@@ -162,8 +162,8 @@ class MigrationTest(unittest.TestCase):
             db.close()
             store = Store(path, CHANNELS, 0.3)
             try:
-                self.assertEqual(store.groups()[0]["alarm_w"], None)
-                self.assertEqual(store.channels()[0]["alarm_w"], None)
+                self.assertIsNone(store.groups()[0]["alarm_w"])
+                self.assertIsNone(store.channels()[0]["alarm_w"])
             finally:
                 store._db.close()
 

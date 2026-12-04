@@ -179,7 +179,8 @@ class HaDbStatistics:
     """
 
     def __init__(self, path):
-        self.db = sqlite3.connect(f"{_sqlite_uri(path)}?mode=ro&immutable=1", uri=True)
+        uri = f"{_sqlite_uri(path)}?mode=ro&immutable=1"
+        self.db = sqlite3.connect(uri, uri=True)  # NOSONAR S8706: quote() im Pfad
 
     def hourly_means(self, entities, start, end):
         """{Stunde (ts): {Entität: W}} für [start, end); Einheit kW/MW wird umgerechnet."""
