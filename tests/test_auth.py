@@ -241,15 +241,20 @@ class SetupAndLoginTest(StoreCase):
 
     def test_log_never_shows_the_code(self):
         code = self.auth.setup_code
+        wrong = wrong_code(
+            code
+        )  # sicher falsch, auch wenn der echte Code zufällig "ZZZZ-ZZZZ" wäre
         # auch eine Meldung unterhalb von INFO darf den Code nicht verraten
         with self.assertLogs("energie", "DEBUG") as logged:
             with self.assertRaises(AuthError):
-                self.auth.setup("Chef", PW, "ZZZZ-ZZZZ", HERE)
+                self.auth.setup("Chef", PW, wrong, HERE)
             self.auth.setup("Chef", PW, code, HERE)
         text = "\n".join(logged.output)
         self.assertIn(HERE, text)
         self.assertNotIn(normalize_token(code), squashed(text))
-        self.assertNotIn("ZZZZ", text)
+        self.assertNotIn(
+            normalize_token(wrong), squashed(text)
+        )  # auch ein Fehlversuch bleibt draußen
 
     def test_setup_code_comes_from_the_secure_source(self):
         # zwei verschiedene Byte-Folgen, je mit dem Base32-Ergebnis: ein Code, der sie ignoriert
@@ -373,7 +378,8 @@ class SetupAndLoginTest(StoreCase):
         self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
 
     def test_wrong_code_is_reported_as_done_when_setup_finished_during_the_check(self):
-        wrong = wrong_code(self.auth.setup_code)
+        old = self.auth.setup_code
+        wrong = wrong_code(old)
         real = self.auth.setup_required
         # Vorprüfung und Holen des Codes sehen noch kein Konto, der Vergleich danach schon
         calls = iter([True, True, False])
@@ -385,6 +391,8 @@ class SetupAndLoginTest(StoreCase):
         ):
             self.auth.setup("Chef", PW, wrong, HERE)
         self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
+        # verbraucht: wird die Kontentabelle später ohne Neustart leer, gilt der alte Code nicht
+        self.assertNotEqual(self.auth.setup_code, old)
 
     def test_wrong_code_type_is_a_type_error_and_not_counted(self):
         for _ in range(MAX_FAILURES + 1):

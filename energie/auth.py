@@ -367,6 +367,7 @@ class Auth:
             given.encode("utf-8"), normalize_token(wanted).encode("utf-8")
         ):
             if not self.setup_required():  # ein anderer Aufruf war inzwischen schneller
+                self._forget_setup_code()
                 self.throttle.refund(tries)
                 raise AuthError(SETUP_DONE)
             LOG.warning("Falscher Einrichtungscode von %s", client)
