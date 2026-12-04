@@ -81,7 +81,10 @@ noch nach, ob sie sich geändert hat (ETag), und lädt sie nur dann neu.
   http-Adresse wäre eine zweite, getrennte App.
 - **Anmeldung:** Die App auf dem Startbildschirm hat eigene Cookies, also einmal darin anmelden
   (Sitzung 30 Tage). Über `tailscale serve` kommen alle Anfragen von `127.0.0.1`, die Sperre nach
-  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam.
+  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam. Meldet der Proxy
+  `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure` und geht nie über
+  http mit. Ob `tailscale serve` diesen Kopf setzt, ist noch nicht auf echter Hardware geprüft;
+  ohne ihn bleibt das Cookie wie bisher ohne `Secure`.
 - **Zertifikat:** Es stammt von Let's Encrypt, der Name `<rechner>.<tailnet>.ts.net` steht damit in
   den öffentlichen Zertifikats-Logs.
 - **Ohne Verbindung** öffnet die App trotzdem und meldet „Der Server antwortet nicht“.

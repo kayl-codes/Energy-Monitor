@@ -114,13 +114,24 @@ def read_session(headers, port):
     return None
 
 
-def session_cookie(port, session):
-    """Set-Cookie-Wert; leere Sitzung löscht das Cookie."""
+def is_https(headers):
+    """True, wenn ein Proxy meldet, dass der Browser per https verbunden ist."""
+    first = headers.get("X-Forwarded-Proto", "").split(",")[0]
+    return first.strip().lower() == "https"
+
+
+def session_cookie(port, session, secure=False):
+    """Set-Cookie-Wert; leere Sitzung löscht das Cookie.
+
+    `secure`: Der Browser schickt das Cookie nur über https mit. Der Server selbst spricht nur
+    http; hinter einem Proxy mit https (z. B. `tailscale serve`) setzt der Aufrufer es nach
+    `is_https`.
+    """
     age = SESSION_S if session else 0
-    return (
-        f"{cookie_name(port)}={session or ''}; Path=/; Max-Age={age}; "
-        "HttpOnly; SameSite=Strict"
-    )  # NOSONAR S2092: ohne Secure, der Server spricht nur http im lokalen Netz
+    flags = "HttpOnly; SameSite=Strict"  # NOSONAR S2092: Secure nur hinter https-Proxy
+    if secure:
+        flags += "; Secure"
+    return f"{cookie_name(port)}={session or ''}; Path=/; Max-Age={age}; {flags}"
 
 
 class AuthApi:

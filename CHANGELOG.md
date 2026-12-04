@@ -25,6 +25,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Statische Dateien tragen einen ETag: Der Browser fragt nur nach, ob sich eine Datei geändert
   hat, statt sie bei jedem Aufruf neu zu laden.
 - Hinter einem Proxy zählt für die Prüfung auf fremde Seiten auch `X-Forwarded-Host`.
+- Meldet ein Proxy `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure`.
+- Während eines Updates antworten Oberfläche und Service Worker mit „503, gleich noch einmal“
+  statt „404“ oder „500“; Version und ETag der Oberfläche richten sich nach dem Inhalt der Dateien.
 - Sichtbarer Produktname ist „Energy Monitor“.
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.

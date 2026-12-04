@@ -1742,6 +1742,22 @@ class HttpTest(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
         self.assertIn(f"Max-Age={SESSION_S}", cookie)
+        # direkt über http gibt es kein Secure: der Browser schickte das Cookie sonst nie mit
+        self.assertNotIn("Secure", cookie)
+
+    def test_cookie_is_secure_behind_an_https_proxy(self):
+        # tailscale serve: der Browser spricht https, der Proxy den Server http
+        proxied = {"X-Forwarded-Proto": "https"}
+        _s, _a, cookie = self.call(
+            "/api/auth/setup", {"name": "Chef", "password": PW}, headers=proxied
+        )
+        self.assertIn("; Secure", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+    def test_https_is_taken_from_the_first_forwarded_protocol(self):
+        self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": "HTTPS, http"}))
+        self.assertFalse(auth_http.is_https({"X-Forwarded-Proto": "http, https"}))
+        self.assertFalse(auth_http.is_https({}))
 
     def test_every_sign_in_sets_a_cookie_that_lasts(self):
         _admin, _guest, token = self.two_accounts()

@@ -28,6 +28,13 @@ def write(folder, rel, text):
     return path
 
 
+def shell_file(url):
+    """Inhalt der Datei unter static/, die zu dieser Adresse gehört („/“ ist die Startseite)."""
+    rel = "index.html" if url == "/" else url.lstrip("/")
+    with open(os.path.join(STATIC, *rel.split("/")), "rb") as fh:
+        return fh.read()
+
+
 def worker_values(body):
     """VERSION und PRECACHE aus dem ausgelieferten Service Worker."""
     text = body.decode("utf-8")
@@ -165,11 +172,17 @@ class ServedTest(unittest.TestCase):
             self.assertNotIn(url, precache)
         self.assertEqual([url for url in precache if url.endswith(".png")], [])
 
-    def test_every_precached_file_is_served(self):
+    def test_every_precached_file_is_served_with_its_content(self):
         _response, body = self.get(pwa.SW_URL)
-        for url in worker_values(body)[1]:
-            response, _body = self.get(url)
-            self.assertEqual(response.status, 200, url)
+        served = {url: self.get(url) for url in worker_values(body)[1]}
+        self.assertEqual(
+            {url: reply[0].status for url, reply in served.items()},
+            dict.fromkeys(served, 200),
+        )
+        self.assertEqual(
+            {url: reply[1] for url, reply in served.items()},
+            {url: shell_file(url) for url in served},
+        )
 
     def test_page_loads_the_web_app_module(self):
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
@@ -284,6 +297,26 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(response.status, 500)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("Service Worker nicht auslieferbar", logs.output[0])
+
+    def test_worker_asks_to_retry_when_the_folder_goes_during_the_read(self):
+        # Update: die Prüfung auf die Oberfläche war noch gut, beim Lesen ist sie weg
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        write(folder, "index.html", "")
+        write(folder, pwa.SW_FILE, TEMPLATE)
+        server = self.start(folder)
+
+        def swapped(*_args):
+            shutil.rmtree(folder)
+            raise FileNotFoundError("weg")
+
+        with (
+            mock.patch("energie.server.service_worker", side_effect=swapped),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            response, _body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(response.headers["Retry-After"], "2")
 
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = tempfile.mkdtemp()

@@ -39,6 +39,7 @@ from .auth_http import (
     FOREIGN_ORIGIN,
     AuthApi,
     foreign_origin,
+    is_https,
     read_session,
     refusal,
     session_cookie,
@@ -896,11 +897,15 @@ def _fresh_reply(status, body, ctype, extra=None):
 def _service_worker_reply(static_dir):
     """Antwort für /sw.js. Fehlt die Vorlage oder ist sie kaputt: 500 und Eintrag im Log.
 
-    Kein 404: das Handy behält dann seinen bisherigen Worker und dessen Oberfläche.
+    Kein 404: das Handy behält dann seinen bisherigen Worker und dessen Oberfläche. Ist die
+    Oberfläche erst während des Lesens verschwunden (Tausch durch das Update), gilt wie bei
+    den anderen Dateien: 503, später noch einmal fragen.
     """
     try:
         body = service_worker(static_dir, CONTENT_TYPES)
     except (OSError, ValueError) as exc:
+        if isinstance(exc, FileNotFoundError) and _shell_missing(static_dir):
+            return _retry_reply()
         LOG.error("Service Worker nicht auslieferbar", exc_info=exc)
         return _fresh_reply(500, b"service worker unavailable", TEXT_TYPE)
     return _fresh_reply(200, body, CONTENT_TYPES[".js"])
@@ -1089,7 +1094,9 @@ def make_handler(app, static_dir):
             if port is None:
                 return self._send_json(result)
             payload, session = result
-            cookie = None if session is None else session_cookie(port, session)
+            cookie = None
+            if session is not None:
+                cookie = session_cookie(port, session, is_https(self.headers))
             return self._send_json(payload, cookie=cookie)
 
         def _drain(self, length):
