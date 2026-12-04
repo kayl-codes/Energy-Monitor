@@ -27,7 +27,8 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   Anzeigen ist nicht möglich).
 - Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
 - API-Eingaben werden geprüft; Fehler kommen als `ValueError` (falscher Feldtyp: `TypeError`) mit
-  lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort.
+  lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort. Fehler des Servers
+  selbst (nicht der Anfrage) kommen als `ServerFault` und werden zu 500.
 - Neue statische Dateitypen stehen in `CONTENT_TYPES`; kein Pfad-Ausbruch möglich.
 
 ## Netzwerk und Geräte

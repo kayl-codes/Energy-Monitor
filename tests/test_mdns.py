@@ -16,6 +16,7 @@ from energie.mdns import (
     clean_hostname,
     encode_name,
     questions,
+    read_name,
     resolve,
 )
 from energie.mdns import query as probe_query
@@ -46,6 +47,21 @@ class MdnsTest(unittest.TestCase):
     def test_compression_loop_is_rejected(self):
         loop = HEADER.pack(0, 0, 1, 0, 0, 0) + b"\xc0\x0c"  # Verweis auf sich selbst
         self.assertEqual(questions(loop), [])
+
+    def test_compression_loop_fails_on_the_hop_limit(self):
+        loop = HEADER.pack(0, 0, 1, 0, 0, 0) + b"\xc0\x0c"
+        with self.assertRaisesRegex(ValueError, "Ungültiger Verweis"):
+            read_name(loop, HEADER.size)
+
+    def test_pointer_cut_off_at_the_end_of_the_packet_is_rejected(self):
+        cut = HEADER.pack(0, 0, 1, 0, 0, 0) + b"\xc0"
+        with self.assertRaisesRegex(ValueError, "Ungültiger Verweis"):
+            read_name(cut, HEADER.size)
+
+    def test_pointer_is_followed_and_the_end_lies_behind_the_pointer(self):
+        data = HEADER.pack(0, 0, 1, 0, 0, 0) + b"\x01A\x00" + b"\xc0\x0c"
+        pointer_pos = HEADER.size + 3
+        self.assertEqual(read_name(data, pointer_pos), ("a", pointer_pos + 2))
 
     def test_answer_carries_name_and_address(self):
         data = answer("EnergyMonitor", "192.168.1.20")

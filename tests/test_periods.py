@@ -97,7 +97,7 @@ class RangeTest(unittest.TestCase):
     def test_day_buckets(self):
         b = periods.buckets("range", self.START, self.END)
         self.assertEqual(len(b) - 1, 10)
-        self.assertEqual((b[0], b[-1]), periods.bounds("range", self.START, self.END))
+        self.assertEqual(periods.bounds("range", self.START, self.END), (b[0], b[-1]))
 
     def test_quarter_buckets_for_two_days(self):
         b = periods.buckets("range", self.START, dt.date(2026, 11, 2))
@@ -108,7 +108,7 @@ class RangeTest(unittest.TestCase):
         start, end = dt.date(2026, 1, 15), dt.date(2026, 5, 20)
         b = periods.buckets("range", start, end)
         self.assertEqual(len(b) - 1, 5)
-        self.assertEqual((b[0], b[-1]), periods.bounds("range", start, end))
+        self.assertEqual(periods.bounds("range", start, end), (b[0], b[-1]))
         self.assertEqual(periods.iso_day(b[1]), "2026-02-01")
 
     def test_describe_names_neighbours(self):

@@ -20,7 +20,7 @@ import time
 
 LOG = logging.getLogger("energie")
 
-GROUP = "224.0.0.251"
+GROUP = "224.0.0.251"  # NOSONAR S1313: festgelegte mDNS-Multicast-Gruppe
 PORT = 5353
 DEFAULT_HOSTNAME = "EnergyMonitor"
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -49,6 +49,13 @@ def clean_hostname(value):
     return name
 
 
+def _pointer_target(data, pos, hops):
+    """Ziel eines Kompressionsverweises bei pos; prüft Paketende und Sprungzahl."""
+    if pos + 1 >= len(data) or hops >= MAX_POINTER_HOPS:
+        raise ValueError("Ungültiger Verweis")
+    return ((data[pos] & 0x3F) << 8) | data[pos + 1]
+
+
 def read_name(data, pos):
     """DNS-Name ab pos → (Name in Kleinschreibung, Position hinter dem Namen)."""
     labels, end, hops = [], None, 0
@@ -57,11 +64,9 @@ def read_name(data, pos):
             raise ValueError("Paket zu kurz")
         length = data[pos]
         if length & POINTER_MASK == POINTER_MASK:
-            if pos + 1 >= len(data) or hops >= MAX_POINTER_HOPS:
-                raise ValueError("Ungültiger Verweis")
             if end is None:
                 end = pos + 2
-            pos = ((length & 0x3F) << 8) | data[pos + 1]
+            pos = _pointer_target(data, pos, hops)
             hops += 1
             continue
         pos += 1
@@ -167,7 +172,7 @@ def resolve(hostname, address, tries=PROBE_TRIES, wait=PROBE_WAIT_S):
                 sock.settimeout(left)
                 try:
                     data, _source = sock.recvfrom(4096)
-                except (TimeoutError, OSError):
+                except OSError:  # TimeoutError ist eine Unterklasse
                     break
                 found = answer_address(data, hostname, ident)
                 if found:

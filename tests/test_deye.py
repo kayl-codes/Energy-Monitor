@@ -321,16 +321,18 @@ class ReadTest(Fixture):
             return [response_frame(request, body + struct.pack("<H", crc16(body)))]
 
         self.serve("sg04lp3", answer_for=answer)
+        connector = self.connector()
         with self.assertRaisesRegex(ConnectorError, "Modbus-Fehler 2"):
-            self.connector().read()
+            connector.read()
 
     def test_corrupt_checksum_is_reported(self):
         def answer(request, modbus):
             return [response_frame(request, modbus[:-1] + bytes([modbus[-1] ^ 0xFF]))]
 
         self.serve("sg04lp3", answer_for=answer)
+        connector = self.connector()
         with self.assertRaisesRegex(ConnectorError, "Prüfsumme"):
-            self.connector().read()
+            connector.read()
 
     def test_silent_logger_times_out_with_a_hint(self):
         def silent(_request, _modbus):
@@ -338,16 +340,18 @@ class ReadTest(Fixture):
             return []
 
         self.serve("sg04lp3", answer_for=silent)
+        connector = self.connector()
         with (
             mock.patch("energie.connectors.deye.TIMEOUT_S", 0.5),
             self.assertRaisesRegex(ConnectorError, "Keine Antwort"),
         ):
-            self.connector().read()
+            connector.read()
 
     def test_no_connection(self):
         cfg = DeyeConnector.clean({"host": "127.0.0.1:9", "serial": "1"})
+        connector = DeyeConnector(cfg)
         with self.assertRaisesRegex(ConnectorError, "Keine Verbindung"):
-            DeyeConnector(cfg).read()
+            connector.read()
 
     def test_units(self):
         conn = self.connector()
@@ -434,8 +438,9 @@ class GatewayTest(Fixture):
 
         for mode, answer in (("modbus_tcp", tcp), ("rtu_tcp", rtu)):
             self.serve(answer)
+            connector = self.connector("hp3", mode=mode)
             with self.assertRaisesRegex(ConnectorError, "Modbus-Fehler 2", msg=mode):
-                self.connector("hp3", mode=mode).read()
+                connector.read()
 
     def test_modbus_tcp_rejects_foreign_answers(self):
         words = self.hp3_words()
@@ -445,8 +450,9 @@ class GatewayTest(Fixture):
             ("zu kurz", lambda r: [self.mbap_answer(r, words[:3])]),
         ):
             self.serve(answer)
+            connector = self.connector("hp3", mode="modbus_tcp")
             with self.assertRaises(ConnectorError, msg=label):
-                self.connector("hp3", mode="modbus_tcp").read()
+                connector.read()
 
     def test_rtu_over_tcp_rejects_corrupt_checksum_and_wrong_length(self):
         words = self.hp3_words()
@@ -456,33 +462,38 @@ class GatewayTest(Fixture):
             return [frame[:-1] + bytes([frame[-1] ^ 0xFF])]
 
         self.serve(corrupt)
+        connector = self.connector("hp3", mode="rtu_tcp")
         with self.assertRaisesRegex(ConnectorError, "Prüfsumme"):
-            self.connector("hp3", mode="rtu_tcp").read()
+            connector.read()
         self.serve(lambda request: [modbus_answer(request[0], words[:5])])
+        connector = self.connector("hp3", mode="rtu_tcp")
         with self.assertRaisesRegex(ConnectorError, "Unerwartete"):
-            self.connector("hp3", mode="rtu_tcp").read()
+            connector.read()
 
     def test_closed_connection_and_silence_are_explained(self):
         self.serve(lambda _request: [])  # Server schließt, ohne zu antworten
+        connector = self.connector("hp3", mode="modbus_tcp")
         with self.assertRaisesRegex(ConnectorError, "Verbindung beendet"):
-            self.connector("hp3", mode="modbus_tcp").read()
+            connector.read()
 
         def silent(_request):
             time.sleep(1.5)
             return []
 
         self.serve(silent)
+        connector = self.connector("hp3", mode="rtu_tcp")
         with (
             mock.patch("energie.connectors.deye.TIMEOUT_S", 0.5),
             self.assertRaisesRegex(ConnectorError, "Keine Antwort vom Gateway"),
         ):
-            self.connector("hp3", mode="rtu_tcp").read()
+            connector.read()
 
     def test_default_port_depends_on_the_mode(self):
         for mode, port in (("solarman", 8899), ("modbus_tcp", 502), ("rtu_tcp", 502)):
             cfg = DeyeConnector.clean(
                 {"host": "192.168.0.9", "serial": "1", "mode": mode}
             )
+            connector = DeyeConnector(cfg)
             with (
                 mock.patch(
                     "energie.connectors.deye.socket.create_connection",
@@ -490,7 +501,7 @@ class GatewayTest(Fixture):
                 ) as connect,
                 self.assertRaisesRegex(ConnectorError, "Keine Verbindung"),
             ):
-                DeyeConnector(cfg).read()
+                connector.read()
             self.assertEqual(connect.call_args.args[0], ("192.168.0.9", port), mode)
 
 

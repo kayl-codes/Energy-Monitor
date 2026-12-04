@@ -85,8 +85,9 @@ class CleanTest(unittest.TestCase):
         self.assertEqual(cfg["signals"][0]["unit"], "kWh")
         self.assertEqual(HttpJsonConnector(cfg).unit("e"), "kWh")
         self.assertEqual(HttpJsonConnector(cfg).unit("anderer"), "")
+        config = self.base(signals=[item | {"unit": "x" * 9}])
         with self.assertRaisesRegex(ValueError, "Einheit"):
-            HttpJsonConnector.clean(self.base(signals=[item | {"unit": "x" * 9}]))
+            HttpJsonConnector.clean(config)
 
     def test_invalid_input_is_rejected(self):
         bad = [
@@ -102,8 +103,9 @@ class CleanTest(unittest.TestCase):
         for config in bad:
             with self.assertRaises(ValueError, msg=str(config)):
                 HttpJsonConnector.clean(config)
+        config = self.base(signals=["x"])
         with self.assertRaises(TypeError):
-            HttpJsonConnector.clean(self.base(signals=["x"]))
+            HttpJsonConnector.clean(config)
 
 
 class HttpReadTest(unittest.TestCase):
@@ -146,15 +148,17 @@ class HttpReadTest(unittest.TestCase):
 
     def test_device_errors_raise(self):
         for path, text in (("/bad", "HTTP 500"), ("/text", "kein JSON")):
+            connector = self.connector(path, [("p", "apower", 1)])
             with self.assertRaisesRegex(ConnectorError, text):
-                self.connector(path, [("p", "apower", 1)]).read()
+                connector.read()
 
     def test_no_connection(self):
         cfg = HttpJsonConnector.clean(
             {"url": "http://127.0.0.1:9/x", "signals": signals(("p", "a", 1))}
         )
+        connector = HttpJsonConnector(cfg)
         with self.assertRaisesRegex(ConnectorError, "Keine Verbindung"):
-            HttpJsonConnector(cfg).read()
+            connector.read()
 
     def test_authentication_headers(self):
         Device.seen_auth.clear()
@@ -216,11 +220,13 @@ class ManagerTest(unittest.TestCase):
             {"type": "nope"},
             {"id": "gibtsnicht"},
         ):
+            raw = self.raw(**extra)
             with self.assertRaises(ValueError, msg=str(extra)):
-                self.manager.save(self.raw(**extra))
+                self.manager.save(raw)
         saved = self.manager.save(self.raw())
+        clash = self.raw(id=saved["id"], type="sim")
         with self.assertRaises(ValueError):
-            self.manager.save(self.raw(id=saved["id"], type="sim"))
+            self.manager.save(clash)
 
     def test_delete(self):
         saved = self.manager.save(self.raw())
