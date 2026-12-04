@@ -87,8 +87,10 @@ def restart_process(server, mdns):
 def server_answers(port):
     """True, wenn der eigene Server auf Port `port` antwortet (Bestätigung nach Update)."""
     url = f"http://127.0.0.1:{port}/api/health"  # NOSONAR S5332: nur Loopback
+    # ohne Proxy: ein Proxy der Umgebung erreicht den Loopback nicht, der Server gälte als tot
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with opener.open(url, timeout=5) as resp:
             return resp.status == 200
     except OSError:
         return False

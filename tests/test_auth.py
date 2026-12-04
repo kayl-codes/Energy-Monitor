@@ -1514,8 +1514,15 @@ class HttpTest(unittest.TestCase):
 
     def test_update_health_check_works_with_password_protection(self):
         self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
-        loopback = {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
-        with mock.patch.dict(os.environ, loopback):  # Proxy der Umgebung umgehen
+        self.assertTrue(server_answers(self.port))
+
+    def test_update_health_check_ignores_a_proxy_in_the_environment(self):
+        # ein toter Proxy darf die Prüfung nicht scheitern lassen: sonst rollt der Updater zurück
+        dead = {
+            name: "http://127.0.0.1:9"
+            for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+        }
+        with mock.patch.dict(os.environ, dead):
             self.assertTrue(server_answers(self.port))
 
     def answer_headers(self, method, path, cookie=None, body=None):

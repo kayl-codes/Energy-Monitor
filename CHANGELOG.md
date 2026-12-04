@@ -29,6 +29,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
+- Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
+  der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
+  Updater rollte ohne Grund zurück.
 - Auto-Update: Das Update und der Rückfall lassen die Datenbank jetzt liegen, wo immer sie im
   Programmordner steht (Standard `energie.db` neben `app.py`, samt `-wal`, `-shm`, `*.db.*`,
   `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur
