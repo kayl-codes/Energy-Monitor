@@ -654,8 +654,10 @@ class WatcherTest(TempDirTest):
 
     def test_save_lock_is_held_during_a_failed_swap_and_released_after_it(self):
         lock = self.watcher._save_lock = WatchedLock()
-        saver = threading.Thread(target=lambda: self.watcher.save({"rc": True}))
-        seen = {}
+        saver = threading.Thread(
+            target=lambda: self.watcher.save({"rc": True}), daemon=True
+        )
+        seen = {"waits": False, "saved_during_swap": {}}
 
         def failing_swap_with_a_save_waiting(*_args):
             saver.start()
@@ -673,7 +675,7 @@ class WatcherTest(TempDirTest):
         self.assertEqual(status["error"], "kaputt")
         self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
         self.assertFalse(seen["saved_during_swap"].get("rc"))
-        self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {})["rc"])
+        self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {}).get("rc"))
 
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
