@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Zeitraumwahl: Tag | Monat | Jahr | Zeitraum (von–bis), ‹ › für vorher/nachher,
 // Kalender passend zum Zeitraum.
-import { $, el, isoDate, parseIso, addDays, locale, MONTHS, MONTHS_LONG, WEEKDAYS } from "./util.js";
+import { $, el, isoDate, parseIso, addDays, locale, t, MONTHS, MONTHS_LONG, WEEKDAYS } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 import { holidays } from "./holidays.js";
 
@@ -81,10 +81,10 @@ export class PeriodBar {
   label() {
     const day = (iso) => parseIso(iso).toLocaleDateString(locale());
     const d = parseIso(this.anchor);
-    if (this.period === "day") return `Tag ${day(this.anchor)}`;
-    if (this.period === "month") return `Monat ${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
-    if (this.period === "year") return `Jahr ${d.getFullYear()}`;
-    return `Zeitraum ${day(this.anchor)} – ${day(this.end)}`;
+    if (this.period === "day") return t("Tag {}", day(this.anchor));
+    if (this.period === "month") return t("Monat {} {}", MONTHS_LONG[d.getMonth()], d.getFullYear());
+    if (this.period === "year") return t("Jahr {}", d.getFullYear());
+    return t("Zeitraum {} – {}", day(this.anchor), day(this.end));
   }
 
   // Wechsel über die Knöpfe: ein Zeitraum startet mit dem bisher gezeigten Bereich
