@@ -79,7 +79,11 @@ const serverState = {
   running: false,
 };
 let failNext = false;
+const lockState = () =>
+  [systemForm.hostname, systemForm.holiday_state, systemForm.language].map((c) => !!c.disabled);
+let lockedDuring = null;
 globalThis.fetch = async (_path, options) => {
+  lockedDuring ??= lockState();
   sent.push(JSON.parse(options.body));
   if (failNext) {
     failNext = false;
@@ -124,12 +128,14 @@ systemForm.language.value = "en";
 const before = sent.length;
 await Promise.all([submit(settings), submit(settings)]);
 const overlap = sent.length - before;
+const lockedAfter = lockState();
 
 // ein fehlgeschlagenes Speichern gibt das Formular wieder frei: der nächste Versuch geht raus
 systemForm.language.value = "en";
 failNext = true;
 const beforeFailure = sent.length;
 await submit(settings);
+const lockedAfterFailure = lockState(); // auch nach einem Fehler wieder frei
 await submit(settings);
 const afterFailure = sent.length - beforeFailure;
 
@@ -140,6 +146,9 @@ console.log(
     shown,
     system: systemSent,
     overlap,
+    lockedDuring,
+    lockedAfter,
+    lockedAfterFailure,
     afterFailure,
   }),
 );

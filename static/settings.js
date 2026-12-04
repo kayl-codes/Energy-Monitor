@@ -699,13 +699,16 @@ export class Settings {
     this.savingSystem = true;
     const form = $("system-form");
     const button = form.querySelector('[type="submit"]');
-    button.disabled = true; // sichtbar: das Speichern läuft
+    const controls = [form.hostname, form.holiday_state, form.language];
+    const fields = {
+      hostname: form.hostname.value,
+      holiday_state: form.holiday_state.value,
+      language: form.language.value,
+    };
+    // gesperrt, solange das Speichern läuft: Eingaben danach gingen mit der Antwort verloren
+    button.disabled = true;
+    for (const control of controls) control.disabled = true;
     try {
-      const fields = {
-        hostname: form.hostname.value,
-        holiday_state: form.holiday_state.value,
-        language: form.language.value,
-      };
       // nur Geändertes senden: eine ältere Seite überschreibt sonst, was ein anderes Gerät
       // inzwischen gespeichert hat (der Server behält fehlende Felder)
       const changed = Object.fromEntries(
@@ -719,6 +722,7 @@ export class Settings {
     } finally {
       this.savingSystem = false;
       button.disabled = false;
+      for (const control of controls) control.disabled = false;
     }
   }
 

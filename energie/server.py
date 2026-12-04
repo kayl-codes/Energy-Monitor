@@ -717,12 +717,15 @@ class App:
             if state and state not in HOLIDAY_STATES:
                 raise ValueError("Unbekanntes Bundesland")
             lang = i18n.clean_language(data.get("language", i18n.language()))
-            self.store.set_json_setting(
-                "system", {"hostname": name, "holiday_state": state}
+            # eigener Schlüssel für die Sprache: eine ältere Version schreibt "system" ohne sie
+            # neu und ließe die Wahl sonst verschwinden. Beides in einer Transaktion: scheitert
+            # das Speichern, ändern sich weder Datenbank noch Sprache noch mDNS-Name.
+            self.store.set_json_settings(
+                {
+                    "system": {"hostname": name, "holiday_state": state},
+                    i18n.SETTING_KEY: lang,
+                }
             )
-            # eigener Schlüssel: eine ältere Version schreibt "system" ohne Sprache neu und
-            # ließe die Wahl sonst verschwinden
-            self.store.set_json_setting(i18n.SETTING_KEY, lang)
             i18n.set_language(lang)
             if self.mdns is not None and self.mdns.hostname != name:
                 # Gespeichertes bleibt gültig; "running" in der Antwort zeigt den Rest

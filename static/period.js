@@ -198,11 +198,12 @@ export class PeriodBar {
       if (weekday === 0 || weekday === 6) classes.push("cal-weekend");
       const holiday = feiertage.get(iso);
       if (holiday) classes.push("cal-holiday");
+      const holidayName = holiday && t(holiday); // vor dem Zusammensetzen: das Ganze steht nicht im Katalog
       const btn = el("button", String(n), {
         type: "button",
         class: classes.join(" "),
-        title: holiday,
-        "aria-label": holiday ? `${n}. ${holiday}` : null,
+        title: holidayName,
+        "aria-label": holiday ? `${n}. ${holidayName}` : null,
       });
       btn.disabled = iso > today;
       btn.addEventListener("click", () => this.pickDay(iso));

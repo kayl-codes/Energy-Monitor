@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -470,6 +471,14 @@ class FrontendCatalogueTest(unittest.TestCase):
             self.assertEqual(german.count("{}"), english.count("{}"), german)
             self.assertTrue(english.strip(), german)
 
+    def test_every_holiday_name_has_an_english_text(self):
+        # der Kalender übersetzt den Namen vor dem Zusammensetzen mit der Tageszahl
+        source = read("static", "holidays.js")
+        names = set(re.findall(r'add\([^;]*?, "([^"]+)"\)', source))  # bundesweite
+        names |= set(re.findall(r'\[[A-Z0-9_]+, "([^"]+)"\]', source))  # je Bundesland
+        self.assertGreater(len(names), 15)  # sonst fand das Muster nichts
+        self.assertEqual(sorted(names - set(frontend_catalogue())), [])
+
     def test_english_help_has_the_same_structure(self):
         german, english = read("static", "help.html"), read("static", "help.en.html")
         for tag in (
@@ -576,18 +585,20 @@ class HttpErrorTest(ServerCase):
         self.addCleanup(shutil.rmtree, folder, True)
         app, _port = self.start(folder)
         seen = []
-        save = app.store.set_json_setting
+        save = app.store.set_json_settings
 
         def spy(*args):
             seen.append(
                 app._system_lock.locked()
-            )  # Lesen bis Sprache setzen: ein Schritt
+            )  # das Schreiben von "system" und Sprache geschieht unter der Sperre
             return save(*args)
 
-        with mock.patch.object(app.store, "set_json_setting", spy):
+        with mock.patch.object(app.store, "set_json_settings", spy):
             app.save_system({"language": "en"})
-        self.assertGreaterEqual(len(seen), 2)  # "system" und Sprache
-        self.assertTrue(all(seen))
+        self.assertEqual(
+            seen, [True]
+        )  # "system" und Sprache in einem Schritt unter der Sperre
+
         self.assertFalse(app._system_lock.locked())
 
     def test_an_older_version_rewriting_system_keeps_the_language(self):
@@ -599,6 +610,44 @@ class HttpErrorTest(ServerCase):
         app.save_system({"language": "en"})
         app.store.set_json_setting("system", {"hostname": "alt", "holiday_state": "BY"})
         self.assertEqual(app.store.json_setting(i18n.SETTING_KEY, None), "en")
+
+    def test_a_failing_write_leaves_language_and_mdns_untouched(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.mdns = mock.Mock(hostname="alt", address=None)
+        with (
+            mock.patch.object(
+                app.store,
+                "set_json_settings",
+                side_effect=sqlite3.OperationalError("gesperrt"),
+            ),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            app.save_system({"hostname": "neu", "language": "en"})
+        self.assertEqual(i18n.language(), "de")
+        app.mdns.rename.assert_not_called()
+
+    def test_settings_are_written_together_or_not_at_all(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        with self.assertRaises(TypeError):  # schon beim Umwandeln: nichts geschrieben
+            app.store.set_json_settings({"erste": 1, "zweite": object()})
+        self.assertIsNone(app.store.json_setting("erste", None))
+        # erst beim Schreiben der zweiten Zeile: die erste wird zurückgenommen
+        with self.assertRaises(sqlite3.Error):
+            app.store.set_json_settings({"erste": 1, object(): 2})
+        self.assertIsNone(app.store.json_setting("erste", None))
+        app.store.set_json_settings({"erste": 1, "zweite": 2})
+        self.assertEqual(
+            (
+                app.store.json_setting("erste", None),
+                app.store.json_setting("zweite", None),
+            ),
+            (1, 2),
+        )
 
     def test_a_failing_mdns_rename_keeps_the_saved_settings(self):
         self.addCleanup(i18n.set_language, "de")
@@ -752,6 +801,10 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         page = json.loads(result.stdout)
         self.assertEqual(page["overlap"], 1)  # zweimal abgesendet, einmal gesendet
+        # während des Speicherns sind die Felder gesperrt, danach wieder frei
+        self.assertEqual(page["lockedDuring"], [True, True, True])
+        self.assertEqual(page["lockedAfter"], [False, False, False])
+        self.assertEqual(page["lockedAfterFailure"], [False, False, False])
         self.assertEqual(
             page["afterFailure"], 2
         )  # nach einem Fehler geht der nächste raus
