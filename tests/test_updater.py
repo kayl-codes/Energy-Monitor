@@ -39,26 +39,6 @@ from energie.updater import (
 
 NEW_TAG = "v0.9.1"
 
-# Baut die Optionen der Intervall-Auswahl mit dem Code aus `settings.js` und dem echten `el()`
-# aus `util.js`; nur `document` ist ein Platzhalter. Aufruf: node … <util.js-URL> <settings.js>.
-NODE_OPTIONS_SCRIPT = r"""
-import { readFileSync } from "node:fs";
-const [utilUrl, settingsPath] = process.argv.slice(1);
-globalThis.document = {
-  createElement: (tag) => ({
-    tag, textContent: null, attrs: {},
-    setAttribute(key, value) { this.attrs[key] = value; },
-  }),
-};
-const { el } = await import(utilUrl);
-const source = readFileSync(settingsPath, "utf8");
-const list = source.match(/const UPDATE_INTERVALS = (\[[\s\S]*?\]);/)[1];
-const call = source.match(/update_interval\.replaceChildren\(([\s\S]*?)\s*\);/)[1];
-const build = new Function("el", "UPDATE_INTERVALS", `return [${call}];`);
-const options = build(el, new Function(`return ${list};`)());
-console.log(JSON.stringify(options.map((o) => [o.tag, o.attrs.value, o.textContent])));
-"""
-
 
 def release(tag, prerelease=False, draft=False):
     return {"tag_name": tag, "prerelease": prerelease, "draft": draft}
@@ -954,14 +934,13 @@ class WatcherTest(TempDirTest):
                 self.fail("node fehlt in der CI")
             self.skipTest("node fehlt (die CI führt den Test aus)")
         static = Path(__file__).resolve().parent.parent / "static"
+        shown = 900  # showUpdate() setzt das Intervall aus dem Status
         result = subprocess.run(
             [
                 node,
-                "--input-type=module",
-                "-e",
-                NODE_OPTIONS_SCRIPT,
-                (static / "util.js").as_uri(),
-                str(static / "settings.js"),
+                str(Path(__file__).resolve().parent / "js" / "settings_page.mjs"),
+                (static / "settings.js").as_uri(),
+                str(shown),
             ],
             capture_output=True,
             encoding="utf-8",
@@ -969,17 +948,22 @@ class WatcherTest(TempDirTest):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        options = json.loads(result.stdout)
+        page = json.loads(result.stdout)
+        options = page["options"]
         self.assertEqual(
             [(tag, value) for tag, value, _label in options],
             [("option", str(sec)) for sec in updater.CHECK_CHOICES_S],
         )
         with open(static / "settings.js", encoding="utf-8") as fh:
-            block = fh.read().split("const UPDATE_INTERVALS = [")[1].split("];")[0]
+            source = fh.read()
+        block = source.split("const UPDATE_INTERVALS = [")[1].split("];")[0]
         listed = re.findall(r'\[(\d+), "([^"]+)"\]', block)
         self.assertEqual(
             [(value, label) for _tag, value, label in options], listed
         )  # Wert und Beschriftung der Liste kommen unverändert in der Auswahl an
+        default = re.search(r"const DEFAULT_INTERVAL_S = (\d+);", source)[1]
+        # erst vorbelegt, dann aus dem Status übernommen
+        self.assertEqual((page["initial"], page["shown"]), (default, str(shown)))
 
     def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
         def broken(*_args):

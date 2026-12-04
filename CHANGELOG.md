@@ -32,6 +32,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   mit Traceback im Log.
 - Codepflege nach SonarCloud-Altlasten: Konstanten statt wiederholter Texte, begründete
   Ausnahmen für Multicast-Gruppen und HTTP-Batterie, genauere Tests.
+- Tests: Die Prüfung der Intervall-Auswahl führt den Konstruktor der Einstellungsseite in Node
+  aus (ohne Pakete und Browser), statt nur den Aufruf aus dem Quelltext auszuschneiden.
 
 ## [0.9.0] - 2026-12-02
 
