@@ -81,6 +81,9 @@ def foreign_origin(headers):
     try:
         parts = urlparse(origin)
         host = headers.get("Host", "")
+        # ohne Host oder ohne Rechner im Origin („null“) gibt es nichts zu vergleichen
+        if not host or not parts.netloc:
+            return True
         return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
     except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
         return True
