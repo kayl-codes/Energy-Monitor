@@ -33,6 +33,7 @@ from energie.auth import (
     AuthError,
     Busy,
     Throttle,
+    _session_key,
     _target,
     clean_password,
     hash_secret,
@@ -136,11 +137,24 @@ class SetupAndLoginTest(StoreCase):
         session, token = self.admin()
         self.assertEqual(self.auth.user_for(session), {"name": "Chef", "role": ADMIN})
         self.assertFalse(self.auth.setup_required())
-        self.assertNotIn(
-            normalize_token(token), str(self.store.setting("auth_emergency"))
-        )
+        stored = self.store.setting("auth_emergency")
+        self.assertTrue(
+            stored.startswith("scrypt$")
+        )  # nur der Hash, nie der Token selbst
+        self.assertTrue(verify_secret(normalize_token(token), stored))
+        self.assertNotIn(normalize_token(token), stored)
         with self.assertRaises(AuthError):
             self.auth.setup("Zweiter", PW)
+
+    def test_second_setup_loses_even_if_it_passed_the_check(self):
+        self.admin()
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)  # anderer Prozess
+        with (
+            mock.patch.object(other, "setup_required", return_value=True),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            other.setup("Zweiter", PW)
+        self.assertEqual([a["name"] for a in self.store.accounts()], ["Chef"])
 
     def test_invalid_input_creates_nothing(self):
         for name, password in (("", PW), ("a/b", PW), ("ok", "kurz"), ("ok", None)):
@@ -207,8 +221,12 @@ class SetupAndLoginTest(StoreCase):
 
     def test_session_survives_a_restart(self):
         session, _token = self.admin()
-        again = Auth(self.store, clock=lambda: self.now)
-        self.assertIsNotNone(again.user_for(session))
+        reopened = Store(
+            os.path.join(self.tmp.name, "a.db"), [], 0.3
+        )  # wie nach einem Neustart
+        self.addCleanup(reopened._db.close)
+        again = Auth(reopened, clock=lambda: self.now)
+        self.assertEqual(again.user_for(session), {"name": "Chef", "role": ADMIN})
 
     def test_too_many_failures_lock_even_the_right_password_for_a_while(self):
         self.admin()
@@ -244,6 +262,7 @@ class SetupAndLoginTest(StoreCase):
         def keys():
             return [row[0] for row in self.store._rows("SELECT key FROM session")]
 
+        self.assertEqual(keys(), [_session_key(session)])  # der Hash, nicht die Sitzung
         self.assertNotIn(session, keys())
         self.now += SESSION_S + 1
         self.auth.login("Chef", PW, HERE)
@@ -979,7 +998,7 @@ class HttpTest(unittest.TestCase):
         self.assertIn("emergency_token", answer)
         self.assertTrue(admin.startswith(f"em_session_{self.port}="))
         for path in self.ADMIN_ONLY_GET:  # 400: Backup ist hier nicht eingerichtet
-            self.assertNotIn(self.call(path, cookie=admin)[0], (401, 403), path)
+            self.assertIn(self.call(path, cookie=admin)[0], (200, 400), path)
         for path in ("/api/summary", "/api/export.csv"):
             self.assertEqual(self.call(path, cookie=admin)[0], 200, path)
         new_user = {"name": "Gast", "role": USER, "password": PW}

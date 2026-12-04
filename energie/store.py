@@ -225,11 +225,22 @@ class Store:
         self._write(INSERT_ACCOUNT, (name, role, pw, created))
 
     def create_first_admin(self, account, setting, session):
-        """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht."""
+        """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
+
+        → False, wenn es schon ein Konto gibt (auch aus einem anderen Prozess); dann bleibt alles
+        unverändert.
+        """
         with self._lock, self._db:
-            self._db.execute(INSERT_ACCOUNT, account)
+            first = self._db.execute(
+                "INSERT INTO account(name, role, pw, created) SELECT ?, ?, ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM account)",
+                account,
+            )
+            if first.rowcount != 1:
+                return False
             self._db.execute(UPSERT_SETTING, setting)
             self._db.execute(INSERT_SESSION, session)
+        return True
 
     def set_account_role(self, name, role):
         self._write("UPDATE account SET role = ? WHERE name = ?", (role, name))

@@ -106,8 +106,10 @@ export class AccountTab {
 
   // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
   async change(url, data) {
+    const mine = (this.changes = (this.changes || 0) + 1); // nur die letzte Antwort zeigen
     try {
-      this.showUsers((await api(url, data)).users);
+      const { users } = await api(url, data);
+      if (mine === this.changes) this.showUsers(users);
       setMsg($("account-users-msg"), "Gespeichert.");
       return true;
     } catch (err) {

@@ -299,11 +299,12 @@ class Auth:
             if not self.setup_required():
                 raise AuthError(SETUP_DONE)
             session, key, expires = self._new_session()
-            self.store.create_first_admin(
+            if not self.store.create_first_admin(
                 (name, ADMIN, pw, self._now()),
                 (EMERGENCY_KEY, token_hash),
                 (key, name, expires),
-            )
+            ):
+                raise AuthError(SETUP_DONE)  # ein anderer Prozess war schneller
         LOG.info("Ersteinrichtung: Admin-Konto %r angelegt", name)
         return session, token
 
