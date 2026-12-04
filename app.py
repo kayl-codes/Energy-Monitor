@@ -168,6 +168,8 @@ def main():
         help="Passwort eines Kontos neu setzen (Konto wird bei Bedarf als Admin angelegt)",
     )
     args = parser.parse_args()
+    if args.import_ha and args.reset_password:
+        parser.error("--import-ha und --reset-password nicht zusammen angeben")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )

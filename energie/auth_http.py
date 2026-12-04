@@ -56,7 +56,12 @@ def refusal(method, path, user):
 def foreign_origin(headers):
     """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
     origin = headers.get("Origin")
-    return bool(origin) and urlparse(origin).netloc != headers.get("Host", "")
+    if not origin:
+        return False
+    try:
+        return urlparse(origin).netloc != headers.get("Host", "")
+    except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
+        return True
 
 
 def cookie_name(port):

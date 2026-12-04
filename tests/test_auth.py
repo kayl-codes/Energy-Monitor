@@ -348,7 +348,7 @@ class SetupAndLoginTest(StoreCase):
             MAX_TRACKED * 3
         ):  # viele andere Gegenstellen fluten die Tabelle
             throttle.attempt((f"host{number}", "name"))
-        self.assertLess(len(throttle._tries), MAX_TRACKED * 2)
+        self.assertLessEqual(len(throttle._tries), MAX_TRACKED + 2)
         with self.assertRaisesRegex(AuthError, "Zu viele"):
             throttle.attempt(("angreifer", "chef"))
 
@@ -362,6 +362,19 @@ class SetupAndLoginTest(StoreCase):
         self.assertLessEqual(len(throttle._tries), MAX_TRACKED + 2)
         self.assertIn(("host0", "name:x"), throttle._tries)  # die neueste Sperre bleibt
         self.assertNotIn((f"host{MAX_TRACKED * 2 - 1}", "name:x"), throttle._tries)
+
+    def test_full_table_keeps_a_partial_counter_of_a_client(self):
+        throttle = Throttle(clock=lambda: 10.0)
+        throttle._tries = {
+            (f"host{number}", "name:x"): (MAX_FAILURES, 0.0)
+            for number in range(MAX_TRACKED - 1)
+        }
+        throttle._tries[("neu", "name:chef")] = (MAX_FAILURES - 2, 9.0)
+        throttle._tries[("neu", "*")] = (MAX_FAILURES - 2, 9.0)
+        throttle.attempt(("neu", "name:chef"))  # löst die Kürzung aus
+        throttle.attempt(("neu", "name:chef"))
+        with self.assertRaisesRegex(AuthError, "Zu viele"):
+            throttle.attempt(("neu", "name:chef"))
 
     def test_full_table_of_locks_keeps_the_counters_of_a_client_that_keeps_guessing(
         self,
@@ -972,6 +985,7 @@ class RuleTest(unittest.TestCase):
             auth_http.foreign_origin(host | {"Origin": "http://boese.example"})
         )
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin(host | {"Origin": "http://["}))
 
 
 class HttpTest(unittest.TestCase):
@@ -1173,6 +1187,12 @@ class HttpTest(unittest.TestCase):
             cookie = f"{auth_http.cookie_name(self.port)}=irgendeine"
             self.assertEqual(self.call("/api/health", cookie=cookie)[0], 200)
             self.assertEqual(self.call("/api/summary", cookie=cookie)[0], 500)
+
+    def test_malformed_origin_gets_a_normal_answer(self):
+        status = self.call(
+            "/api/auth/login", {"name": "x"}, headers={"Origin": "http://["}
+        )[0]
+        self.assertEqual(status, 403)
 
     def test_same_site_post_reaches_its_route(self):
         status, answer, _cookie = self.call(
