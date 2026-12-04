@@ -31,6 +31,7 @@ NAME_PATTERN = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß .
 EMERGENCY_KEY = "auth_emergency"
 TOKEN_BYTES = 20
 TOKEN_GROUP = 4
+MAX_TOKEN = 64  # der erzeugte Token hat 32 Zeichen; Längeres kann nie passen
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
 MAX_FAILURES = 5
 MAX_PER_CLIENT = 20  # über alle Namen einer Gegenstelle (Durchprobieren vieler Konten)
@@ -94,6 +95,10 @@ def verify_secret(secret, stored):
         kind, n, r, p, salt, digest = str(stored).split("$")
         if kind != HASH_KIND:
             raise ValueError("unbekanntes Verfahren")
+        if (int(n), int(r), int(p)) != (SCRYPT_N, SCRYPT_R, SCRYPT_P):
+            raise ValueError(
+                "nicht unterstützte Kostenparameter"
+            )  # kein beliebiger Aufwand
         expected = base64.b64decode(digest)
         found = _derive(secret, base64.b64decode(salt), int(n), int(r), int(p))
     except (
@@ -333,6 +338,7 @@ class Auth:
 
     def change_password(self, name, old, new, session, client):
         """Eigenes Passwort ändern; alle anderen Sitzungen des Kontos enden."""
+        clean_password(new)  # Eingabefehler vor der Prüfung des alten Passworts melden
         account = self._confirm(name, old, client)
         pw = hash_secret(clean_password(new))
         # nur, wenn das Passwort seit der Prüfung gleich blieb (auch gegen den Reset auf dem Server)
@@ -409,11 +415,15 @@ class Auth:
         token = normalize_token(
             token
         )  # falscher Typ: TypeError, bevor ein Versuch zählt
+        (
+            clean_name(name),
+            clean_password(password),
+        )  # Eingabefehler vor der Prüfung melden
         key = _target(client)
         self.throttle.attempt(key)
         with self._refund_if_unchecked(key):
             stored = self.store.setting(EMERGENCY_KEY)
-            valid = verify_secret(token, stored)
+            valid = len(token) <= MAX_TOKEN and verify_secret(token, stored)
         if not valid:
             LOG.warning("Falscher Notfall-Token von %s", client)
             raise AuthError("Notfall-Token falsch")
@@ -443,11 +453,12 @@ class Auth:
     def _save_admin(self, name, pw):
         """Unter dem Lock: Konto anlegen oder zurücksetzen → Name."""
         account = self.store.account(name)
-        if account is None:
-            self.store.add_account(name, ADMIN, pw, self._now())
-            return name
-        self.store.set_password(account["name"], pw, role=ADMIN)
-        return account["name"]
+        if account is not None and self.store.set_password(
+            account["name"], pw, role=ADMIN
+        ):
+            return account["name"]
+        self.store.add_account(name, ADMIN, pw, self._now())  # fehlt oder eben gelöscht
+        return name
 
     # ------------------------------------------------------------ intern
 

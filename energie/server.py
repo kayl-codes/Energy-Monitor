@@ -931,7 +931,9 @@ def make_handler(app, static_dir):
             port = self.server.server_address[1]
             session = read_session(self.headers, port)
             try:
-                user = app.auth.user_for(session)
+                # die Lebenszeichen-Abfrage braucht keine Sitzung: kein Datenbankzugriff
+                is_health = method == "GET" and path == "/api/health"
+                user = None if is_health else app.auth.user_for(session)
             except sqlite3.Error as exc:
                 return self._database_error(exc)
             denied = refusal(method, path, user)

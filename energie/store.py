@@ -249,7 +249,8 @@ class Store:
         """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
 
         Mit `expected` nur, solange das Konto noch dieses gespeicherte Passwort hat (auch gegen
-        einen anderen Prozess, etwa den Reset auf dem Server) → False, wenn nichts geändert wurde.
+        einen anderen Prozess, etwa den Reset auf dem Server). → False, wenn nichts geändert wurde
+        (auch wenn es das Konto nicht mehr gibt).
         """
         sql = "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?"
         args = [pw, role, name]
@@ -257,8 +258,10 @@ class Store:
             sql += " AND pw = ?"
             args.append(expected)
         with self._lock, self._db:
-            if self._db.execute(sql, args).rowcount == 0 and expected is not None:
-                return False
+            if self._db.execute(sql, args).rowcount == 0:
+                return (
+                    False  # kein solches Konto (oder anderes Passwort bei `expected`)
+                )
             self._db.execute(
                 "DELETE FROM session WHERE account = ? AND key != ?", (name, keep)
             )

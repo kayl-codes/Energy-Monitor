@@ -98,6 +98,14 @@ class SecretTest(unittest.TestCase):
         ):
             self.assertFalse(verify_secret(PW, hash_secret_fixed()))
 
+    def test_extreme_stored_cost_parameters_are_refused_before_scrypt(self):
+        with (
+            mock.patch("energie.auth.hashlib.scrypt") as scrypt,
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertFalse(verify_secret(PW, "scrypt$1048576$8$1$QQ==$QQ=="))
+        scrypt.assert_not_called()
+
     def test_unusable_stored_hash_is_logged(self):
         for stored in (
             "abc",
@@ -168,6 +176,44 @@ class SetupAndLoginTest(StoreCase):
             with self.assertRaises(TypeError):
                 self.auth.setup(name, password)
         self.assertTrue(self.auth.setup_required())
+
+    def test_oversized_token_is_refused_without_a_hash_check(self):
+        _session, token = self.admin()
+        with (
+            mock.patch("energie.auth.hashlib.scrypt") as scrypt,
+            self.assertRaisesRegex(AuthError, "falsch"),
+        ):
+            self.auth.emergency_reset("A" * 100_000, "Chef", NEW_PW, HERE)
+        scrypt.assert_not_called()
+        self.assertTrue(self.auth.emergency_reset(token, "Chef", NEW_PW, HERE))
+
+    def test_input_errors_are_reported_before_the_credentials_are_checked(self):
+        _session, _token = self.admin()
+        with self.assertRaises(TypeError):
+            self.auth.emergency_reset("falsch", 123, NEW_PW, HERE)
+        with self.assertRaises(ValueError):
+            self.auth.emergency_reset("falsch", "Chef", "kurz", HERE)
+        with self.assertRaises(ValueError):
+            self.auth.change_password("Chef", "falsch-000", "kurz", "s", HERE)
+        self.assertEqual(self.auth.throttle._tries, {})
+
+    def test_reset_creates_the_account_when_it_was_deleted_in_the_gap(self):
+        self.admin()
+        self.auth.add_user("Gast", USER, PW)
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)  # eigener Lock
+        real = self.store.account
+        calls = []
+
+        def account_then_delete(name):
+            found = real(name)
+            if not calls:
+                calls.append(name)
+                other.delete_user("Gast", "Chef")
+            return found
+
+        with mock.patch.object(self.store, "account", side_effect=account_then_delete):
+            self.assertEqual(self.auth.make_admin("Gast", NEW_PW), "Gast")
+        self.assertEqual(self.store.account("Gast")["role"], ADMIN)
 
     def test_oversized_password_is_refused_without_a_hash_check(self):
         self.admin()
@@ -1103,6 +1149,14 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(status, 400, answer)
         self.assertIn("Text", answer["error"])
         self.assertEqual(self.app.auth.throttle._tries, {})
+
+    def test_health_answers_without_touching_the_database(self):
+        with mock.patch.object(
+            self.app.auth.store, "session_account", side_effect=sqlite3.Error("weg")
+        ):
+            cookie = f"{auth_http.cookie_name(self.port)}=irgendeine"
+            self.assertEqual(self.call("/api/health", cookie=cookie)[0], 200)
+            self.assertEqual(self.call("/api/summary", cookie=cookie)[0], 500)
 
     def test_same_site_post_reaches_its_route(self):
         status, answer, _cookie = self.call(
