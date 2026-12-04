@@ -652,16 +652,28 @@ class WatcherTest(TempDirTest):
         self.assertEqual(len(self.restarts), 1)
         self.assertIn("0.9.1", self.read("energie/about.py"))
 
-    def test_save_lock_is_released_after_a_failed_swap(self):
+    def test_save_lock_is_held_during_a_failed_swap_and_released_after_it(self):
         lock = self.watcher._save_lock = WatchedLock()
+        saver = threading.Thread(target=lambda: self.watcher.save({"rc": True}))
+        seen = {}
+
+        def failing_swap_with_a_save_waiting(*_args):
+            saver.start()
+            seen["waits"] = lock.contended.wait(5)
+            seen["saved_during_swap"] = self.store.json_setting(updater.SETTING_KEY, {})
+            raise InstallError("kaputt")
+
         with (
-            mock.patch("energie.updater.swap", side_effect=InstallError("kaputt")),
+            mock.patch("energie.updater.swap", failing_swap_with_a_save_waiting),
             self.assertLogs("energie", "ERROR"),
         ):
             status = self.watcher.run()
+        saver.join(5)
+        self.assertFalse(saver.is_alive(), "Sperre nach dem Fehler nicht freigegeben")
         self.assertEqual(status["error"], "kaputt")
-        self.watcher.save({"rc": True})  # hängt, wenn die Sperre noch gehalten wird
-        self.assertFalse(lock.contended.is_set())
+        self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
+        self.assertFalse(seen["saved_during_swap"].get("rc"))
+        self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {})["rc"])
 
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
