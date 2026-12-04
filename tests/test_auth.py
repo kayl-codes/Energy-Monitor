@@ -1399,7 +1399,13 @@ class RuleTest(unittest.TestCase):
         self.assertFalse(
             foreign("energymonitor.local:443", "https://energymonitor.local")
         )
-        # ein anderer Port oder ein anderes Schema bleibt eine andere Herkunft
+        # hinter einem TLS-Proxy spricht der Server HTTP, der Browser-Origin ist HTTPS:
+        # das Schema des Origin wird nicht gegen das der Serveranfrage verglichen
+        self.assertFalse(foreign("energymonitor.local", "https://energymonitor.local"))
+        self.assertFalse(
+            foreign("energymonitor.local:8097", "https://energymonitor.local:8097")
+        )
+        # ein anderer Port bleibt eine andere Herkunft, auch der Standardport eines anderen Schemas
         self.assertTrue(
             foreign("energymonitor.local:8097", "http://energymonitor.local")
         )

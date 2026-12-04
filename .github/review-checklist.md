@@ -57,12 +57,16 @@ Aus wiederkehrenden Funden der Bot-Reviews (PR #4), damit sie lokal auffallen:
   erste Versuch gesperrt wird.
 - Eine Zufallsquelle wird gemockt, und der Test verlangt ein Ergebnis aus genau diesen Bytes.
   Allein „zwei Aufrufe liefern Verschiedenes“ fängt `random` statt `secrets` nicht ab.
-- Zeitpunkte in Tests sind feste Werte weit in der Zukunft oder Vergangenheit, nicht „jetzt plus
-  etwas“: Sonst läuft der Test irgendwann ab oder hängt an der Uhr des Rechners.
+- Tests hängen nicht an der Uhr des Rechners: Zeitpunkte sind feste Werte weit in der Zukunft oder
+  Vergangenheit, nicht „jetzt plus etwas“, sonst läuft der Test irgendwann ab. Eine vom Test
+  geführte Uhr (eingespeist, fester Start, vom Test vorgerückt) ist erlaubt und der richtige Weg,
+  Fristgrenzen zu prüfen.
 - Tests und Prüfungen gegen `127.0.0.1` gehen am Proxy der Umgebung vorbei (Opener ohne Proxy
   bzw. `no_proxy`), sonst scheitern sie auf Rechnern mit gesetztem Proxy.
 - Vergleiche von Herkunft und Host (`Origin`, `Host`) ignorieren Groß-/Kleinschreibung und den
-  Standardport des Schemas; ein anderer Port oder ein anderes Schema bleibt fremd. Beides ist
-  getestet.
+  Standardport des Origin-Schemas; ein anderer Host oder Port bleibt fremd. Das Schema des Origin
+  entscheidet nur, welcher Standardport entfällt, und wird nie gegen das Schema der Serveranfrage
+  verglichen: Der Server spricht HTTP, hinter einem TLS-Proxy kommt der Origin mit HTTPS und ist
+  trotzdem nicht fremd. Beides ist getestet.
 - Zu jedem Test, der einen Fund absichert: Mutantenprobe. Die Quelle kurz so ändern, dass der
   Fehler wieder auftritt, und prüfen, dass der Test rot wird. Erst dann gilt er als wirksam.
