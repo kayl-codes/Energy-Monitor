@@ -309,10 +309,9 @@ class InstallTest(TempDirTest):
         def cancelled():
             raise RuntimeError("kaputt")
 
+        archive = self.archive(program("0.9.1"))
         with self.assertRaises(RuntimeError):
-            install(
-                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
-            )
+            install(archive, self.app, NEW_TAG, cancelled, None, lock)
         self.assertEqual((lock.taken, lock.held), (1, False))
         self.assertIn("0.9.0", self.read("energie/about.py"))
 
