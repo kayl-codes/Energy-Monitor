@@ -1,10 +1,10 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Prüfhelfer für tests/test_updater.py: Führt den echten Konstruktor der Einstellungsseite
 // (static/settings.js) in Node aus und meldet, was die Auswahl des Prüfintervalls bekommt.
-// Aufruf: node settings_page.mjs <settings.js-URL> <Intervall in s für showUpdate()>
+// Aufruf: node settings_page.mjs <settings.js-URL> <Intervall in s> … (je eines für showUpdate())
 // Kein DOM, keine Pakete: `document` ist nachgebaut, echt genug ist nur die Intervall-Auswahl.
 
-const [settingsUrl, shownInterval] = process.argv.slice(2);
+const [settingsUrl, ...intervals] = process.argv.slice(2);
 
 // Alles, was der Test nicht ansieht: jede Eigenschaft gibt es, jeder Aufruf geht.
 function placeholder(known = {}) {
@@ -59,11 +59,14 @@ globalThis.document = {
 const { Settings } = await import(settingsUrl);
 const settings = new Settings(() => {});
 const initial = select.value;
-settings.showUpdate({ enabled: false, repo: "", interval_s: Number(shownInterval), rc: false });
+const shown = intervals.map((interval) => {
+  settings.showUpdate({ enabled: false, repo: "", interval_s: Number(interval), rc: false });
+  return select.value;
+});
 console.log(
   JSON.stringify({
     options: select.children.map((o) => [o.tag, o.attrs.value, o.textContent]),
     initial,
-    shown: select.value,
+    shown,
   }),
 );

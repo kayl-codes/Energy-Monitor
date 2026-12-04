@@ -934,13 +934,14 @@ class WatcherTest(TempDirTest):
                 self.fail("node fehlt in der CI")
             self.skipTest("node fehlt (die CI führt den Test aus)")
         static = Path(__file__).resolve().parent.parent / "static"
-        shown = 900  # showUpdate() setzt das Intervall aus dem Status
+        # jedes akzeptierte Intervall muss showUpdate() aus dem Status übernehmen
+        saved = [str(sec) for sec in updater.CHECK_CHOICES_S]
         result = subprocess.run(
             [
                 node,
                 str(Path(__file__).resolve().parent / "js" / "settings_page.mjs"),
                 (static / "settings.js").as_uri(),
-                str(shown),
+                *saved,
             ],
             capture_output=True,
             encoding="utf-8",
@@ -963,7 +964,7 @@ class WatcherTest(TempDirTest):
         )  # Wert und Beschriftung der Liste kommen unverändert in der Auswahl an
         default = re.search(r"const DEFAULT_INTERVAL_S = (\d+);", source)[1]
         # erst vorbelegt, dann aus dem Status übernommen
-        self.assertEqual((page["initial"], page["shown"]), (default, str(shown)))
+        self.assertEqual((page["initial"], page["shown"]), (default, saved))
 
     def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
         def broken(*_args):
