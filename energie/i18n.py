@@ -24,6 +24,7 @@ USER_FIELDS = frozenset(
         "unit",
         "path",
         "entity",
+        "entities",  # Kennungen der Messwerte je Rolle: werden unverändert zurückgesendet
         "url",
         "address",
         "hostname",

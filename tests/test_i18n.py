@@ -27,6 +27,9 @@ from energie.server import App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
 
+# Anfragen an 127.0.0.1 gehen nie über einen Proxy aus der Umgebung
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
 GERMAN = re.compile(
@@ -302,9 +305,7 @@ class ServerCase(unittest.TestCase):
         return app, server.server_address[1]
 
     def get(self, port, path):
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}{path}", timeout=10
-        ) as resp:
+        with OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=10) as resp:
             return json.loads(resp.read())
 
 
@@ -562,7 +563,7 @@ class HttpErrorTest(ServerCase):
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=10) as resp:
+            with OPENER.open(request, timeout=10) as resp:
                 return resp.status, json.loads(resp.read())
         except urllib.error.HTTPError as err:
             with err:
@@ -648,6 +649,25 @@ class HttpErrorTest(ServerCase):
             ),
             (1, 2),
         )
+
+    def test_a_stopped_responder_is_started_again_even_with_the_same_name(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.mdns = mock.Mock(hostname="gleich", address=None)  # Start war gescheitert
+        app.save_system({"hostname": "gleich"})
+        app.mdns.rename.assert_called_once_with("gleich")
+        app.mdns.reset_mock()
+        app.mdns.address = "192.0.2.1"  # läuft: kein unnötiger Neustart
+        app.save_system({"hostname": "gleich"})
+        app.mdns.rename.assert_not_called()
+
+    def test_entity_ids_are_never_translated(self):
+        self.addCleanup(i18n.set_language, "de")
+        i18n.set_language("en")
+        payload = {"sources": {"pv": {"entities": ["Kreis", "Batterie"]}}}
+        self.assertEqual(i18n.translate(payload), payload)
 
     def test_a_failing_mdns_rename_keeps_the_saved_settings(self):
         self.addCleanup(i18n.set_language, "de")

@@ -423,4 +423,6 @@ export default {
   "Zurückspielen: Server beenden, eine Kopie über die Datenbankdatei legen, die Dateien mit": "Restoring: stop the server, put a copy over the database file, delete the files",
   "Dieser": "This",
   "Dieses": "This",
+  "geladen": "charged",
+  "entladen": "discharged",
 };

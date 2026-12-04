@@ -727,7 +727,11 @@ class App:
                 }
             )
             i18n.set_language(lang)
-            if self.mdns is not None and self.mdns.hostname != name:
+            # auch ohne Namenswechsel, solange der Responder keine Adresse hat: ein früher
+            # gescheiterter Start (Netz fehlte) wird beim nächsten Speichern neu versucht
+            if self.mdns is not None and (
+                self.mdns.hostname != name or self.mdns.address is None
+            ):
                 # Gespeichertes bleibt gültig; "running" in der Antwort zeigt den Rest
                 try:
                     self.mdns.rename(name)
