@@ -489,17 +489,19 @@ def skipped_tag(failed, repo):
 
 
 def _marker_keep(marker):
-    """Die geschützten Namen aus der Marke; ein beschädigter Eintrag schützt, was lesbar ist.
+    """Die geschützten Namen aus der Marke; ohne den Eintrag (0.9.1-rc1) keine.
 
     `install` schreibt eine Liste von Namen. Alles andere (von Hand geändert, abgeschnitten)
-    darf den Rückfall beim Start nicht abbrechen, sonst startet der Server nie wieder.
+    bricht den Rückfall ab: Der Rückfall löscht jeden Eintrag, der nicht geschützt ist, und ein
+    lückenhaft gelesener Schutz würde Daten mitlöschen. `startup_guard` meldet den Fehler und
+    startet die neue Fassung weiter.
     """
     keep = marker.get("keep")
-    if isinstance(keep, str):
-        return (keep,)
-    return (
-        tuple(n for n in keep if isinstance(n, str)) if isinstance(keep, list) else ()
-    )
+    if keep is None:
+        return ()
+    if not isinstance(keep, list) or not all(isinstance(n, str) for n in keep):
+        raise UpdateError("Update-Marke beschädigt: geschützte Pfade unlesbar")
+    return tuple(keep)
 
 
 def rollback(app_dir, reason):

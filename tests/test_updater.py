@@ -330,15 +330,13 @@ class DataSafetyTest(TempDirTest):
         """Der Fehler kommt erst im zweiten Teil: Neues liegt schon halb im Programmordner."""
         self.put(self.app, {"strom": "EIGENE DB"})
         real_move = shutil.move
-        into_app = []
+        failed = []
 
         def failing_move(src, dst):
-            if os.path.dirname(dst) == self.app and len(into_app) < 3:
-                into_app.append(src)
-                if (
-                    len(into_app) == 3
-                ):  # app.py, energie sind schon neu, static scheitert
-                    raise OSError("Platte voll")
+            # `static` kommt als Letztes an die Reihe: app.py und energie sind dann schon neu
+            if not failed and dst == os.path.join(self.app, "static"):
+                failed.append(src)
+                raise OSError("Platte voll")
             return real_move(src, dst)
 
         new = program("0.9.1", {"app.py": "# neu\n", "energie/new_only.py": "x"})
@@ -348,7 +346,7 @@ class DataSafetyTest(TempDirTest):
             self.assertRaises(InstallError),
         ):
             install(archive, self.app, NEW_TAG, keep={"strom"})
-        self.assertEqual(len(into_app), 3)
+        self.assertTrue(failed)
         self.assertEqual(self.read("app.py"), "import energie.about\n")
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertFalse(
@@ -361,26 +359,27 @@ class DataSafetyTest(TempDirTest):
     def assert_no_pending_update(self):
         self.assertFalse(os.path.exists(os.path.join(self.app, STATE_DIR, MARKER_FILE)))
 
-    def test_damaged_keep_in_the_marker_does_not_stop_the_rollback(self):
+    def test_damaged_keep_in_the_marker_deletes_nothing(self):
+        """Ein lückenhaft gelesener Schutz würde Daten unter eigenem Namen mitlöschen."""
         state = os.path.join(self.app, STATE_DIR)
-        backup = os.path.join(state, "backup")
-        for keep, survives in (
-            ("strom", True),  # ein String ist ein Name
-            (["strom", 7], True),  # lesbare Namen schützen weiter
-            (5, False),
-            ({"strom": 1}, False),
-        ):
+        os.makedirs(os.path.join(state, "backup"))
+        self.put(os.path.join(state, "backup"), {"app.py": "ALT"})
+        self.put(self.app, {"app.py": "NEU", "strom": "EIGENE DB"})
+        for keep in ("strom", ["strom", 7], 5, {"strom": 1}):
             with self.subTest(keep=keep):
-                os.makedirs(backup, exist_ok=True)
-                self.put(backup, {"app.py": "ALT"})
-                self.put(self.app, {"app.py": "NEU", "strom": "EIGENE DB"})
-                marker = {"from": "0.9.0", "to": NEW_TAG, "attempts": 3, "keep": keep}
+                marker = {
+                    "from": "0.9.0",
+                    "to": NEW_TAG,
+                    "attempts": updater.MAX_START_ATTEMPTS + 1,
+                    "keep": keep,
+                }
                 write_json(os.path.join(state, MARKER_FILE), marker)
-                self.assertTrue(startup_guard(self.app))
-                self.assertEqual(self.read("app.py"), "ALT")
-                self.assertEqual(
-                    os.path.exists(os.path.join(self.app, "strom")), survives
-                )
+                with self.assertLogs("energie", "ERROR"):
+                    self.assertFalse(startup_guard(self.app))  # kein Rückfall
+                self.assertEqual(self.read("app.py"), "NEU")
+                self.assertEqual(self.read("strom"), "EIGENE DB")
+                self.assertTrue(os.path.exists(os.path.join(state, MARKER_FILE)))
+                self.assertEqual(self.read(f"{STATE_DIR}/backup/app.py"), "ALT")
 
     def test_protected_names_skip_a_path_that_relpath_rejects(self):
         """Unter Windows wirft `relpath` bei einem anderen Laufwerk einen ValueError."""
