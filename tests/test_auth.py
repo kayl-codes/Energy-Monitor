@@ -2,6 +2,7 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import inspect
 import io
 import json
 import logging
@@ -31,6 +32,7 @@ from energie.auth import (
     SCRYPT_SLOT_COUNT,
     SCRYPT_SLOTS,
     SESSION_S,
+    SETUP_CODE_BYTES,
     USER,
     Auth,
     AuthError,
@@ -42,6 +44,7 @@ from energie.auth import (
     clean_password,
     hash_secret,
     new_emergency_token,
+    new_setup_code,
     normalize_token,
     verify_secret,
 )
@@ -168,7 +171,12 @@ class StoreCase(unittest.TestCase):
         )
 
     def admin(self):  # NOSONAR S5899: Hilfsmethode, die Unterklassen aufrufen
-        return self.auth.setup("Chef", PW)
+        return self.first_admin("Chef")
+
+    def first_admin(self, name, client=HERE, auth=None):  # NOSONAR S5899: Hilfsmethode
+        """Erstes Konto mit dem Einrichtungscode, den der Server ins Protokoll schreibt."""
+        auth = auth or self.auth
+        return auth.setup(name, PW, auth.setup_code, client)
 
     def assert_signed_in(self, session, name):  # NOSONAR S5899: Hilfsmethode
         """Die gelieferte Sitzung gilt wirklich und gehört zu diesem Konto."""
@@ -190,7 +198,110 @@ class SetupAndLoginTest(StoreCase):
         self.assertTrue(verify_secret(normalize_token(token), stored))
         self.assertNotIn(normalize_token(token), stored)
         with self.assertRaises(AuthError):
-            self.auth.setup("Zweiter", PW)
+            self.first_admin("Zweiter")
+
+    def test_setup_needs_the_code_from_the_server_log(self):
+        for wrong in (None, "", "AAAA-AAAA", "x" * 500):
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, wrong, HERE)
+        self.assertTrue(self.auth.setup_required())
+        self.assertIsNone(self.store.setting("auth_emergency"))
+        code = self.auth.setup_code
+        # Schreibweise, Bindestrich und Leerzeichen sind egal; das Konto entsteht
+        typed = f" {code.lower().replace('-', ' ')} "
+        session, _token = self.auth.setup("Chef", PW, typed, HERE)
+        self.assert_signed_in(session, "Chef")
+
+    def test_near_misses_of_the_code_are_refused(self):
+        code = self.auth.setup_code
+        other_last = "B" if code[-1] == "A" else "A"
+        flipped = f"{code[:-1]}{other_last}"
+        for wrong in (code[:-1], code[:4], code + "A", flipped):
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, wrong, HERE)
+        self.assert_signed_in(self.auth.setup("Chef", PW, code, HERE)[0], "Chef")
+
+    def test_finished_setup_answers_done_and_costs_no_attempt(self):
+        self.admin()
+        for _ in range(MAX_PER_CLIENT + 1):
+            with self.assertRaisesRegex(AuthError, "bereits"):
+                self.auth.setup("Zweiter", PW, "AAAA-AAAA", HERE)
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
+
+    def test_log_never_shows_the_code(self):
+        code = self.auth.setup_code
+        with self.assertLogs("energie", "INFO") as logged:
+            with self.assertRaises(AuthError):
+                self.auth.setup("Chef", PW, "ZZZZ-ZZZZ", HERE)
+            self.auth.setup("Chef", PW, code, HERE)
+        text = "\n".join(logged.output)
+        self.assertIn(HERE, text)
+        self.assertNotIn(code, text)
+        self.assertNotIn("ZZZZ", text)
+
+    def test_setup_code_comes_from_the_secure_source(self):
+        with mock.patch(
+            "energie.auth.secrets.token_bytes", return_value=bytes(5)
+        ) as source:
+            self.assertEqual(new_setup_code(), "AAAA-AAAA")
+        source.assert_called_once_with(SETUP_CODE_BYTES)
+
+    def test_setup_code_is_short_random_and_gone_after_setup(self):
+        code = self.auth.setup_code
+        self.assertRegex(code, r"^[A-Z2-7]{4}-[A-Z2-7]{4}$")
+        self.assertEqual(self.auth.setup_code, code)  # bleibt, bis es ein Konto gibt
+        self.assertNotEqual(code, new_setup_code())
+        self.admin()
+        self.assertIsNone(self.auth.setup_code)
+        # nach einem Neustart gibt es mit Konto keinen Code mehr
+        self.assertIsNone(Auth(self.store, Throttle()).setup_code)
+
+    def test_every_start_has_its_own_code(self):
+        codes = {Auth(self.store, Throttle()).setup_code for _ in range(5)}
+        self.assertEqual(len(codes), 5)
+
+    def test_guessing_the_setup_code_is_locked_out(self):
+        for _ in range(
+            MAX_FAILURES
+        ):  # bis zur Grenze zählt jeder Versuch nur als falsch
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, "AAAA-AAAA", HERE)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):  # jetzt auch der richtige
+            self.auth.setup("Chef", PW, self.auth.setup_code, HERE)
+        self.assertTrue(self.auth.setup_required())
+        self.assert_signed_in(self.first_admin("Chef", "192.168.1.6")[0], "Chef")
+
+    def test_database_error_while_reading_the_code_costs_no_attempt(self):
+        with mock.patch.object(
+            self.store, "accounts", side_effect=sqlite3.OperationalError("locked")
+        ):
+            for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
+                with self.assertRaises(sqlite3.Error):
+                    self.auth.setup("Chef", PW, "AAAA-AAAA", HERE)
+        self.assert_signed_in(self.admin()[0], "Chef")
+
+    def test_account_created_meanwhile_is_reported_as_done_and_costs_no_attempt(self):
+        code = self.auth.setup_code
+        real = self.auth.setup_required
+        calls = iter([True])  # die erste Prüfung sieht noch kein Konto
+        with mock.patch.object(
+            self.auth, "setup_required", side_effect=lambda: next(calls, real())
+        ):
+            self.store.create_first_admin(
+                ("Anderer", ADMIN, hash_secret(PW), 1.0),
+                ("x", "y"),
+                ("k", "Anderer", 9.0),
+            )
+            for _ in range(MAX_FAILURES + 1):
+                with self.assertRaisesRegex(AuthError, "bereits"):
+                    self.auth.setup("Chef", PW, code, HERE)
+        self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
+
+    def test_wrong_code_type_is_a_type_error_and_not_counted(self):
+        for _ in range(MAX_FAILURES + 1):
+            with self.assertRaises(TypeError):
+                self.auth.setup("Chef", PW, 12345678, HERE)
+        self.assert_signed_in(self.admin()[0], "Chef")
 
     def test_second_setup_loses_even_if_it_passed_the_check(self):
         self.admin()
@@ -199,20 +310,20 @@ class SetupAndLoginTest(StoreCase):
             mock.patch.object(other, "setup_required", return_value=True),
             self.assertRaisesRegex(AuthError, "bereits"),
         ):
-            other.setup("Zweiter", PW)
+            self.first_admin("Zweiter", auth=other)
         self.assertEqual([a["name"] for a in self.store.accounts()], ["Chef"])
 
     def test_invalid_input_creates_nothing(self):
         for name, password in (("", PW), ("a/b", PW), ("ok", "kurz"), ("ok", None)):
             with self.assertRaises(ValueError):
-                self.auth.setup(name, password)
+                self.auth.setup(name, password, self.auth.setup_code, HERE)
         self.assertTrue(self.auth.setup_required())
         self.assertIsNone(self.store.setting("auth_emergency"))
 
     def test_wrong_field_types_are_a_type_error_not_a_coerced_value(self):
         for name, password in ((123, PW), ("ok", 12345678), (["a"], PW)):
             with self.assertRaises(TypeError):
-                self.auth.setup(name, password)
+                self.auth.setup(name, password, self.auth.setup_code, HERE)
         self.assertTrue(self.auth.setup_required())
 
     def test_oversized_token_is_refused_without_a_hash_check(self):
@@ -1151,7 +1262,24 @@ class BusyTest(StoreCase):
                 call(*args)
 
 
+class AnnouncementTest(StoreCase):
+    def test_log_names_the_code_while_there_is_no_account(self):
+        with self.assertLogs("energie", "WARNING") as logged:
+            program.announce_setup(self.auth)
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn(self.auth.setup_code, logged.output[0])
+
+    def test_log_is_silent_once_an_account_exists(self):
+        self.admin()
+        with self.assertNoLogs("energie", "WARNING"):
+            program.announce_setup(self.auth)
+
+
 class CommandLineTest(unittest.TestCase):
+    def test_server_start_announces_the_setup_code(self):
+        # ohne diese Zeile im Protokoll käme niemand mehr an die Ersteinrichtung
+        self.assertIn("announce_setup(app.auth)", inspect.getsource(program.main))
+
     @staticmethod
     def config():
         return {"db_path": "daten/a.db", "channels": [], "default_price": 0.3}
@@ -1472,6 +1600,10 @@ class HttpTest(unittest.TestCase):
         is_json = found.get("Content-Type", "").startswith("application/json")
         return status, json.loads(raw) if is_json else raw, found.get("Set-Cookie")
 
+    def chef(self):
+        """Anfragetext der Ersteinrichtung mit dem Einrichtungscode aus dem Protokoll."""
+        return {"name": "Chef", "password": PW, "code": self.app.auth.setup_code}
+
     def signed_in(self, path, body):
         status, answer, cookie = self.call(path, body)
         self.assertEqual(status, 200, answer)
@@ -1493,7 +1625,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/system/restart", {})[0], 401)
 
     def test_update_health_check_works_with_password_protection(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.signed_in("/api/auth/setup", self.chef())
         loopback = {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
         with mock.patch.dict(os.environ, loopback):  # Proxy der Umgebung umgehen
             self.assertTrue(server_answers(self.port))
@@ -1514,7 +1646,7 @@ class HttpTest(unittest.TestCase):
                 return exc.code, exc.headers
 
     def test_no_answer_may_be_framed(self):
-        cookie, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        cookie, _ = self.signed_in("/api/auth/setup", self.chef())
         wrong = {"name": "Chef", "password": "falsch-000"}
         cases = (
             ("GET", "/", None, None, 200),
@@ -1537,9 +1669,7 @@ class HttpTest(unittest.TestCase):
             )
 
     def test_setup_cookie_roles_and_logout(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         self.assertIn("emergency_token", answer)
         self.assertTrue(admin.startswith(f"em_session_{self.port}="))
         not_set_up = ("/api/backup", "/api/update")  # hier nicht eingerichtet: 400
@@ -1593,9 +1723,7 @@ class HttpTest(unittest.TestCase):
     )
 
     def two_accounts(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         new_user = {"name": "Gast", "role": USER, "password": PW}
         self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
         guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
@@ -1628,9 +1756,7 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(status, 200, path)
 
     def test_setup_works_only_once_over_http(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         self.assertIn("emergency_token", answer)
         second = {"name": "Zweiter", "password": PW}
         for cookie in (None, admin):
@@ -1670,7 +1796,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/connectors", cookie=cookie)[0], 200)
 
     def test_cookie_is_hidden_from_scripts_and_other_sites(self):
-        _s, _a, cookie = self.call("/api/auth/setup", {"name": "Chef", "password": PW})
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef())
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
         self.assertIn(f"Max-Age={SESSION_S}", cookie)
@@ -1687,7 +1813,7 @@ class HttpTest(unittest.TestCase):
             self.assertIn("Path=/", cookie, path)
 
     def test_wrong_password_is_refused_without_cookie(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.signed_in("/api/auth/setup", self.chef())
         status, answer, cookie = self.call(
             "/api/auth/login", {"name": "Chef", "password": "falsch-000"}
         )
@@ -1725,7 +1851,7 @@ class HttpTest(unittest.TestCase):
         self.assertIn(
             "UNIQUE constraint", "\n".join(logs.output)
         )  # Einzelheiten im Log
-        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _a = self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch.object(
                 self.app.collector,
@@ -1739,7 +1865,7 @@ class HttpTest(unittest.TestCase):
         self.assertIn("interne Pfade", "\n".join(logs.output))
 
     def test_scrypt_failure_over_http_is_an_internal_error_not_a_bad_request(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch(
                 "energie.auth.hashlib.scrypt", side_effect=ValueError("OpenSSL maxmem")
@@ -1752,7 +1878,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((status, answer["error"], cookie), (500, INTERNAL_ERROR, None))
 
     def test_key_and_type_errors_of_a_route_reach_the_log(self):
-        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _a = self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch.object(
                 self.app.collector, "snapshot", side_effect=KeyError("x")
@@ -1771,10 +1897,49 @@ class HttpTest(unittest.TestCase):
         )
         self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
 
+    def test_setup_over_http_needs_the_code_and_never_shows_it(self):
+        code = self.app.auth.setup_code
+        self.assertNotIn(code.encode(), json.dumps(self.call("/api/auth")[1]).encode())
+        body = self.chef()
+        for sent in (None, "", "AAAA-AAAA"):
+            status, answer, cookie = self.call("/api/auth/setup", body | {"code": sent})
+            self.assertEqual(status, 403, answer)
+            self.assertIn("Einrichtungscode", answer["error"])
+            self.assertNotIn(code, json.dumps(answer))
+            self.assertIsNone(cookie)
+        self.assertTrue(self.app.auth.setup_required())
+        status, answer, cookie = self.call("/api/auth/setup", body)
+        self.assertEqual(status, 200, answer)
+        self.assertIn("emergency_token", answer)
+        self.assertIsNotNone(cookie)
+
+    def test_setup_over_http_is_locked_per_client_and_names_it(self):
+        body = self.chef()
+        for _ in range(MAX_FAILURES):
+            self.assertEqual(
+                self.call("/api/auth/setup", body | {"code": "AAAA-AAAA"})[0], 403
+            )
+        status, answer, _c = self.call("/api/auth/setup", body)
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", answer["error"])
+        self.assertTrue(self.app.auth.setup_required())
+        with mock.patch.object(self.app.auth, "setup") as setup:
+            setup.side_effect = AuthError("x")
+            self.call("/api/auth/setup", body)
+        self.assertEqual(setup.call_args.args[3], "127.0.0.1")
+
+    def test_finished_setup_answers_done_over_http(self):
+        self.signed_in("/api/auth/setup", self.chef())
+        status, answer, _c = self.call(
+            "/api/auth/setup", {"name": "Zweiter", "password": PW, "code": "AAAA-AAAA"}
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("bereits", answer["error"])
+
     def test_same_site_post_reaches_its_route(self):
         status, answer, _cookie = self.call(
             "/api/auth/setup",
-            {"name": "Chef", "password": PW},
+            self.chef(),
             headers={"Origin": f"http://127.0.0.1:{self.port}"},
         )
         self.assertEqual(status, 200, answer)
@@ -1801,7 +1966,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/ingest", good)[0], 200)
 
     def test_foreign_cookies_of_the_same_host_do_not_log_out(self):
-        admin, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _ = self.signed_in("/api/auth/setup", self.chef())
         cookies = f'x=hello world; a={{"b":1}}; bad@key=1; {admin}'
         self.assertEqual(self.call("/api/summary", cookie=cookies)[0], 200)
 

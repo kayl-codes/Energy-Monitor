@@ -141,6 +141,17 @@ def not_reset(exc):
     )
 
 
+def announce_setup(auth):
+    """Ohne Konto steht der Einrichtungscode im Protokoll: nur wer den Server lesen kann,
+    richtet ihn ein, nicht der erste Besucher im Netz."""
+    if code := auth.setup_code:
+        LOG.warning(
+            "Es gibt noch kein Konto. Einrichtungscode für die Ersteinrichtung "
+            "im Browser: %s (gilt bis zum nächsten Start)",
+            code,
+        )
+
+
 def reset_command(config_path, cfg, name):
     """`--reset-password`: vorhandene Datenbank prüfen, öffnen und das Passwort setzen."""
     require_database(config_path, cfg["db_path"])
@@ -245,6 +256,7 @@ def main():
         store.json_setting("system", {}).get("hostname", DEFAULT_HOSTNAME)
     )
     app = App(store, collector, cfg, alarms, notifier, backup, mdns)
+    announce_setup(app.auth)
     ReportScheduler(app, notifier, store).start()
     BackupScheduler(backup).start()
     mdns.start()

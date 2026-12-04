@@ -23,8 +23,13 @@ Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf wird das Admin-Kont
 
 Ohne Anmeldung zeigt die Seite keine Daten.
 
-- **Ersteinrichtung:** Wer die Seite zuerst aufruft, legt das Admin-Konto an. Nach der Installation
-  (oder nach dem Update auf die erste Version mit Anmeldung) also gleich selbst aufrufen.
+- **Ersteinrichtung:** Solange es kein Konto gibt, schreibt der Server beim Start einen
+  **Einrichtungscode** (Form `ABCD-EFGH`) ins Protokoll: in der Konsole, bei der Linux-VM mit
+  `journalctl -u energie`. Ohne ihn legt die Seite kein Konto an, damit nicht der erste Besucher im
+  Netz zum Administrator wird. Er gilt bis zum nächsten Start und ist nach der Einrichtung
+  wertlos. Nach der Installation (oder nach dem Update auf die erste Version mit Anmeldung) also
+  gleich Seite und Protokoll aufrufen. Ohne Zugriff auf das Protokoll legt
+  `python app.py --reset-password NAME` das erste Admin-Konto direkt auf dem Server an.
 - **Berechtigungsstufen:** *Administrator* darf alles. *Benutzer* sieht Übersicht, Verlauf, Gruppen,
   Phasen, Kreise und Alarme, kann exportieren, die Auswahl der Diagrammreihen speichern (gilt für
   alle) und das eigene Passwort ändern. Konten verwaltet der Administrator unter

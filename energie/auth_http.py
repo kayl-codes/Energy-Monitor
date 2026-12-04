@@ -139,8 +139,10 @@ class AuthApi:
             "user": ctx["user"],
         }, None
 
-    def setup(self, data, _ctx):
-        session, token = self.auth.setup(data.get("name"), data.get("password"))
+    def setup(self, data, ctx):
+        session, token = self.auth.setup(
+            data.get("name"), data.get("password"), data.get("code"), ctx["client"]
+        )
         return {"ok": True, "emergency_token": token}, session
 
     def login(self, data, ctx):

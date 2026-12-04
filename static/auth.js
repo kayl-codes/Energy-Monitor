@@ -69,7 +69,7 @@ async function enter() {
 
 function bindGate() {
   onSubmit($("gate-setup"), async (form) => {
-    const data = { name: form.account.value, password: repeated(form) };
+    const data = { name: form.account.value, password: repeated(form), code: form.code.value };
     showToken((await api("/api/auth/setup", data)).emergency_token);
   });
   onSubmit($("gate-login"), async (form) => {
