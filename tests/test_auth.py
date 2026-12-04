@@ -1350,8 +1350,9 @@ class CommandLineTest(unittest.TestCase):
         self.order.announce.assert_called_once_with(self.order.App.return_value.auth)
 
     def test_failed_bind_announces_no_setup_code(self):
+        occupied = OSError("Port belegt")
         with self.assertRaises(OSError):
-            self.start_server(OSError("Port belegt"))
+            self.start_server(occupied)
         self.assertEqual(self.announce_and_bind_calls(), ["bind"])
 
     @staticmethod
