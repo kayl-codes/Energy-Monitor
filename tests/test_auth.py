@@ -13,7 +13,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import app as program
@@ -1517,13 +1517,34 @@ class HttpTest(unittest.TestCase):
         self.assertTrue(server_answers(self.port))
 
     def test_update_health_check_ignores_a_proxy_in_the_environment(self):
-        # ein toter Proxy darf die Prüfung nicht scheitern lassen: sonst rollt der Updater zurück
-        dead = {
-            name: "http://127.0.0.1:9"
-            for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+        # ein Proxy der Umgebung erreicht den Loopback nicht: ginge die Prüfung dorthin, gälte
+        # der Server als tot und der Updater rollte ohne Grund zurück
+        asked = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_error(500)
+
+            def log_message(self, *args):
+                pass
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        env = {
+            name: f"http://127.0.0.1:{proxy.server_port}"
+            for name in ("http_proxy", "HTTP_PROXY")
         }
-        with mock.patch.dict(os.environ, dead):
+        # urlopen baut seinen Standard-Opener einmal je Prozess: frisch bauen lassen, sonst
+        # hinge das Ergebnis davon ab, ob davor schon ein Test urlopen benutzt hat
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(urllib.request, "_opener", None),
+        ):
             self.assertTrue(server_answers(self.port))
+        self.assertEqual(asked, [])
 
     def answer_headers(self, method, path, cookie=None, body=None):
         """(Status, Kopfzeilen der Antwort)"""
