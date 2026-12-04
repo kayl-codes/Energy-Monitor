@@ -23,6 +23,7 @@ from energie.updater import (
     MARKER_FILE,
     STATE_DIR,
     InstallError,
+    InternalUpdateError,
     UpdateError,
     UpdateWatcher,
     clean_repo,
@@ -157,6 +158,21 @@ class TempDirTest(unittest.TestCase):
         return path
 
 
+class RecordingLock:
+    """Sperre, die festhält, ob sie gerade gehalten wird und wie oft sie genommen wurde."""
+
+    def __init__(self):
+        self.held = False
+        self.taken = 0
+
+    def __enter__(self):
+        self.held = True
+        self.taken += 1
+
+    def __exit__(self, *_exc):
+        self.held = False
+
+
 class InstallTest(TempDirTest):
     def test_install_swaps_program_and_keeps_data_and_config(self):
         install(self.archive(program(NEW_TAG.lstrip("v"))), self.app, NEW_TAG)
@@ -241,6 +257,64 @@ class InstallTest(TempDirTest):
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
         self.assertEqual(self.read("data/energie.db"), "DB")
+
+    def test_lock_covers_the_cancel_check_and_the_swap_but_not_the_validation(self):
+        lock, held = RecordingLock(), {}
+        real_validate, real_swap = updater.validate, updater.swap
+
+        def validate_spy(*args):
+            held["validate"] = lock.held
+            return real_validate(*args)
+
+        def cancelled():
+            held["cancelled"] = lock.held
+            return False
+
+        def swap_spy(*args):
+            held["swap"] = lock.held
+            real_swap(*args)
+
+        with (
+            mock.patch("energie.updater.validate", validate_spy),
+            mock.patch("energie.updater.swap", swap_spy),
+        ):
+            done = install(
+                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
+            )
+        self.assertTrue(done)
+        self.assertEqual(held, {"validate": False, "cancelled": True, "swap": True})
+        self.assertEqual((lock.taken, lock.held), (1, False))
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_cancelled_install_keeps_the_old_version_and_releases_the_lock(self):
+        lock, held = RecordingLock(), {}
+
+        def cancelled():
+            held["cancelled"] = lock.held
+            return True
+
+        with mock.patch("energie.updater.swap") as swap:
+            done = install(
+                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
+            )
+        self.assertFalse(done)
+        self.assertEqual((held, lock.taken, lock.held), ({"cancelled": True}, 1, False))
+        swap.assert_not_called()
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertFalse(os.path.exists(os.path.join(self.app, STATE_DIR, MARKER_FILE)))
+
+    def test_lock_is_released_when_the_cancel_check_raises(self):
+        lock = RecordingLock()
+
+        def cancelled():
+            raise RuntimeError("kaputt")
+
+        with self.assertRaises(RuntimeError):
+            install(
+                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
+            )
+        self.assertEqual((lock.taken, lock.held), (1, False))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
 
     def test_validate_returns_without_pycache_left(self):
         tree = os.path.join(self.tmp, "tree")
@@ -332,6 +406,8 @@ class WatcherTest(TempDirTest):
         self.watcher = UpdateWatcher(
             self.store, self.app, lambda: self.restarts.append(1), lambda: self.healthy
         )
+        # Nimmt ein Code-Pfad die Sperre doppelt, schlägt der Test nach 10 s fehl, statt zu hängen
+        self.watcher._save_lock = WatchedLock()
         self.watcher.save(
             {"enabled": True, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
         )
@@ -629,9 +705,11 @@ class WatcherTest(TempDirTest):
         self.assertEqual((status["pending"], status["latest"]), (True, None))
 
     def test_save_waits_for_the_file_swap_of_the_installation(self):
-        lock = self.watcher._save_lock = WatchedLock()
+        lock = self.watcher._save_lock
         real_swap = updater.swap
-        saver = threading.Thread(target=lambda: self.watcher.save({"rc": True}))
+        saver = threading.Thread(
+            target=lambda: self.watcher.save({"rc": True}), daemon=True
+        )
         seen = {}
 
         def swap_with_a_save_waiting(*args):
@@ -653,7 +731,7 @@ class WatcherTest(TempDirTest):
         self.assertIn("0.9.1", self.read("energie/about.py"))
 
     def test_save_lock_is_held_during_a_failed_swap_and_released_after_it(self):
-        lock = self.watcher._save_lock = WatchedLock()
+        lock = self.watcher._save_lock
         saver = threading.Thread(
             target=lambda: self.watcher.save({"rc": True}), daemon=True
         )
@@ -679,7 +757,7 @@ class WatcherTest(TempDirTest):
 
     def read_during_a_save(self, data, read):
         """Ergebnis von `read()`, aufgerufen nach dem Schreiben, aber vor dem Zählen."""
-        lock = self.watcher._save_lock = WatchedLock()
+        lock = self.watcher._save_lock
         real_set = self.store.set_json_setting
         answers = []
         reader = threading.Thread(target=lambda: answers.append(read()))
@@ -776,7 +854,7 @@ class WatcherTest(TempDirTest):
         self.assertTrue(self.watcher.status()["rc"])
 
     def test_overlapping_saves_do_not_overwrite_each_other(self):
-        lock = self.watcher._save_lock = WatchedLock()
+        lock = self.watcher._save_lock
         real_set = self.store.set_json_setting
         other = threading.Thread(target=self.watcher.save, args=({"rc": True},))
 
@@ -813,7 +891,7 @@ class WatcherTest(TempDirTest):
         with (
             failing,
             self.assertLogs("energie", "ERROR"),
-            self.assertRaises(UpdateError),
+            self.assertRaises(InternalUpdateError),
         ):
             self.watcher.run()
         self.assertIsNone(self.watcher.status()["error"])
@@ -870,11 +948,12 @@ class WatcherTest(TempDirTest):
         default = int(re.search(r"const DEFAULT_INTERVAL_S = (\d+);", source)[1])
         self.assertIn(default, offered)  # sonst bliebe die Auswahl anfangs leer
 
-    @unittest.skipIf(
-        shutil.which("node") is None, "node fehlt (die CI führt den Test aus)"
-    )
     def test_page_builds_one_option_per_accepted_interval(self):
         node = shutil.which("node")
+        if node is None:
+            if os.environ.get("CI"):  # dort ist ein Überspringen ein verstecktes Loch
+                self.fail("node fehlt in der CI")
+            self.skipTest("node fehlt (die CI führt den Test aus)")
         static = Path(__file__).resolve().parent.parent / "static"
         result = subprocess.run(
             [
