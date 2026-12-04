@@ -489,16 +489,16 @@ def skipped_tag(failed, repo):
 
 
 def _marker_keep(marker):
-    """Die geschützten Namen aus der Marke; ohne den Eintrag (0.9.1-rc1) keine.
+    """Die geschützten Namen aus der Marke; fehlt der Eintrag ganz (0.9.1-rc1), keine.
 
-    `install` schreibt eine Liste von Namen. Alles andere (von Hand geändert, abgeschnitten)
-    bricht den Rückfall ab: Der Rückfall löscht jeden Eintrag, der nicht geschützt ist, und ein
-    lückenhaft gelesener Schutz würde Daten mitlöschen. `startup_guard` meldet den Fehler und
-    startet die neue Fassung weiter.
+    `install` schreibt eine Liste von Namen. Alles andere, auch ein vorhandenes `null` (von Hand
+    geändert, abgeschnitten), bricht den Rückfall ab: Der Rückfall löscht jeden Eintrag, der nicht
+    geschützt ist, und ein lückenhaft gelesener Schutz würde Daten mitlöschen. `startup_guard`
+    meldet den Fehler und startet die neue Fassung weiter.
     """
-    keep = marker.get("keep")
-    if keep is None:
+    if "keep" not in marker:
         return ()
+    keep = marker["keep"]
     if not isinstance(keep, list) or not all(isinstance(n, str) for n in keep):
         raise UpdateError("Update-Marke beschädigt: geschützte Pfade unlesbar")
     return tuple(keep)

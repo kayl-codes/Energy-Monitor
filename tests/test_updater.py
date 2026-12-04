@@ -265,13 +265,14 @@ class DataSafetyTest(TempDirTest):
         state = os.path.join(self.app, STATE_DIR)
         backup = os.path.join(state, "backup")
         os.makedirs(backup)
-        self.put(backup, {"energie.db": "ALT"})
-        self.put(self.app, {"energie.db": "NEU"})
+        self.put(backup, {"energie.db": "ALT", "app.py": "ALTES PROGRAMM"})
+        self.put(self.app, {"energie.db": "NEU", "app.py": "NEUES PROGRAMM"})
         write_json(
             os.path.join(state, MARKER_FILE),
             {"from": "0.9.0", "to": NEW_TAG, "attempts": 3},
         )
         self.assertTrue(startup_guard(self.app))
+        self.assertEqual(self.read("app.py"), "ALTES PROGRAMM")  # der Rückfall lief
         self.assertEqual(self.read("energie.db"), "NEU")
         self.assertEqual(self.read(f"{STATE_DIR}/backup/energie.db"), "ALT")
 
@@ -365,7 +366,7 @@ class DataSafetyTest(TempDirTest):
         os.makedirs(os.path.join(state, "backup"))
         self.put(os.path.join(state, "backup"), {"app.py": "ALT"})
         self.put(self.app, {"app.py": "NEU", "strom": "EIGENE DB"})
-        for keep in ("strom", ["strom", 7], 5, {"strom": 1}):
+        for keep in ("strom", ["strom", 7], 5, {"strom": 1}, None):  # None: `null`
             with self.subTest(keep=keep):
                 marker = {
                     "from": "0.9.0",
