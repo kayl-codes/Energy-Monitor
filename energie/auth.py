@@ -33,6 +33,7 @@ TOKEN_BYTES = 20
 TOKEN_GROUP = 4
 MAX_TOKEN = 64  # der erzeugte Token hat 32 Zeichen; Längeres kann nie passen
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
+SALT_BYTES, DIGEST_BYTES = 16, 64  # DIGEST_BYTES: Standardlänge von hashlib.scrypt
 MAX_FAILURES = 5
 MAX_PER_CLIENT = 20  # über alle Namen einer Gegenstelle (Durchprobieren vieler Konten)
 LOCK_S = 300
@@ -89,7 +90,7 @@ def _derive(secret, salt, n, r, p):
 
 
 def hash_secret(secret):
-    salt = secrets.token_bytes(16)
+    salt = secrets.token_bytes(SALT_BYTES)
     digest = _derive(secret, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
     return f"{HASH_KIND}${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${_b64(salt)}${_b64(digest)}"
 
@@ -111,6 +112,8 @@ def verify_secret(secret, stored):
             )  # kein beliebiger Aufwand
         expected = base64.b64decode(digest)
         salt = base64.b64decode(salt)
+        if (len(salt), len(expected)) != (SALT_BYTES, DIGEST_BYTES):
+            raise ValueError("unerwartete Länge von Salz oder Prüfsumme")
     except (
         ValueError,
         OverflowError,
@@ -211,7 +214,8 @@ class Throttle:
             for entry, limit in wanted:  # erst alle prüfen, dann zählen
                 count, last = self._current(entry, now)
                 if count >= limit:
-                    LOG.warning("Anmeldung gesperrt für %r", entry)
+                    # nur die Gegenstelle: der Name im Schlüssel kann ein Passwort sein
+                    LOG.warning("Anmeldung gesperrt für Gegenstelle %s", entry[0])
                     minutes = int((LOCK_S - (now - last)) // 60) + 1
                     raise AuthError(
                         f"Zu viele Fehlversuche, bitte {minutes} min warten"
@@ -302,6 +306,9 @@ class Auth:
         self.throttle = throttle or Throttle()
         self.clock = clock
         self._lock = threading.Lock()  # Konten ändern: Prüfen und Schreiben zusammen
+        # jetzt statt bei der ersten Anmeldung (sonst verrät die Zeit ein Konto); scheitert
+        # scrypt hier, startet der Server nicht, statt später jede Anmeldung abzulehnen
+        _dummy_hash()
 
     def setup_required(self):
         return not self.store.accounts()

@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import http.client
 import io
@@ -65,7 +66,9 @@ def setUpModule():
 
 
 def hash_secret_fixed():
-    return "scrypt$16384$8$1$QQ==$QQ=="
+    """Gültig aufgebaut (Parameter und Längen), aber kein echter Hash."""
+    salt, digest = (base64.b64encode(bytes(n)).decode() for n in (16, 64))
+    return f"scrypt$16384$8$1${salt}${digest}"
 
 
 class SecretTest(unittest.TestCase):
@@ -492,6 +495,29 @@ class SetupAndLoginTest(StoreCase):
         self.auth.login("Chef", PW, HERE)  # nicht gesperrt
         self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
 
+    def test_lock_log_names_the_client_not_the_typed_name(self):
+        throttle = Throttle(clock=lambda: 0.0)
+        key = _target(HERE, "MeinPasswort123")
+        for _ in range(MAX_FAILURES):
+            throttle.attempt(key)
+        with (
+            self.assertLogs("energie", "WARNING") as logs,
+            self.assertRaises(AuthError),
+        ):
+            throttle.attempt(key)
+        written = " ".join(
+            logs.output
+        ).casefold()  # der Schlüssel enthält den Namen klein
+        self.assertNotIn("passwort", written)
+        self.assertNotIn("name:", written)
+        self.assertIn(HERE, written)
+
+    def test_hash_with_unexpected_lengths_is_unusable_not_a_server_error(self):
+        salt = base64.b64encode(bytes(3)).decode()
+        digest = base64.b64encode(bytes(64)).decode()
+        with self.assertLogs("energie", "ERROR"):
+            self.assertFalse(verify_secret(PW, f"scrypt$16384$8$1${salt}${digest}"))
+
     def test_refund_takes_back_an_unchecked_attempt(self):
         throttle = Throttle(clock=lambda: 0.0)
         key = (HERE, "name:chef")
@@ -672,6 +698,7 @@ class AccountTest(StoreCase):
             answers = iter(pair)
             with self.assertRaises(SystemExit):
                 reset_password(self.store, "Gast", ask=lambda _p, a=answers: next(a))
+        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))  # unverändert
 
 
 class FoldTest(StoreCase):
@@ -1192,7 +1219,11 @@ class HttpTest(unittest.TestCase):
         )
         self.assertIn("emergency_token", answer)
         self.assertTrue(admin.startswith(f"em_session_{self.port}="))
-        for path in self.ADMIN_ONLY_GET:  # 400: Backup ist hier nicht eingerichtet
+        not_set_up = ("/api/backup", "/api/update")  # hier nicht eingerichtet: 400
+        for path in self.ADMIN_ONLY_GET:
+            if path not in not_set_up:
+                self.assertEqual(self.call(path, cookie=admin)[0], 200, path)
+        for path in not_set_up:
             self.assertIn(self.call(path, cookie=admin)[0], (200, 400), path)
         for path in ("/api/summary", "/api/export.csv"):
             self.assertEqual(self.call(path, cookie=admin)[0], 200, path)
