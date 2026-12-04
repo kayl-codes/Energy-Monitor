@@ -1080,7 +1080,10 @@ class ConditionalWriteTest(StoreCase):
         self.assertEqual(os.listdir(folder), ["kopie.db"])
 
     def test_backups_carry_no_sessions(self):
-        self.assertTrue(self.store.add_session("s1", "Gast", self.now, self.old))
+        # weit in der Zukunft: nur ein Entfernen aller Sitzungen besteht den Test,
+        # nicht eines, das bloß die abgelaufenen löscht
+        future = 4_000_000_000
+        self.assertTrue(self.store.add_session("s1", "Gast", future, self.old))
         copy = os.path.join(self.tmp.name, "kopie.db")
         self.store.backup_to(copy)
         db = sqlite3.connect(copy)
@@ -1149,6 +1152,10 @@ class BusyTest(StoreCase):
 
 
 class CommandLineTest(unittest.TestCase):
+    @staticmethod
+    def config():
+        return {"db_path": "daten/a.db", "channels": [], "default_price": 0.3}
+
     def test_reset_password_neither_runs_the_update_guard_nor_starts_the_server(self):
         argv = ["app.py", "--reset-password", "Chef"]
         with (
@@ -1156,7 +1163,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(program.logging, "basicConfig"),
             mock.patch.object(program, "startup_guard") as guard,
             mock.patch.object(program, "respawn", side_effect=AssertionError),
-            mock.patch.object(program, "load_config"),
+            mock.patch.object(program, "load_config", return_value=self.config()),
             mock.patch.object(program, "require_database") as required,
             mock.patch.object(program, "Store") as store,
             mock.patch.object(program, "reset_password") as reset,
@@ -1166,7 +1173,9 @@ class CommandLineTest(unittest.TestCase):
         guard.assert_not_called()
         connectors.assert_not_called()
         reset.assert_called_once_with(store.return_value, "Chef")
-        required.assert_called_once()
+        # geprüft und geöffnet wird dieselbe Datenbank
+        required.assert_called_once_with(mock.ANY, "daten/a.db")
+        store.assert_called_once_with("daten/a.db", [], 0.3)
 
     def run_main(self, argv, opening=None):
         """main() mit Attrappen; liefert die Reihenfolge der Aufrufe von Prüfung und Store."""
@@ -1178,7 +1187,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(program, "startup_guard") as guard,
             # fiele der Fix zurück, würde respawn() den Testprozess ersetzen oder beenden
             mock.patch.object(program, "respawn", side_effect=AssertionError),
-            mock.patch.object(program, "load_config"),
+            mock.patch.object(program, "load_config", return_value=self.config()),
             mock.patch.object(program, "require_database", order.required),
             mock.patch.object(program, "Store", order.store),
             mock.patch.object(program, "reset_password", order.reset),
@@ -1186,12 +1195,16 @@ class CommandLineTest(unittest.TestCase):
         ):
             program.main()
         guard.assert_not_called()
+        self.order = order
         return [name for name, _args, _kw in order.mock_calls]
 
     def test_database_is_checked_before_the_store_creates_one(self):
         self.assertEqual(
             self.run_main(["--reset-password", "Chef"]), ["required", "store", "reset"]
         )
+        # geprüft und geöffnet wird dieselbe Datenbank
+        self.assertEqual(self.order.required.call_args.args[1], "daten/a.db")
+        self.assertEqual(self.order.store.call_args.args[0], "daten/a.db")
 
     def test_a_database_that_cannot_be_opened_for_the_reset_is_reported(self):
         locked = sqlite3.OperationalError("database is locked")
