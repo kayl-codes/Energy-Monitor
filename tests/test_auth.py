@@ -136,6 +136,13 @@ class SecretTest(unittest.TestCase):
             with self.assertLogs("energie", "ERROR"):
                 self.assertFalse(verify_secret(PW, stored), stored)
 
+    def test_emergency_token_is_made_of_bytes_from_the_secure_random_source(self):
+        raw = bytes(range(20))  # 160 Bit
+        with mock.patch("energie.auth.secrets.token_bytes", return_value=raw) as source:
+            token = new_emergency_token()
+        source.assert_called_once_with(len(raw))
+        self.assertEqual(base64.b32decode(normalize_token(token)), raw)
+
     def test_emergency_token_is_long_random_and_forgiving_on_input(self):
         token = new_emergency_token()
         self.assertEqual(len(normalize_token(token)), 32)  # 160 Bit
@@ -415,9 +422,10 @@ class SetupAndLoginTest(StoreCase):
             (f"host{number}", "name:x"): (MAX_FAILURES, 0.0)
             for number in range(MAX_TRACKED)
         }
+        for _ in range(MAX_FAILURES):  # bis zur Grenze erlaubt
+            throttle.attempt(("neu", "name:chef"))
         with self.assertRaisesRegex(AuthError, "Zu viele"):
-            for _ in range(MAX_FAILURES + 1):
-                throttle.attempt(("neu", "name:chef"))
+            throttle.attempt(("neu", "name:chef"))
 
     def test_full_table_still_enforces_the_limit_over_all_names_of_a_client(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -425,9 +433,10 @@ class SetupAndLoginTest(StoreCase):
             (f"host{number}", "name:x"): (MAX_FAILURES, 0.0)
             for number in range(MAX_TRACKED)
         }
+        for number in range(MAX_PER_CLIENT):  # bis zur Grenze erlaubt
+            throttle.attempt(("neu", f"name:{number}"))
         with self.assertRaisesRegex(AuthError, "Zu viele"):
-            for number in range(MAX_PER_CLIENT + 1):
-                throttle.attempt(("neu", f"name:{number}"))
+            throttle.attempt(("neu", "name:noch-einer"))
 
     def test_successful_logins_do_not_relax_the_limit_over_all_names(self):
         self.admin()
@@ -576,9 +585,10 @@ class SetupAndLoginTest(StoreCase):
 
     def test_one_client_cannot_try_unlimited_accounts(self):
         throttle = Throttle(clock=lambda: 0.0)
+        for number in range(MAX_PER_CLIENT):  # bis zur Grenze erlaubt
+            throttle.attempt(("x", f"name{number}"))
         with self.assertRaisesRegex(AuthError, "Zu viele"):
-            for number in range(MAX_PER_CLIENT + 1):
-                throttle.attempt(("x", f"name{number}"))
+            throttle.attempt(("x", "noch-einer"))
         throttle.attempt(("anderer", "name0"))  # andere Gegenstellen bleiben frei
 
     def test_unknown_account_still_costs_a_password_check(self):
