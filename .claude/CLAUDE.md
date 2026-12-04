@@ -64,8 +64,10 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 - Keine persönlichen Daten (Namen, Heimnetz-Adressen, Pfade) ins Repo: Das Auto-Update verteilt
   jeden Eintrag im Hauptordner ohne führenden Punkt auf jede Installation, Ordner samt allem darin
   (auch versteckte Dateien in `docs/` oder `static/`). Draußen bleiben nur versteckte Einträge
-  direkt im Hauptordner und die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
-  `__pycache__`, `venv`): Die verteilt das Update nicht, es lässt die vorhandenen unverändert.
+  direkt im Hauptordner, die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
+  `__pycache__`, `venv`), die Treffer von `KEEP_PATTERNS` (Datenbanken, `backups`) und die Namen
+  der eingestellten Pfade aus `protected_names()`: Die verteilt das Update nicht, es lässt die
+  vorhandenen unverändert. Eine Release-Datei mit so einem Namen würde also nicht installiert.
   Darum liegt diese Datei unter `.claude/` und nicht im Hauptordner: Sie nennt Ports und
   Testaufbau des Entwicklers.
 

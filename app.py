@@ -31,7 +31,7 @@ from energie.reports import ReportScheduler
 from energie.server import App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
-from energie.updater import UpdateWatcher, startup_guard
+from energie.updater import UpdateWatcher, protected_names, startup_guard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -261,7 +261,14 @@ def main():
     app.mdns_watchdog = MdnsWatchdog(mdns, request_restart)
     app.mdns_watchdog.start()
     app.updater = UpdateWatcher(
-        store, BASE_DIR, request_restart, lambda: server_answers(cfg["port"])
+        store,
+        BASE_DIR,
+        request_restart,
+        lambda: server_answers(cfg["port"]),
+        # Der Sicherungsordner ist einstellbar: gilt der Stand beim Update, nicht beim Start
+        keep=lambda: protected_names(
+            BASE_DIR, cfg["db_path"], backup.directory, config_path
+        ),
     )
     app.updater.start()
     write_pidfile()

@@ -6,12 +6,16 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 
 - Datenbank-Änderungen sind ergänzend; die vorherige Version kann die Datenbank weiter öffnen.
 - Neue Laufzeit-Dateien oder -Ordner stehen in `KEEP` (`energie/updater.py`) oder liegen unter
-  `data/`, sonst löscht das Update sie.
+  `data/`, sonst löscht das Update sie. Datenbank, Sicherungsordner und Konfiguration schützt
+  `protected_names()` zusätzlich nach den eingestellten Pfaden; `KEEP_PATTERNS` deckt
+  `*.db`, `*.sqlite` und `backups` ab. Achtung: Beides gilt auch für Dateien des Releases, eine
+  Release-Datei mit so einem Namen würde nicht installiert.
 - Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
 - Keine persönlichen Daten in Einträgen des Hauptordners ohne führenden Punkt: Sie werden samt
   allem darin ausgeliefert, auch versteckte Dateien in `docs/` oder `static/`. Draußen bleiben nur
-  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`) und die Einträge aus `KEEP`
-  (`data`, `config.json`, `__pycache__`, `venv`; das Update lässt sie unverändert), siehe
+  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`), die Einträge aus `KEEP`
+  (`data`, `config.json`, `__pycache__`, `venv`), die Treffer von `KEEP_PATTERNS` und die Namen
+  der eingestellten Pfade aus `protected_names()`; das Update lässt sie unverändert, siehe
   `_managed()` in `energie/updater.py`.
 - Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
   verteilt das Update sie auf jede Installation.

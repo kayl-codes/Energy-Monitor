@@ -310,8 +310,20 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   und geht nur an `api.github.com`.
 - **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
   `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
-  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, Punkt-Dateien des Repos
+  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, ebenso jede Datenbank im
+  Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`, ebenso `*.sqlite` und `*.sqlite3`),
+  der Ordner `backups/` und die in der Konfiguration eingestellten Pfade für Datenbank und
+  Sicherung. Eine Datenbank in einem Unterordner schützt nur ihr eingestellter Pfad. Liegt ein
+  Datenpfad im Ordner `.update` oder in einem Ordner, den das Release selbst mitbringt (etwa
+  `energie/`), bricht das Update mit einer Meldung ab. Punkt-Dateien des Repos
   (`.github` usw.) werden nicht installiert.
+- **Wichtig bei 0.9.1-rc1:** Diese Fassung schützt nur `data/`, `config.json` und `venv/`. Liegt
+  die Datenbank (Standard: `energie.db` neben `app.py`) woanders, verschiebt das Update **von
+  dieser Fassung aus** sie in `.update/backup/`, und es startet mit einer leeren Datenbank.
+  Vor dem Update auf die nächste Fassung die Datenbank nach `data/` legen und in `config.json`
+  `"db_path": "data/energie.db"` eintragen (Server vorher beenden, auch `-wal` und `-shm`
+  mitnehmen). Die alten Daten einer verunglückten Aktualisierung liegen noch in
+  `.update/backup/`; das nächste Update überschreibt diesen Ordner.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
