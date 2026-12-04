@@ -8,7 +8,8 @@ const [settingsUrl, shownInterval] = process.argv.slice(2);
 
 // Alles, was der Test nicht ansieht: jede Eigenschaft gibt es, jeder Aufruf geht.
 function placeholder(known = {}) {
-  const own = { querySelectorAll: () => [], [Symbol.toPrimitive]: () => "", ...known };
+  // `then` fehlt bewusst: Sonst gälte der Platzhalter als Promise, und ein `await` hinge.
+  const own = { querySelectorAll: () => [], [Symbol.toPrimitive]: () => "", then: undefined, ...known };
   return new Proxy(function stub() {}, {
     get(_target, prop) {
       if (!(prop in own)) own[prop] = placeholder();
@@ -22,11 +23,19 @@ function placeholder(known = {}) {
   });
 }
 
+// Wie ein echtes <select>: Ein Wert ohne passende Option lässt die Auswahl leer.
 const select = {
-  value: "",
   children: [],
+  chosen: "",
+  get value() {
+    return this.chosen;
+  },
+  set value(wanted) {
+    this.chosen = this.children.some((option) => option.attrs.value === wanted) ? wanted : "";
+  },
   replaceChildren(...children) {
     this.children = children;
+    this.chosen = children[0]?.attrs.value ?? "";
   },
 };
 
