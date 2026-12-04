@@ -253,17 +253,20 @@ class SetupAndLoginTest(StoreCase):
 
     def test_setup_code_comes_from_the_secure_source(self):
         # zwei verschiedene Byte-Folgen, je mit dem Base32-Ergebnis: ein Code, der sie ignoriert
-        # (auch einer mit fester Zeichenfolge), besteht höchstens eine der beiden Prüfungen
+        # (auch einer mit fester Zeichenfolge), besteht höchstens eine der beiden Prüfungen.
+        # Geprüft wird der Code, den der Server ausgibt (Auth.setup_code), nicht nur der Helfer.
+        # Auth() holt selbst Zufall (Salz des Blindhashs): die Server vor dem Patch anlegen.
+        first, second = Auth(self.store, Throttle()), Auth(self.store, Throttle())
         with mock.patch(
             "energie.auth.secrets.token_bytes", return_value=bytes([1, 2, 3, 4, 5])
         ) as source:
-            self.assertEqual(new_setup_code(), "AEBA-GBAF")
+            self.assertEqual(first.setup_code, "AEBA-GBAF")
         source.assert_called_once_with(SETUP_CODE_BYTES)
         with mock.patch(
             "energie.auth.secrets.token_bytes",
             return_value=bytes([250, 251, 252, 253, 254]),
         ):
-            self.assertEqual(new_setup_code(), "7L57-Z7P6")
+            self.assertEqual(second.setup_code, "7L57-Z7P6")
 
     def test_setup_code_is_short_random_and_gone_after_setup(self):
         code = self.auth.setup_code
