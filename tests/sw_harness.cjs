@@ -149,8 +149,13 @@ const CASES = {
     return { ...result, order: log.order, skipWaiting: log.skipWaiting, stored: stored() };
   },
   async install_fails_cache_of_active_worker() {
-    const { listeners, log } = build({ addAllFails: true, existing: [CURRENT] });
-    return { ...(await fire(listeners, "install")), order: log.order };
+    const { listeners, log, stored } = build({
+      addAllFails: true,
+      entries: { [CURRENT]: { "/main.js": "aus dem Speicher" } },
+    });
+    const result = await fire(listeners, "install");
+    // die Oberfläche des aktiven Workers bleibt vollständig erhalten, auch ohne Löschaufruf
+    return { ...result, order: log.order, kept: stored().includes("/main.js") };
   },
   async install_fails_and_cleanup_fails() {
     const { listeners, log } = build({ addAllFails: true, deleteFails: [CURRENT] });
@@ -180,6 +185,7 @@ const CASES = {
     const { listeners } = build({ existing: [CURRENT] });
     const requests = [
       ["https://geraet/api/summary"],
+      ["https://geraet/api/auth"],
       ["https://geraet/license"],
       ["https://geraet/sw.js"],
       ["https://fremd/main.js"],

@@ -64,7 +64,7 @@ class ServiceWorkerTest(unittest.TestCase):
     def test_failed_install_leaves_the_cache_of_the_active_worker(self):
         self.assertEqual(
             self.run_case("install_fails_cache_of_active_worker"),
-            {"rejected": True, "message": "Netz weg", "order": []},
+            {"rejected": True, "message": "Netz weg", "order": [], "kept": True},
         )
 
     def test_failed_cleanup_does_not_hide_the_reason_the_install_failed(self):
