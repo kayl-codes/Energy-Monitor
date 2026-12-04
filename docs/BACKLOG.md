@@ -55,7 +55,7 @@ Geprüft gegen den Code am 02.12.2026.
     nur `index.html` und kann dann einen halben Service Worker ausliefern. Lösung im Updater:
     den neuen Baum unter einem Hilfsnamen im selben Laufwerk aufbauen und umbenennen. Nicht
     geprüft, ob die Sicherung im Betrieb je auf einem anderen Laufwerk liegt.
-19. Service Worker: `static/sw.js` hat keinen automatischen Test (kein JS-Runner im Repo). Nur
-    `node --check` und die Platzhalter-Tests in `tests/test_pwa.py` laufen. Ein Test mit `node:vm`
-    und gestubbtem `caches` (Cache-Fehler fällt aufs Netz zurück, gescheiterter Install löscht den
-    halben Speicher) wäre ein neuer JS-Testlauf in der CI und braucht eine eigene Entscheidung.
+19. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+    Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
+    die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
+    Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.

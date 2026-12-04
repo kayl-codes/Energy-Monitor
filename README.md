@@ -426,6 +426,7 @@ des Batterie-Ladestands übernommen.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
   funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
+  (die Tests zum Service Worker brauchen Node und werden ohne `node` übersprungen)
 - Aufbau und Regeln für Entwickler: `.claude/CLAUDE.md` (nur im Repository, nicht in Installationen),
   [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte), [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen),
   [CHANGELOG.md](CHANGELOG.md).
