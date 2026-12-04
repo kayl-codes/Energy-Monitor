@@ -49,3 +49,28 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Fehler erreichen die Oberfläche; hell und dunkel sowie Handybreite bleiben benutzbar.
 - Neue Funktionen haben Tests, die das Ergebnis prüfen, nicht nur den Aufruf.
 - Kognitive Komplexität höchstens 15, keine wiederholten String-Literale (SonarQube).
+
+## Tests
+
+Aus wiederkehrenden Funden der Bot-Reviews (PR #4), damit sie lokal auffallen:
+
+- Ein Test prüft die Wirkung, nicht nur einen Wahrheitswert: Er verlangt den Zustand danach
+  (nichts angelegt, kein Zähler erhöht, Antwort ohne Geheimnis), nicht bloß „Fehler oder nicht“.
+- Sperrtests verlangen zuerst, dass die erlaubten Versuche gelingen (bzw. wie vorgesehen
+  scheitern), und weisen erst den nächsten ab. Sonst bleibt der Test grün, wenn schon der
+  erste Versuch gesperrt wird.
+- Eine Zufallsquelle wird gemockt, und der Test verlangt ein Ergebnis aus genau diesen Bytes.
+  Allein „zwei Aufrufe liefern Verschiedenes“ fängt `random` statt `secrets` nicht ab.
+- Tests hängen nicht an der Uhr des Rechners: Zeitpunkte sind feste Werte weit in der Zukunft oder
+  Vergangenheit, nicht „jetzt plus etwas“, sonst läuft der Test irgendwann ab. Eine vom Test
+  geführte Uhr (eingespeist, fester Start, vom Test vorgerückt) ist erlaubt und der richtige Weg,
+  Fristgrenzen zu prüfen.
+- Tests und Prüfungen gegen `127.0.0.1` gehen am Proxy der Umgebung vorbei (Opener ohne Proxy
+  bzw. `no_proxy`), sonst scheitern sie auf Rechnern mit gesetztem Proxy.
+- Vergleiche von Herkunft und Host (`Origin`, `Host`) ignorieren Groß-/Kleinschreibung und den
+  Standardport des Origin-Schemas; ein anderer Host oder Port bleibt fremd. Das Schema des Origin
+  entscheidet nur, welcher Standardport entfällt, und wird nie gegen das Schema der Serveranfrage
+  verglichen: Der Server spricht HTTP, hinter einem TLS-Proxy kommt der Origin mit HTTPS und ist
+  trotzdem nicht fremd. Beides ist getestet.
+- Zu jedem Test, der einen Fund absichert: Mutantenprobe. Die Quelle kurz so ändern, dass der
+  Fehler wieder auftritt, und prüfen, dass der Test rot wird. Erst dann gilt er als wirksam.
