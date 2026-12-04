@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import hashlib
 import http.client
 import io
 import json
@@ -66,10 +67,10 @@ def setUpModule():
     unittest.addModuleCleanup(logger.setLevel, level)
 
 
-def hash_secret_fixed():
-    """Gültig aufgebaut (Parameter und Längen), aber kein echter Hash."""
-    salt, digest = (base64.b64encode(bytes(n)).decode() for n in (16, 64))
-    return f"scrypt$16384$8$1${salt}${digest}"
+def hash_secret_fixed(n=16384, r=8, p=1):
+    """Gültig aufgebaut (Längen), aber kein echter Hash; die Kostenparameter sind wählbar."""
+    salt, digest = (base64.b64encode(bytes(size)).decode() for size in (16, 64))
+    return f"scrypt${n}${r}${p}${salt}${digest}"
 
 
 class SecretTest(unittest.TestCase):
@@ -112,18 +113,24 @@ class SecretTest(unittest.TestCase):
             verify_secret(PW, stored)
 
     def test_extreme_stored_cost_parameters_are_refused_before_scrypt(self):
-        with (
-            mock.patch("energie.auth.hashlib.scrypt") as scrypt,
-            self.assertLogs("energie", "ERROR"),
+        # Salz und Prüfsumme in richtiger Länge: abweisen kann nur die Kostenprüfung
+        for stored in (
+            hash_secret_fixed(n=1048576),
+            hash_secret_fixed(r=2**70),
+            hash_secret_fixed(p=1000),
         ):
-            self.assertFalse(verify_secret(PW, "scrypt$1048576$8$1$QQ==$QQ=="))
-        scrypt.assert_not_called()
+            with (
+                mock.patch("energie.auth.hashlib.scrypt") as scrypt,
+                self.assertLogs("energie", "ERROR"),
+            ):
+                self.assertFalse(verify_secret(PW, stored), stored)
+            scrypt.assert_not_called()
 
     def test_unusable_stored_hash_is_logged(self):
         for stored in (
             "abc",
             "md5$16384$8$1$QQ==$QQ==",
-            f"scrypt$16384${2**70}$1$QQ==$QQ==",
+            "scrypt$16384$8$1$QQ==$QQ==",  # richtige Kosten, falsche Längen
         ):
             with self.assertLogs("energie", "ERROR"):
                 self.assertFalse(verify_secret(PW, stored), stored)
@@ -576,19 +583,43 @@ class SetupAndLoginTest(StoreCase):
     def test_unknown_account_still_costs_a_password_check(self):
         self.admin()
         with (
-            mock.patch("energie.auth.verify_secret", wraps=verify_secret) as check,
+            mock.patch("energie.auth.hashlib.scrypt", wraps=hashlib.scrypt) as derive,
+            self.assertNoLogs("energie", "ERROR"),  # die Attrappe ist ein gültiger Hash
             self.assertRaises(AuthError),
         ):
             self.auth.login("Niemand", PW, HERE)
-        check.assert_called_once()
-        self.assertTrue(check.call_args.args[1].startswith("scrypt$"))  # echter Hash
+        derive.assert_called_once()  # gerechnet wird wirklich, nicht nur nachgesehen
 
     def test_running_checks_already_count(self):
-        throttle = Throttle(clock=lambda: 0.0)
-        for _ in range(MAX_FAILURES):  # alle noch ohne Ergebnis
-            throttle.attempt("gleichzeitig")
-        with self.assertRaises(AuthError):
-            throttle.attempt("gleichzeitig")
+        self.admin()
+        checks = []
+
+        def still_running(_secret, _stored):
+            """Während diese Prüfung läuft, kommt die nächste Anmeldung."""
+            checks.append(True)
+            if len(checks) <= MAX_FAILURES:  # begrenzt, falls die Sperre ausbleibt
+                with self.assertRaises(AuthError):
+                    self.auth.login("Chef", "falsch-000", HERE)
+            return False
+
+        with (
+            mock.patch("energie.auth.verify_secret", still_running),
+            self.assertRaisesRegex(AuthError, "falsch"),
+        ):
+            self.auth.login("Chef", "falsch-000", HERE)
+        self.assertEqual(len(checks), MAX_FAILURES)  # die nächste kam nicht zur Prüfung
+
+    def test_names_and_passwords_that_cannot_be_stored_are_input_errors(self):
+        self.admin()
+        lone = chr(0xD800)
+        for call in (
+            lambda: self.auth.login(lone, PW, HERE),
+            lambda: self.auth.login("Chef", lone * MIN_PASSWORD, HERE),
+            lambda: self.auth.set_role(lone, USER),
+            lambda: self.auth.emergency_reset(lone, "Chef", PW, HERE),
+        ):
+            with self.assertRaisesRegex(ValueError, "ungültige Zeichen"):
+                call()
 
     def test_failed_setup_leaves_nothing_behind(self):
         self.store._write("DROP TABLE session")
@@ -634,6 +665,14 @@ class AccountTest(StoreCase):
             self.auth.delete_user("chef", "Chef")
         self.auth.delete_user("Chef", "Zweit")
         self.assertIsNone(self.auth.user_for(self.session))
+
+    def test_an_admin_can_be_confirmed_or_demoted_while_one_remains(self):
+        self.auth.set_role("Chef", ADMIN)  # unverändert: kein „letzter Admin“
+        self.auth.set_role("Gast", ADMIN)
+        self.auth.set_role("Chef", USER)
+        self.assertEqual(
+            self.auth.user_for(self.session), {"name": "Chef", "role": USER}
+        )
 
     def test_duplicate_name_unknown_role_and_unknown_account_are_rejected(self):
         for call in (
@@ -885,6 +924,49 @@ class RaceTest(StoreCase):
         self.assert_signed_in(
             self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE), "Chef"
         )
+
+    def test_last_admin_survives_a_second_process_in_the_gap(self):
+        """Der andere Prozess hat eigene Locks: Die Regel muss in der Änderung selbst stecken."""
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)
+        changes = (
+            ("set_account_role", lambda: self.auth.set_role("Chef", USER)),
+            ("delete_account", lambda: self.auth.delete_user("Chef", "Gast")),
+        )
+        for method, change in changes:
+            other.add_user("Zweit", ADMIN, PW)
+            real = getattr(self.store, method)
+
+            def late(*args, write=real):
+                self.store._write("DELETE FROM account WHERE name = 'Zweit'")
+                return write(*args)
+
+            with (
+                mock.patch.object(self.store, method, late),
+                self.assertRaisesRegex(ValueError, "Mindestens ein Admin"),
+            ):
+                change()
+            self.assertEqual(self.store.account("Chef")["role"], ADMIN, method)
+            self.assert_signed_in(self.session, "Chef")
+
+    def test_change_of_an_account_deleted_in_the_gap_says_not_found(self):
+        changes = (
+            ("set_account_role", lambda: self.auth.set_role("Gast", ADMIN)),
+            ("delete_account", lambda: self.auth.delete_user("Gast", "Chef")),
+        )
+        for method, change in changes:
+            if self.store.account("Gast") is None:
+                self.auth.add_user("Gast", USER, PW)
+            real = getattr(self.store, method)
+
+            def late(*args, write=real):
+                self.store._write("DELETE FROM account WHERE name = 'Gast'")
+                return write(*args)
+
+            with (
+                mock.patch.object(self.store, method, late),
+                self.assertRaisesRegex(ValueError, "nicht gefunden"),
+            ):
+                change()
 
     def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
         with (

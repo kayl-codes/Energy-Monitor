@@ -143,9 +143,16 @@ def normalize_token(token):
 
 
 def _expect_text(value, label):
-    """Fehlt das Feld (None), meldet die Prüfung danach Länge bzw. Zeichen; ein falscher Typ ist ein TypeError."""
-    if value is not None and not isinstance(value, str):
+    """Fehlt das Feld (None), meldet die Prüfung danach Länge bzw. Zeichen; ein falscher Typ ist
+    ein TypeError, Text mit einzelnem Surrogat (nicht speicherbar) ein ValueError."""
+    if value is None:
+        return
+    if not isinstance(value, str):
         raise TypeError(f"{label}: Text erwartet")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{label}: ungültige Zeichen") from exc
 
 
 def clean_name(value):
@@ -163,10 +170,6 @@ def clean_password(value):
     password = value or ""
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ValueError(f"Passwort: {MIN_PASSWORD} bis {MAX_PASSWORD} Zeichen")
-    try:
-        password.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError("Passwort: ungültige Zeichen") from exc
     return password
 
 
@@ -398,9 +401,8 @@ class Auth:
         role = clean_role(role)
         with self._lock:
             account = self._existing(name)
-            if role != ADMIN:
-                self._keep_one_admin(account)
-            self.store.set_account_role(account["name"], role)
+            if not self.store.set_account_role(account["name"], role):
+                raise self._unchanged(account["name"])
         LOG.info("Berechtigung von %r: %s", account["name"], role)
 
     def delete_user(self, name, acting):
@@ -408,8 +410,8 @@ class Auth:
             account = self._existing(name)
             if _fold(account["name"]) == _fold(acting):
                 raise ValueError("Das eigene Konto kann nicht gelöscht werden")
-            self._keep_one_admin(account)
-            self.store.delete_account(account["name"])
+            if not self.store.delete_account(account["name"]):
+                raise self._unchanged(account["name"])
         LOG.info("Konto %r gelöscht", account["name"])
 
     def renew_emergency_token(self, name, password, client):
@@ -533,7 +535,6 @@ class Auth:
             raise ValueError(NO_ACCOUNT)
         return account
 
-    def _keep_one_admin(self, account):
-        admins = [a for a in self.store.accounts() if a["role"] == ADMIN]
-        if account["role"] == ADMIN and len(admins) <= 1:
-            raise ValueError(LAST_ADMIN)
+    def _unchanged(self, name):
+        """Der Fehler dazu, dass die Datenbank ein Konto nicht geändert oder gelöscht hat."""
+        return ValueError(LAST_ADMIN if self.store.account(name) else NO_ACCOUNT)

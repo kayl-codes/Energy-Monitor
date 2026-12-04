@@ -135,6 +135,17 @@ def _latest(rows):
 
 
 INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+# als Bedingung derselben Anweisung wie die Änderung: So bleibt immer ein Administrator,
+# auch wenn ein zweiter Prozess gerade den anderen herabstuft oder löscht
+OTHER_ADMIN_STAYS = (
+    "(role != 'admin' OR "
+    "EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
+SQL_SET_ROLE = (
+    "UPDATE account SET role = ? WHERE name = ? AND "
+    f"(? = 'admin' OR {OTHER_ADMIN_STAYS})"
+)
+SQL_DELETE_ACCOUNT = f"DELETE FROM account WHERE name = ? AND {OTHER_ADMIN_STAYS}"
 INSERT_SESSION = "INSERT INTO session(key, account, expires) VALUES (?, ?, ?)"
 UPSERT_SETTING = (
     "INSERT INTO setting(key, value) VALUES (?, ?) "
@@ -252,7 +263,8 @@ class Store:
         return True
 
     def set_account_role(self, name, role):
-        self._write("UPDATE account SET role = ? WHERE name = ?", (role, name))
+        """→ False, wenn nichts geändert wurde: kein solches Konto oder letzter Administrator."""
+        return self._write(SQL_SET_ROLE, (role, name, role, name)).rowcount == 1
 
     def set_password(self, name, pw, role=None, keep="", expected=None):
         """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
@@ -277,9 +289,12 @@ class Store:
         return True
 
     def delete_account(self, name):
+        """Konto samt Sitzungen löschen → False wie bei `set_account_role`."""
         with self._lock, self._db:
+            if self._db.execute(SQL_DELETE_ACCOUNT, (name, name)).rowcount != 1:
+                return False
             self._db.execute("DELETE FROM session WHERE account = ?", (name,))
-            self._db.execute("DELETE FROM account WHERE name = ?", (name,))
+        return True
 
     def add_session(self, key, name, expires, pw=None):
         """Sitzung anlegen; mit `pw` nur, solange das Konto noch dieses Passwort hat → False sonst."""
@@ -365,7 +380,7 @@ class Store:
         """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei),
         ohne Sitzungen: beim Zurückspielen soll keine beendete Anmeldung wieder gelten.
         Unter `path` liegt sie erst, wenn sie fertig ist; scheitert sie, bleibt nichts liegen."""
-        part = path + ".part"
+        part = f"{path}.part"
         try:
             self._copy_without_sessions(part)
             os.replace(part, path)
