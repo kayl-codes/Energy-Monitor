@@ -943,6 +943,18 @@ def _shell_missing(static_dir):
     return True
 
 
+def _read_error_reply(static_dir, path, exc):
+    """Antwort auf einen Lesefehler: 503, wenn die Datei beim Tausch durch das Update verschwand
+    (oder die Oberfläche fehlt), sonst ein echter Fehler mit Eintrag im Log (z. B. Rechte)."""
+    if isinstance(exc, FileNotFoundError):
+        LOG.warning("Datei %s nicht lesbar: %s", path, exc)
+        return _retry_reply()
+    if _shell_missing(static_dir):
+        return _retry_reply()
+    LOG.error("Datei %s nicht lesbar", path, exc_info=exc)
+    return _fresh_reply(500, b"file unreadable", TEXT_TYPE)
+
+
 def _file_reply(static_dir, url_path, if_none_match):
     """(Status, Kopfzeilen, Inhalt) für alles außerhalb von /api/; None heißt 404."""
     if url_path == SW_URL:
@@ -958,9 +970,7 @@ def _file_reply(static_dir, url_path, if_none_match):
     try:
         return _static_reply(*found, if_none_match)
     except OSError as exc:
-        # Datei zwischen Prüfung und Lesen verschwunden, etwa beim Tausch durch das Update
-        LOG.warning("Datei %s nicht lesbar: %s", found[0], exc)
-        return _retry_reply()
+        return _read_error_reply(static_dir, found[0], exc)
 
 
 def _content_length(headers):

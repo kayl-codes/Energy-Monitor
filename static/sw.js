@@ -13,8 +13,14 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      // no-cache: am Server nachfragen statt eine alte Fassung aus dem HTTP-Cache zu nehmen
-      await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "no-cache" }))); // NOSONAR S4158: der Server füllt die Liste beim Ausliefern
+      try {
+        // no-cache: am Server nachfragen statt eine alte Fassung aus dem HTTP-Cache zu nehmen
+        await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "no-cache" }))); // NOSONAR S4158: der Server füllt die Liste beim Ausliefern
+      } catch (err) {
+        // Der Worker wird nie aktiv, `activate` räumt also nicht auf: den halben Cache selbst löschen
+        await caches.delete(CACHE);
+        throw err;
+      }
       await self.skipWaiting();
     })(),
   );
@@ -39,15 +45,27 @@ function partOfShell(request, url) {
   );
 }
 
+// Treffer aus dem Speicher; ist er nicht zu öffnen, gilt das wie „nicht da“ und die Datei kommt
+// vom Server
+async function fromCache(key) {
+  try {
+    const cache = await caches.open(CACHE);
+    return (await cache.match(key)) ?? null;
+  } catch (err) {
+    console.warn("Web-App: Speicher nicht lesbar", key, err);
+    return null;
+  }
+}
+
 // Die Startseite liegt unter „/“, auch wenn sie als /index.html aufgerufen wird
 async function cached(url) {
   const key = url.pathname === "/index.html" ? "/" : url.pathname;
-  const cache = await caches.open(CACHE);
-  const hit = await cache.match(key);
+  const hit = await fromCache(key);
   if (hit) return hit;
   const response = await fetch(key, { cache: "no-cache" });
   if (response.ok) {
     try {
+      const cache = await caches.open(CACHE);
       await cache.put(key, response.clone());
     } catch (err) {
       // Speicher voll oder geräumt: die Datei kommt trotzdem an, nur nicht gemerkt

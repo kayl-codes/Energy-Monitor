@@ -286,6 +286,34 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("nicht lesbar", logs.output[0])
 
+    def test_unreadable_file_is_a_server_error_not_a_retry(self):
+        # Rechte oder Platte: wiederholen hilft nicht, also 500 und ein Eintrag im Log
+        denied = PermissionError("verweigert")
+        with (
+            mock.patch("energie.server._static_reply", side_effect=denied),
+            self.assertLogs("energie", "ERROR") as logs,
+        ):
+            response, _body = self.get("/main.js")
+        self.assertEqual(response.status, 500)
+        self.assertNotIn("Retry-After", response.headers)
+        self.assertIn("nicht lesbar", logs.output[0])
+
+    def test_unreadable_file_without_the_shell_asks_to_retry(self):
+        # Tausch durch das Update unter Windows: gesperrt statt verschwunden, die Oberfläche fehlt
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        write(folder, "main.js", "export {};")
+        server = self.start(folder)
+        with (
+            mock.patch(
+                "energie.server._static_reply", side_effect=PermissionError("gesperrt")
+            ),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            response, _body = self.get("/main.js", server=server)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(response.headers["Retry-After"], "2")
+
     def test_data_is_never_cacheable(self):
         response, _body = self.get("/api/health")
         self.assertEqual(response.headers["Cache-Control"], "no-store")
