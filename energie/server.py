@@ -8,6 +8,7 @@ import math
 import os
 import platform
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
@@ -185,6 +186,7 @@ class App:
         mdns=None,
     ):
         self.store = store
+        self._system_lock = threading.Lock()
         i18n.set_language(store.json_setting("system", {}).get("language"))
         self.auth = Auth(store)
         self.backup = backup
@@ -705,16 +707,19 @@ class App:
         }
 
     def save_system(self, data):
-        stored = self.store.json_setting("system", {})
-        name = clean_hostname(data.get("hostname", stored.get("hostname")))
-        state = str(data.get("holiday_state", stored.get("holiday_state", "")))
-        if state and state not in HOLIDAY_STATES:
-            raise ValueError("Unbekanntes Bundesland")
-        lang = i18n.clean_language(data.get("language", i18n.language()))
-        self.store.set_json_setting(
-            "system", {"hostname": name, "holiday_state": state, "language": lang}
-        )
-        i18n.set_language(lang)
+        with (
+            self._system_lock
+        ):  # lesen, zusammenführen, speichern und Sprache setzen: ein Schritt
+            stored = self.store.json_setting("system", {})
+            name = clean_hostname(data.get("hostname", stored.get("hostname")))
+            state = str(data.get("holiday_state", stored.get("holiday_state", "")))
+            if state and state not in HOLIDAY_STATES:
+                raise ValueError("Unbekanntes Bundesland")
+            lang = i18n.clean_language(data.get("language", i18n.language()))
+            self.store.set_json_setting(
+                "system", {"hostname": name, "holiday_state": state, "language": lang}
+            )
+            i18n.set_language(lang)
         if self.mdns is not None and self.mdns.hostname != name:
             self.mdns.rename(name)
         return self.system_config({})

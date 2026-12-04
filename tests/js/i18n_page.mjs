@@ -11,7 +11,9 @@ const element = { nodeType: 1, tagName: "HTML", closest: () => null, getAttribut
 globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
 globalThis.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
 globalThis.MutationObserver = class {
-  observe() {}
+  observe() {
+    // Attrappe: ohne DOM gibt es nichts zu beobachten
+  }
 };
 globalThis.document = {
   documentElement: element,
@@ -46,6 +48,8 @@ result.english = {
   values: en.t("Version {} installiert, Server startet neu …", "1.2.3"),
   fullSentence: en.t("Neue Version installiert, Server startet neu …"), // ohne Versionsangabe (settings.js)
   groupSuffix: en.t("{} (Gruppe)", "Haus"), // der Name bleibt, wie er vergeben wurde
+  padded: en.t("\n  Keine neuere Version gefunden.\t "), // Rand bleibt, nur der Kern wird übersetzt
+  blank: [en.t(""), en.t("   "), en.t(" 42 ")], // nichts zu übersetzen: unverändert
   unknown: en.t("Gibt es nicht im Katalog"),
   notText: en.t(42),
 };

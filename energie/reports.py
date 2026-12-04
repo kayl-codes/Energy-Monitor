@@ -56,14 +56,23 @@ def query(kind, start, end):
     return {"period": kind if kind == "month" else "day", "anchor": start.isoformat()}
 
 
+def _date(day, short=False):
+    """Datum in der Sprache des Servers: deutsch 04.03.2026, englisch 4 March 2026
+    (eine Zahlenreihenfolge wäre für englische Leser zweideutig)."""
+    if i18n.language() == i18n.EN:
+        text = f"{day.day} {i18n.month_name(day.month)}"
+        return text if short else f"{text} {day.year}"
+    return f"{day:%d.%m.}" if short else f"{day:%d.%m.%Y}"
+
+
 def title(kind, start, end, clock=None):
     weekday = i18n.weekday_name(start.weekday())
     if kind == "now":
-        return fmt("Aktueller Stand {} {} {} Uhr", weekday, f"{start:%d.%m.%Y}", clock)
+        return fmt("Aktueller Stand {} {} {} Uhr", weekday, _date(start), clock)
     if kind == "day":
-        return fmt("Tagesbericht {} {}", weekday, f"{start:%d.%m.%Y}")
+        return fmt("Tagesbericht {} {}", weekday, _date(start))
     if kind == "week":
-        return fmt("Wochenbericht {}–{}", f"{start:%d.%m.}", f"{end:%d.%m.%Y}")
+        return fmt("Wochenbericht {}–{}", _date(start, short=True), _date(end))
     return fmt("Monatsbericht {} {}", i18n.month_name(start.month), start.year)
 
 

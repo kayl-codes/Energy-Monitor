@@ -8,7 +8,7 @@ const USERS_URL = "/api/auth/users";
 export class AccountTab {
   constructor(user) {
     this.user = user;
-    $("account-who").textContent = `${user.name} · ${ROLE_NAMES[user.role]}`;
+    $("account-who").textContent = `${user.name} · ${t(ROLE_NAMES[user.role])}`; // Rolle einzeln übersetzen
     $("account-logout").addEventListener("click", () => void this.logout());
     onSubmit($("account-password"), (form) => this.changePassword(form));
     onSubmit($("account-add"), (form) => this.addUser(form));
@@ -92,7 +92,7 @@ export class AccountTab {
     const label = el("div");
     label.append(userText(account.name, "strong"));
     if (own) label.append(el("small", "das bist du", { class: "muted" }));
-    const role = el("select", null, { "aria-label": `Berechtigung von ${account.name}` });
+    const role = el("select", null, { "aria-label": t("Berechtigung von {}", account.name) });
     role.append(...roleOptions());
     role.value = account.role;
     role.addEventListener("change", () => void this.setRole(account.name, role.value));

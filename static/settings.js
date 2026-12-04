@@ -21,6 +21,7 @@ const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung gelad
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
 const PRICE = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const SIZE_MB = new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const priceText = (v) => PRICE.format(v);
 const dateText = (iso) => parseIso(iso).toLocaleDateString(locale());
 
@@ -169,7 +170,7 @@ export class Settings {
     for (const g of this.data.groups) {
       const li = el("li", null, { class: "group-item" });
       const text = el("div");
-      text.append(userText(g.name, "strong"), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted" }));
+      text.append(userText(g.name, "strong"), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted", translate: "no" }));
       const edit = el("button", "Bearbeiten", { type: "button" });
       edit.addEventListener("click", () => this.fillGroupForm(g));
       const del = el("button", "Löschen", { type: "button", class: "danger" });
@@ -194,7 +195,7 @@ export class Settings {
     form.group_name.value = group.name;
     form.group_alarm.value = group.alarm_w == null ? "" : String(group.alarm_w).replace(".", ",");
     for (const cb of form.querySelectorAll('input[name="member"]')) cb.checked = group.members.includes(cb.value);
-    setMsg($("group-msg"), `Bearbeite „${group.name}“.`);
+    setMsg($("group-msg"), t("Bearbeite „{}“.", group.name)); // der Name bleibt unübersetzt
   }
 
   resetGroupForm() {
@@ -280,7 +281,7 @@ export class Settings {
         channels: [{ key, name: r.name.value, phase: r.phase.value, price: r.price.value, alarm_w: r.alarm.value }],
       });
       for (const input of inputs) input.removeAttribute("aria-invalid");
-      setMsg($("channel-msg"), `„${r.name.value}“ gespeichert.`);
+      setMsg($("channel-msg"), t("„{}“ gespeichert.", r.name.value));
       await this.onSaved(); // Liste nicht neu aufbauen, sonst springt der Fokus
     } catch (err) {
       for (const input of inputs) input.setAttribute("aria-invalid", "true");
@@ -635,11 +636,12 @@ export class Settings {
     form.update_token.value = "";
     form.update_token.placeholder = st.token_set ? "gespeichert, leer lassen zum Behalten" : "";
     const parts = [];
-    if (st.checked) parts.push(`Letzte Prüfung: ${fmt.dateTime(st.checked)}`);
-    if (st.latest) parts.push(`neuestes Release: ${st.latest}`);
-    else if (st.checked && !st.error) parts.push("aktuell");
-    if (st.pending) parts.push("neue Version wird gerade bestätigt");
-    if (st.failed) parts.push(`${st.failed.tag} fehlgeschlagen: ${st.failed.reason}`);
+    // jedes Stück einzeln durch t(): der Beobachter übersetzt nur ganze Textknoten
+    if (st.checked) parts.push(t("Letzte Prüfung: {}", fmt.dateTime(st.checked)));
+    if (st.latest) parts.push(t("neuestes Release: {}", st.latest));
+    else if (st.checked && !st.error) parts.push(t("aktuell"));
+    if (st.pending) parts.push(t("neue Version wird gerade bestätigt"));
+    if (st.failed) parts.push(t("{} fehlgeschlagen: {}", st.failed.tag, st.failed.reason));
     $("update-status").textContent = parts.join(" · ");
     setMsg($("update-msg"), st.error || "", Boolean(st.error));
   }
@@ -773,7 +775,7 @@ export class Settings {
     if (when) text = last.ok ? `Letzte Sicherung: ${when}` : `Letzte Sicherung fehlgeschlagen (${when}): ${last.error}`;
     $("backup-last").textContent = text;
     $("backup-files").replaceChildren(
-      ...cfg.files.map((f) => el("li", `${f.name} · ${(f.size / 1048576).toFixed(1).replace(".", ",")} MB`)),
+      ...cfg.files.map((f) => el("li", `${f.name} · ${SIZE_MB.format(f.size / 1048576)} MB`)),
     );
   }
 

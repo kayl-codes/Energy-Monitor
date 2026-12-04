@@ -27,6 +27,9 @@ USER_FIELDS = frozenset(
         "hostname",
         "host",
         "topic",
+        "dir",  # Ordner der Sicherung: Eingabe des Nutzers, nie übersetzen
+        "directory",
+        "default_directory",
     }
 )
 
@@ -73,7 +76,11 @@ def _compiled():
 
 def tr(text):
     """Deutschen Text in die gewählte Sprache bringen; alles andere bleibt unverändert."""
-    if _current == DE or not isinstance(text, str):
+    return _tr(text, _current)
+
+
+def _tr(text, code):
+    if code == DE or not isinstance(text, str):
         return text
     hit = lang_en.EN.get(text)
     if hit is not None:
@@ -91,16 +98,24 @@ def fmt(template, *args):
 
 
 def translate(payload):
-    """Alle Texte einer JSON-Antwort übersetzen (außer Felder mit Nutzereingaben)."""
-    if _current == DE:
+    """Alle Texte einer JSON-Antwort übersetzen (außer Felder mit Nutzereingaben).
+
+    Die Sprache wird einmal gelesen: Wechselt sie während der Übersetzung (anderer Aufruf),
+    bleibt die Antwort trotzdem einsprachig."""
+    code = _current
+    if code == DE:
         return payload
+    return _translate(payload, code)
+
+
+def _translate(payload, code):
     if isinstance(payload, str):
-        return tr(payload)
+        return _tr(payload, code)
     if isinstance(payload, list):
-        return [translate(item) for item in payload]
+        return [_translate(item, code) for item in payload]
     if isinstance(payload, dict):
         return {
-            key: value if key in USER_FIELDS else translate(value)
+            key: value if key in USER_FIELDS else _translate(value, code)
             for key, value in payload.items()
         }
     return payload

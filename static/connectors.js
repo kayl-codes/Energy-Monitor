@@ -105,7 +105,7 @@ export class ConnectorsTab {
         ? st.error
         : st.signals.map((s) => `${s.name} ${s.value == null ? "–" : withUnit(s.value, s.unit)}`).join(" · ");
     const text = el("div");
-    text.append(el("strong", `${item.name} (${item.id})`), el("small", `${this.typeLabel(item.type)} · ${STATE_TEXT[st.state]}${detail ? ` · ${detail}` : ""}`));
+    text.append(el("strong", `${item.name} (${item.id})`), el("small", `${this.typeLabel(item.type)} · ${t(STATE_TEXT[st.state])}${detail ? ` · ${detail}` : ""}`));
     const edit = el("button", "Bearbeiten", { type: "button" });
     edit.addEventListener("click", () => this.edit(item));
     const li = el("li", null, { class: "group-item" });

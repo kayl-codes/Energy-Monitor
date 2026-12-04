@@ -25,14 +25,14 @@ let patterns = [];
 export const language = () => lang;
 export const locale = () => (lang === EN ? "en-GB" : "de-DE");
 
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
 function load(catalogue) {
   exact = new Map(Object.entries(catalogue));
   // Vorlagen mit {}: die längsten (genauesten) zuerst
   patterns = [...exact.entries()]
     .filter(([key]) => key.includes("{}"))
-    .sort((a, b) => b[0].replace(/\{\}/g, "").length - a[0].replace(/\{\}/g, "").length)
+    .sort((a, b) => b[0].replaceAll("{}", "").length - a[0].replaceAll("{}", "").length)
     .map(([key, value]) => ({
       regex: new RegExp(`^${key.split("{}").map(escapeRegex).join("(.+?)")}$`, "s"),
       value,
@@ -51,7 +51,7 @@ document.documentElement.lang = lang;
 
 function fill(template, parts) {
   let i = 0;
-  return template.replace(/\{\}/g, () => parts[i++] ?? "");
+  return template.replaceAll("{}", () => parts[i++] ?? "");
 }
 
 /** Text übersetzen; unbekannte Texte bleiben unverändert. Mit Werten ersetzt t(text, a, b) die {} der Reihe nach. */
@@ -62,7 +62,11 @@ export function t(text, ...args) {
 }
 
 function translateText(raw) {
-  const [, lead, core, tail] = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+  // Rand und Kern ohne Regex: ein `\s*…\s*`-Muster wird bei langem Leerraum quadratisch langsam
+  const core = raw.trim();
+  const start = raw.indexOf(core);
+  const lead = raw.slice(0, start);
+  const tail = raw.slice(start + core.length);
   if (!/[A-Za-zÄÖÜäöüß]{2}/.test(core)) return raw; // Zahlen und Zeichen: nichts zu übersetzen
   const key = core.replace(/\s+/g, " ");
   const direct = exact.get(key);

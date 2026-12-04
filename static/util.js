@@ -1,8 +1,9 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Gemeinsame Hilfen: API-Aufrufe, Formatierung, DOM-Erzeugung.
-import { EN, language, locale, t } from "./i18n.js";
+import { EN, language, locale } from "./i18n.js";
 
-export { t, locale, language };
+export { t } from "./i18n.js";
+export { locale, language };
 
 const NUM = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EUR = new Intl.NumberFormat(locale(), { style: "currency", currency: "EUR" });

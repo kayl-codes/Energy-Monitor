@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 from energie import export, i18n, reports
 from energie.collector import Collector
@@ -142,6 +143,12 @@ class CatalogueTest(unittest.TestCase):
             self.assertEqual(german.count("{}"), english.count("{}"), german)
             self.assertTrue(english.strip(), german)
 
+    def test_no_english_text_is_just_the_german_one(self):
+        # Wörter, die in beiden Sprachen gleich lauten; sonst fiele ein kopierter deutscher Text nie auf
+        same_word = {"Alarm {}", "Name"}
+        copied = [k for k, v in EN.items() if k == v and k not in same_word]
+        self.assertEqual(copied, [])
+
     def test_catalogue_has_no_dead_entries(self):
         used = set(backend_texts()[0])
         dead = [k for k in EN if k not in used]
@@ -165,6 +172,26 @@ class TranslateTest(EnglishCase):
         i18n.set_language("de")
         self.assertEqual(i18n.tr("Konto nicht gefunden"), "Konto nicht gefunden")
         self.assertEqual(i18n.fmt("Kosten: {}", "1 €"), "Kosten: 1 €")
+
+    def test_backup_folders_are_never_translated(self):
+        # ein Ordnername, der zufällig einem Katalogtext gleicht, darf beim Speichern nicht wechseln
+        folder = "Konto nicht gefunden"
+        payload = {"dir": folder, "directory": folder, "default_directory": folder}
+        self.assertEqual(i18n.translate(payload), payload)
+
+    def test_language_is_read_once_per_response(self):
+        # wechselt die Sprache mitten in der Übersetzung, bleibt die Antwort einsprachig
+        original = i18n._tr
+
+        def switching(text, code):
+            result = original(text, code)
+            i18n.set_language("de")  # anderer Aufruf stellt zurück
+            return result
+
+        payload = ["Konto nicht gefunden", "Anmeldung erforderlich"]
+        with mock.patch.object(i18n, "_tr", switching):
+            shown = i18n.translate(payload)
+        self.assertEqual(shown, ["Account not found", "Login required"])
 
     def test_payload_translates_texts_but_not_user_fields(self):
         payload = {
@@ -191,12 +218,24 @@ class TranslateTest(EnglishCase):
 class OutputTest(EnglishCase):
     def test_report_titles_and_lines(self):
         day = dt.date(2026, 3, 4)  # Mittwoch
-        self.assertEqual(reports.title("day", day, day), "Daily report Wed 04.03.2026")
+        self.assertEqual(
+            reports.title("day", day, day), "Daily report Wed 4 March 2026"
+        )
         self.assertEqual(reports.title("month", day, day), "Monthly report March 2026")
         self.assertEqual(
             reports.title("now", day, day, "12:30"),
-            "Current status Wed 04.03.2026 12:30",
+            "Current status Wed 4 March 2026 12:30",
         )
+        self.assertEqual(
+            reports.title("week", dt.date(2026, 2, 23), day),
+            "Weekly report 23 February–4 March 2026",
+        )
+        i18n.set_language("de")
+        self.assertEqual(
+            reports.title("week", dt.date(2026, 2, 23), day),
+            "Wochenbericht 23.02.–04.03.2026",
+        )
+        i18n.set_language("en")
         self.assertEqual(reports.de(1234.5), "1,234.5")
         summary = {
             "energy": None,
@@ -308,7 +347,9 @@ def frontend_catalogue():
     """lang/en.js: eine Zeile je Eintrag, jede Zeile ist ein JSON-Paar."""
     pairs = {}
     for line in read("static", "lang", "en.js").splitlines():
-        line = line.strip()
+        line = re.sub(
+            r"\s*// NOSONAR.*$", "", line.strip()
+        )  # Hinweis für Sonar am Zeilenende
         if line.startswith('"'):
             key, value = json.loads("{" + line.rstrip(",") + "}").popitem()
             pairs[key] = value
@@ -398,6 +439,14 @@ class FrontendCatalogueTest(unittest.TestCase):
                 ):
                     missing[text] = os.path.basename(path)
         self.assertEqual(missing, {})
+
+    def test_no_english_text_is_just_the_german_one(self):
+        copied = [
+            k
+            for k, v in frontend_catalogue().items()
+            if k == v and k not in SAME_IN_ENGLISH
+        ]
+        self.assertEqual(copied, [])
 
     def test_placeholders_match_and_no_entry_is_empty(self):
         for german, english in frontend_catalogue().items():
@@ -552,6 +601,8 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(
             english["fullSentence"], "New version installed, server restarting …"
         )
+        self.assertEqual(english["padded"], "\n  No newer version found.\t ")
+        self.assertEqual(english["blank"], ["", "   ", " 42 "])
         self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
         self.assertEqual(english["notText"], 42)
 

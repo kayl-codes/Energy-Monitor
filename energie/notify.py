@@ -327,5 +327,10 @@ def digest(queue):
     ]
     if count > len(shown):
         lines.insert(0, fmt("… {} ältere Meldungen", count - len(shown)))
-    plural = "" if count == 1 else "s" if language() == EN else "en"
+    if count == 1:
+        plural = ""
+    elif language() == EN:
+        plural = "s"
+    else:
+        plural = "en"
     return fmt("{} Meldung{} aus der Ruhezeit", count, plural), "\n".join(lines)
