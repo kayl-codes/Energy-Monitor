@@ -49,6 +49,7 @@ result.english = {
   fullSentence: en.t("Neue Version installiert, Server startet neu …"), // ohne Versionsangabe (settings.js)
   groupSuffix: en.t("{} (Gruppe)", "Haus"), // der Name bleibt, wie er vergeben wurde
   padded: en.t("\n  Keine neuere Version gefunden.\t "), // Rand bleibt, nur der Kern wird übersetzt
+  multiline: en.t("  Keine neuere\n Version gefunden. "), // Leerraum im Kern wird zu einem Leerzeichen
   blank: [en.t(""), en.t("   "), en.t(" 42 ")], // nichts zu übersetzen: unverändert
   unknown: en.t("Gibt es nicht im Katalog"),
   notText: en.t(42),

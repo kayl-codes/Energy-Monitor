@@ -181,16 +181,16 @@ class TranslateTest(EnglishCase):
 
     def test_language_is_read_once_per_response(self):
         # wechselt die Sprache mitten in der Übersetzung, bleibt die Antwort einsprachig
-        original = i18n._tr
+        class SwitchingList(list):
+            def __iter__(self):
+                for number, item in enumerate(super().__iter__()):
+                    yield item
+                    if number == 0:
+                        i18n.set_language("de")  # ein anderer Aufruf stellt zurück
 
-        def switching(text, code):
-            result = original(text, code)
-            i18n.set_language("de")  # anderer Aufruf stellt zurück
-            return result
-
-        payload = ["Konto nicht gefunden", "Anmeldung erforderlich"]
-        with mock.patch.object(i18n, "_tr", switching):
-            shown = i18n.translate(payload)
+        shown = i18n.translate(
+            SwitchingList(["Konto nicht gefunden", "Anmeldung erforderlich"])
+        )
         self.assertEqual(shown, ["Account not found", "Login required"])
 
     def test_payload_translates_texts_but_not_user_fields(self):
@@ -553,6 +553,25 @@ class HttpErrorTest(ServerCase):
         status, body = self.post(port, "/api/auth/login", b"{kaputt")
         self.assertEqual((status, body["error"]), (400, "invalid JSON"))
 
+    def test_system_settings_are_saved_under_the_lock(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        seen = []
+        save = app.store.set_json_setting
+
+        def spy(*args):
+            seen.append(
+                app._system_lock.locked()
+            )  # Lesen bis Sprache setzen: ein Schritt
+            return save(*args)
+
+        with mock.patch.object(app.store, "set_json_setting", spy):
+            app.save_system({"language": "en"})
+        self.assertEqual(seen, [True])
+        self.assertFalse(app._system_lock.locked())
+
     def test_language_is_kept_when_the_request_has_none(self):
         self.addCleanup(i18n.set_language, "de")
         folder = tempfile.mkdtemp()
@@ -602,6 +621,7 @@ class FrontendRuntimeTest(unittest.TestCase):
             english["fullSentence"], "New version installed, server restarting …"
         )
         self.assertEqual(english["padded"], "\n  No newer version found.\t ")
+        self.assertEqual(english["multiline"], "  No newer version found. ")
         self.assertEqual(english["blank"], ["", "   ", " 42 "])
         self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
         self.assertEqual(english["notText"], 42)

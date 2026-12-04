@@ -707,9 +707,8 @@ class App:
         }
 
     def save_system(self, data):
-        with (
-            self._system_lock
-        ):  # lesen, zusammenführen, speichern und Sprache setzen: ein Schritt
+        # lesen, zusammenführen, speichern und Sprache setzen: ein Schritt
+        with self._system_lock:
             stored = self.store.json_setting("system", {})
             name = clean_hostname(data.get("hostname", stored.get("hostname")))
             state = str(data.get("holiday_state", stored.get("holiday_state", "")))

@@ -103,9 +103,7 @@ def translate(payload):
     Die Sprache wird einmal gelesen: Wechselt sie während der Übersetzung (anderer Aufruf),
     bleibt die Antwort trotzdem einsprachig."""
     code = _current
-    if code == DE:
-        return payload
-    return _translate(payload, code)
+    return payload if code == DE else _translate(payload, code)
 
 
 def _translate(payload, code):
