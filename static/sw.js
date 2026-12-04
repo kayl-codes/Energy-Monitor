@@ -12,7 +12,8 @@ const NETWORK_ONLY = ["/api/", "/license", "/sw.js"];
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
-      // Gab es den Speicher schon, gehört er dem aktiven Worker derselben Version: nicht anfassen
+      // Gab es den Speicher schon, kann er dem aktiven Worker derselben Version gehören: nicht
+      // löschen (ein unvollständiger Rest wird vom nächsten gelungenen Install aufgefüllt)
       const existed = await caches.has(CACHE);
       const cache = await caches.open(CACHE);
       try {
