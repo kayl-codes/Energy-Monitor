@@ -72,5 +72,9 @@ Aus wiederkehrenden Funden der Bot-Reviews (PR #4), damit sie lokal auffallen:
   entscheidet nur, welcher Standardport entfällt, und wird nie gegen das Schema der Serveranfrage
   verglichen: Der Server spricht HTTP, hinter einem TLS-Proxy kommt der Origin mit HTTPS und ist
   trotzdem nicht fremd. Beides ist getestet.
+- „Ist getestet“ in einem Kommentar, einer Checklistenzeile oder einem PR-Text gilt nur, wenn es
+  für genau diesen Fall eine Assertion gibt. Beim Prüfen die Testzeile nennen, nicht den Satz
+  glauben. Eine Aufzählung („beides“, „auch X“) wird Fall für Fall abgehakt; der in PR #12
+  behauptete TLS-Proxy-Fall hatte zunächst keinen Test.
 - Zu jedem Test, der einen Fund absichert: Mutantenprobe. Die Quelle kurz so ändern, dass der
   Fehler wieder auftritt, und prüfen, dass der Test rot wird. Erst dann gilt er als wirksam.
