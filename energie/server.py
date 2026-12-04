@@ -913,9 +913,10 @@ def make_handler(app, static_dir):
                 return self._respond(200, fh.read(), found[1])
 
         def do_POST(self):
-            if foreign_origin(self.headers):
-                return self._send_json({"error": FOREIGN_ORIGIN}, 403)
             length = _content_length(self.headers)
+            if foreign_origin(self.headers):
+                self._drain(length)
+                return self._send_json({"error": FOREIGN_ORIGIN}, 403)
             if length is None:
                 return self._send_json({"error": "ungültige Content-Length"}, 400)
             if length > MAX_BODY:
@@ -964,7 +965,7 @@ def make_handler(app, static_dir):
             try:
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
-                path = self.path.partition("?")[0]
+                path = self._log_path()
                 LOG.debug("Eingabefehler bei %s", path, exc_info=exc)  # mit Traceback
                 if not isinstance(exc, ValueError):  # fehlendes Feld, falscher Typ
                     LOG.warning("Eingabefehler bei %s: %r", path, exc)  # eine Zeile
@@ -976,7 +977,7 @@ def make_handler(app, static_dir):
             except sqlite3.Error as exc:
                 return self._database_error(exc)
             except Exception:  # Antwort statt abgebrochener Verbindung
-                LOG.exception("Unerwarteter Fehler bei %s", self.path.partition("?")[0])
+                LOG.exception("Unerwarteter Fehler bei %s", self._log_path())
                 return self._send_json({"error": INTERNAL_ERROR}, 500)
             if as_file:
                 return self._send_file(*result)
@@ -985,6 +986,16 @@ def make_handler(app, static_dir):
             payload, session = result
             cookie = None if session is None else session_cookie(port, session)
             return self._send_json(payload, cookie=cookie)
+
+        def _drain(self, length):
+            """Den Körper einer abgelehnten Anfrage lesen: sonst setzt das Schließen die
+            Verbindung zurück, und der Client sieht die Antwort nicht."""
+            if length and length <= MAX_BODY:
+                self.rfile.read(length)
+
+        def _log_path(self):
+            """Adresse ohne Abfrage und ohne Zeilenumbrüche für das Log (kein Einschleusen)."""
+            return self.path.partition("?")[0].replace("\r", "").replace("\n", "")
 
         def _database_error(self, exc):
             # der SQLite-Text nennt Tabellen und Spalten: nur ins Log, auch vor der Anmeldung
