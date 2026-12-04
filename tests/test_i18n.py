@@ -649,10 +649,13 @@ class HttpErrorTest(ServerCase):
         seen = []
         save = app.store.set_json_settings
 
+        written = []
+
         def spy(*args):
             seen.append(
                 app._system_lock.locked()
             )  # das Schreiben von "system" und Sprache geschieht unter der Sperre
+            written.append(set(args[0]))
             return save(*args)
 
         with mock.patch.object(app.store, "set_json_settings", spy):
@@ -660,6 +663,9 @@ class HttpErrorTest(ServerCase):
         self.assertEqual(
             seen, [True]
         )  # "system" und Sprache in einem Schritt unter der Sperre
+        self.assertEqual(
+            written, [{"system", i18n.SETTING_KEY}]
+        )  # beide im selben Aufruf
 
         self.assertFalse(app._system_lock.locked())
 
@@ -679,15 +685,21 @@ class HttpErrorTest(ServerCase):
         self.addCleanup(shutil.rmtree, folder, True)
         app, _port = self.start(folder)
         app.mdns = mock.Mock(hostname="alt", address=None)
+        before = app.store.json_setting("system", {})
         with (
             mock.patch.object(
                 app.store,
                 "set_json_settings",
                 side_effect=sqlite3.OperationalError("gesperrt"),
-            ),
+            ) as write,
             self.assertRaises(sqlite3.OperationalError),
         ):
             app.save_system({"hostname": "neu", "language": "en"})
+        # ein Aufruf mit beiden Einstellungen; nichts wurde einzeln vorher geschrieben
+        write.assert_called_once()
+        self.assertEqual(set(write.call_args.args[0]), {"system", i18n.SETTING_KEY})
+        self.assertEqual(app.store.json_setting("system", {}), before)
+        self.assertIsNone(app.store.json_setting(i18n.SETTING_KEY, None))
         self.assertEqual(i18n.language(), "de")
         app.mdns.rename.assert_not_called()
 
