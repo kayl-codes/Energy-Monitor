@@ -393,6 +393,7 @@ export default {
   "neue Version wird gerade bestätigt": "new version is being confirmed",
   "Prüfe …": "Checking …",
   "Version {} installiert, Server startet neu …": "Version {} installed, server restarting …",
+  "Neue Version installiert, Server startet neu …": "New version installed, server restarting …",
   "Keine neuere Version gefunden.": "No newer version found.",
   "Einstellungen wurden währenddessen geändert, bitte erneut prüfen.": "Settings were changed in the meantime, please check again.",
   "Antwortet im Netz mit {}.": "Answers on the network as {}.",

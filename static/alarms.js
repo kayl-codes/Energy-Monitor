@@ -28,8 +28,8 @@ function alarmRow(a) {
   const end = running ? "läuft" : `${fmt.dateTime(a.end_ts)} (${duration(a.end_ts - a.start_ts)})`;
   const tr = el("tr", null, { class: running ? "alarm-active" : null });
   const who = el("td");
-  who.append(userText(a.name)); // der Name bleibt, wie er vergeben wurde
-  if (a.kind === "group") who.append(" (Gruppe)");
+  // der Name bleibt, wie er vergeben wurde; t() setzt ihn unübersetzt in die Vorlage ein
+  who.append(a.kind === "group" ? t("{} (Gruppe)", a.name) : userText(a.name));
   tr.append(who);
   const cells = [
     [fmt.dateTime(a.start_ts), null],

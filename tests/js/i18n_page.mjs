@@ -44,6 +44,8 @@ result.english = {
   language: en.language(),
   plain: en.t("Keine neuere Version gefunden."),
   values: en.t("Version {} installiert, Server startet neu …", "1.2.3"),
+  fullSentence: en.t("Neue Version installiert, Server startet neu …"), // ohne Versionsangabe (settings.js)
+  groupSuffix: en.t("{} (Gruppe)", "Haus"), // der Name bleibt, wie er vergeben wurde
   unknown: en.t("Gibt es nicht im Katalog"),
   notText: en.t(42),
 };

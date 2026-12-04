@@ -541,12 +541,16 @@ class FrontendRuntimeTest(unittest.TestCase):
             raise AssertionError(result.stderr)
         cls.page = json.loads(result.stdout)
 
-    def test_english_page_translates_texts_and_fills_values(self):
+    def test_english_t_calls_translate_texts_and_fill_values(self):
         english = self.page["english"]
         self.assertEqual(english["language"], "en")
         self.assertEqual(english["plain"], "No newer version found.")
         self.assertEqual(
             english["values"], "Version 1.2.3 installed, server restarting …"
+        )
+        self.assertEqual(english["groupSuffix"], "Haus (group)")  # Name bleibt deutsch
+        self.assertEqual(
+            english["fullSentence"], "New version installed, server restarting …"
         )
         self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
         self.assertEqual(english["notText"], 42)
