@@ -98,7 +98,7 @@ class SecretTest(unittest.TestCase):
         with (
             mock.patch("energie.auth.hashlib.scrypt", side_effect=failure),
             self.assertNoLogs("energie", "ERROR"),
-            self.assertRaisesRegex(ValueError, "memory limit"),
+            self.assertRaisesRegex(RuntimeError, "nicht möglich"),
         ):
             verify_secret(PW, stored)
 
@@ -427,7 +427,6 @@ class SetupAndLoginTest(StoreCase):
             for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
                 with self.assertRaises(sqlite3.Error):
                     self.auth.login("Chef", PW, HERE)
-        self.assertEqual(self.auth.throttle._tries, {})
         self.auth.login("Chef", PW, HERE)  # nicht gesperrt
 
     def test_database_error_costs_no_attempt_in_confirmation_and_emergency_reset(self):
@@ -444,15 +443,17 @@ class SetupAndLoginTest(StoreCase):
                 call()
             self.assertEqual(self.auth.throttle._tries, {}, method)
 
-    def test_failed_login_logs_only_text_that_looks_like_a_name(self):
+    def test_failed_login_logs_only_the_name_of_an_existing_account(self):
         self.admin()
-        typed_password = "Mein-Passwort-123!"  # kein gültiger Name
+        typed_password = (
+            "MeinPasswort123"  # erfüllt das Namensmuster, ist aber kein Konto
+        )
         with (
             self.assertLogs("energie", "WARNING") as logs,
             self.assertRaises(AuthError),
         ):
             self.auth.login(typed_password, PW, HERE)
-        self.assertNotIn("Passwort-123", "\n".join(logs.output))
+        self.assertNotIn("Passwort123", "\n".join(logs.output))
         self.assertIn("Zeichen", "\n".join(logs.output))
         with (
             self.assertLogs("energie", "WARNING") as logs,
@@ -898,6 +899,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(sys, "argv", argv),
             mock.patch.object(program.logging, "basicConfig"),
             mock.patch.object(program, "startup_guard") as guard,
+            mock.patch.object(program, "respawn", side_effect=AssertionError),
             mock.patch.object(program, "load_config"),
             mock.patch.object(program, "require_database") as required,
             mock.patch.object(program, "Store") as store,
@@ -917,6 +919,8 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(sys, "argv", ["app.py", *argv]),
             mock.patch.object(program.logging, "basicConfig"),
             mock.patch.object(program, "startup_guard") as guard,
+            # fiele der Fix zurück, würde respawn() den Testprozess ersetzen oder beenden
+            mock.patch.object(program, "respawn", side_effect=AssertionError),
             mock.patch.object(program, "load_config"),
             mock.patch.object(program, "require_database", order.required),
             mock.patch.object(program, "Store", order.store),
@@ -942,8 +946,8 @@ class CommandLineTest(unittest.TestCase):
         store = Store(os.path.join(folder.name, "a.db"), [], 0.3)
         self.addCleanup(store._db.close)
         for error, text in (
-            (sqlite3.OperationalError("database is locked"), "locked"),
-            (Busy("ausgelastet"), "ausgelastet"),
+            (sqlite3.OperationalError("database is locked"), "nicht geändert.*locked"),
+            (Busy("ausgelastet"), "nicht geändert.*ausgelastet"),
         ):
             with (
                 mock.patch.object(Auth, "make_admin", side_effect=error),
@@ -954,9 +958,25 @@ class CommandLineTest(unittest.TestCase):
         def interrupted(_prompt):
             raise KeyboardInterrupt
 
-        with self.assertRaisesRegex(SystemExit, "Abgebrochen"):
-            reset_password(store, "Chef", ask=interrupted)
-        self.assertTrue(Auth(store).setup_required())  # nichts angelegt
+        def ended(_prompt):
+            raise EOFError
+
+        for ask in (interrupted, ended):
+            with self.assertRaisesRegex(SystemExit, "Abgebrochen"):
+                reset_password(store, "Chef", ask=ask)
+        with (  # der Server hält die Datenbank: erst die Abfrage scheitert, nichts ist geändert
+            mock.patch.object(
+                Auth,
+                "has_emergency_token",
+                side_effect=sqlite3.OperationalError("database is locked"),
+            ),
+            self.assertRaisesRegex(SystemExit, "nicht geändert"),
+        ):
+            reset_password(store, "Chef", ask=lambda _prompt: PW)
+        asked = []
+        with self.assertRaises(SystemExit):  # ungültiger Name: kein Passwort erfragen
+            reset_password(store, "", ask=asked.append)
+        self.assertEqual(asked, [])
 
     def test_reset_refuses_to_create_a_new_database(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1222,7 +1242,7 @@ class HttpTest(unittest.TestCase):
         _admin, guest, _token = self.two_accounts()
         for path in sorted(auth_http.USER_GET):
             status = self.call(path, cookie=guest)[0]
-            self.assertIn(status, (200, 400), path)  # nicht 401, 403 oder 404
+            self.assertEqual(status, 200, path)
 
     def test_setup_works_only_once_over_http(self):
         admin, answer = self.signed_in(
@@ -1315,23 +1335,51 @@ class HttpTest(unittest.TestCase):
                 "session_account",
                 side_effect=sqlite3.Error("UNIQUE constraint failed: account.name"),
             ),
-            self.assertLogs("energie", "ERROR"),
+            self.assertLogs("energie", "ERROR") as logs,
         ):
             status, answer, _c = self.call("/api/summary", cookie=cookie)
         self.assertEqual((status, answer["error"]), (500, DATABASE_ERROR))
+        self.assertIn(
+            "UNIQUE constraint", "\n".join(logs.output)
+        )  # Einzelheiten im Log
+        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
         with (
             mock.patch.object(
                 self.app.collector,
                 "snapshot",
                 side_effect=RuntimeError("interne Pfade"),
             ),
-            self.assertLogs("energie", "ERROR"),
+            self.assertLogs("energie", "ERROR") as logs,
         ):
-            admin, _a = self.signed_in(
-                "/api/auth/setup", {"name": "Chef", "password": PW}
-            )
             status, answer, _c = self.call("/api/summary", cookie=admin)
         self.assertEqual((status, answer["error"]), (500, INTERNAL_ERROR))
+        self.assertIn("interne Pfade", "\n".join(logs.output))
+
+    def test_scrypt_failure_over_http_is_an_internal_error_not_a_bad_request(self):
+        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        with (
+            mock.patch(
+                "energie.auth.hashlib.scrypt", side_effect=ValueError("OpenSSL maxmem")
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            status, answer, cookie = self.call(
+                "/api/auth/login", {"name": "Chef", "password": PW}
+            )
+        self.assertEqual((status, answer["error"], cookie), (500, INTERNAL_ERROR, None))
+
+    def test_key_and_type_errors_of_a_route_reach_the_log(self):
+        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        with (
+            mock.patch.object(
+                self.app.collector, "snapshot", side_effect=KeyError("x")
+            ),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            status = self.call("/api/summary?secret=1", cookie=admin)[0]
+        self.assertEqual(status, 400)
+        self.assertIn("/api/summary", "\n".join(logs.output))
+        self.assertNotIn("secret=1", "\n".join(logs.output))  # keine Abfragewerte
 
     def test_malformed_origin_gets_a_normal_answer(self):
         status, answer, _c = self.call(

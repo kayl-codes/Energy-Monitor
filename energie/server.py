@@ -964,8 +964,12 @@ def make_handler(app, static_dir):
             try:
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
-                # meist ein Eingabefehler; ein echter Fehler im Code bliebe sonst unsichtbar
-                LOG.debug("Eingabefehler bei %s", self.path, exc_info=exc)
+                if not isinstance(exc, ValueError):  # fehlendes Feld, falscher Typ
+                    LOG.warning(
+                        "Eingabefehler bei %s",
+                        self.path.partition("?")[0],
+                        exc_info=exc,
+                    )
                 return self._send_json({"error": str(exc)}, 400)
             except Busy as exc:
                 return self._send_json({"error": str(exc)}, 503)
@@ -973,8 +977,10 @@ def make_handler(app, static_dir):
                 return self._send_json({"error": str(exc)}, 403)
             except sqlite3.Error as exc:
                 return self._database_error(exc)
-            except Exception:  # Antwort statt abgebrochener Verbindung
-                LOG.exception("Unerwarteter Fehler bei %s", self.path)
+            except (
+                Exception
+            ):  # Fehler in der Route: Antwort statt abgebrochener Verbindung
+                LOG.exception("Unerwarteter Fehler bei %s", self.path.partition("?")[0])
                 return self._send_json({"error": INTERNAL_ERROR}, 500)
             if as_file:
                 return self._send_file(*result)

@@ -19,7 +19,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from energie.alarms import AlarmMonitor
-from energie.auth import Auth, Busy
+from energie.auth import Auth, Busy, clean_name
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
 from energie.config import load_config
@@ -136,6 +136,12 @@ def require_database(config_path, db_path):
 def reset_password(store, name, ask=getpass.getpass):
     """Notfall auf dem Server: Passwort neu setzen, das Konto ist danach Administrator."""
     try:
+        clean_name(
+            name
+        )  # vor den Eingaben: sonst erst nach zwei Passwörtern der Fehler
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    try:
         password = ask("Neues Passwort: ")
         repeated = ask("Passwort wiederholen: ")
     except (EOFError, KeyboardInterrupt) as exc:
@@ -144,8 +150,10 @@ def reset_password(store, name, ask=getpass.getpass):
         raise SystemExit("Die Eingaben stimmen nicht überein")
     auth = Auth(store)
     try:
+        has_token = (
+            auth.has_emergency_token()
+        )  # vor der Änderung: spätere Fehler lügen nicht
         saved = auth.make_admin(name, password)
-        has_token = auth.has_emergency_token()
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     except (sqlite3.Error, Busy) as exc:

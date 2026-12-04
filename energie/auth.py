@@ -74,6 +74,8 @@ def _derive(secret, salt, n, r, p):
         raise Busy(BUSY)  # nicht beliebig viele Anfragen hier aufstauen
     try:
         return hashlib.scrypt(secret.encode("utf-8"), salt=salt, n=n, r=r, p=p)
+    except ValueError as exc:  # Speichergrenze von OpenSSL: Umgebung, keine Eingabe
+        raise RuntimeError("Passwortprüfung nicht möglich") from exc
     finally:
         SCRYPT_SLOTS.release()
 
@@ -324,10 +326,9 @@ class Auth:
             account = self.store.account(name.strip())
             valid = _password_ok(password, account)
         if not valid:
-            # kein Text, der ein ins Namensfeld getipptes Passwort sein könnte
-            shown = (
-                name if NAME_PATTERN.match(name.strip()) else f"<{len(name)} Zeichen>"
-            )
+            # nur bestehende Konten beim Namen nennen: ein ins Namensfeld getipptes
+            # Passwort erfüllt oft das Namensmuster und darf nicht im Log stehen
+            shown = account["name"] if account else f"<{len(name)} Zeichen>"
             LOG.warning("Anmeldung fehlgeschlagen für %r von %s", shown, client)
             raise AuthError(WRONG_LOGIN)
         self.throttle.success(key)
@@ -444,9 +445,8 @@ class Auth:
             LOG.warning(
                 "Notfall-Token benutzt von %s: %r ist Administrator", client, saved
             )
-            return self._start_session(
-                saved, pw
-            )  # nur, solange der Reset nicht überholt wird
+            # die Sitzung nur, solange der Reset nicht überholt wird
+            return self._start_session(saved, pw)
 
     def make_admin(self, name, password):
         """Konto als Admin mit neuem Passwort anlegen oder zurücksetzen → Name."""

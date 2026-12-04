@@ -20,7 +20,7 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 
 - Tokens und Passwörter stehen in keiner API-Antwort, keinem Log und keiner Fehlermeldung.
   Freitext aus Anmeldefeldern (z. B. ein Name, in den jemand sein Passwort getippt hat) wird
-  nur geloggt, wenn er dem Namensmuster entspricht. Datenbankfehler gehen nur ins Log, die
+  nur geloggt, wenn er zu einem bestehenden Konto gehört. Datenbankfehler gehen nur ins Log, die
   Antwort nennt keine Tabellen oder Spalten.
   Einzige Ausnahme: der Notfall-Token wird bei der Ersteinrichtung und bei seiner Erneuerung
   genau einmal in der Antwort ausgeliefert (er wird nur als Hash gespeichert, ein späteres
