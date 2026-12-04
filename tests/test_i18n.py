@@ -380,7 +380,9 @@ class PageTexts(HTMLParser):
 
 
 T_CALL = re.compile(r"""\bt\(\s*(["'`])((?:\\.|(?!\1).)*?)\1""")
-SCRIPT_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"|`((?:\\.|[^`\\])*)`')
+SCRIPT_LITERAL = re.compile(
+    r'"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\'|`((?:\\.|[^`\\])*)`'
+)
 # Deutsch bleibt, weil es nie als Text der Seite erscheint: Konsolenmeldungen, Namen der
 # Bundesländer (Nutzereingabe), Monatsnamen (util.js wählt sie je Sprache selbst)
 NOT_SHOWN = {
@@ -415,6 +417,18 @@ class FrontendCatalogueTest(unittest.TestCase):
                     missing[text] = os.path.basename(path)
         self.assertEqual(missing, {})
 
+    def test_script_literal_scanner_finds_all_three_quote_styles(self):
+        # der Scanner selbst: ohne diesen Test fiele ein kaputter Umbau nicht auf, solange
+        # die Skripte keinen deutschen Text in Einfachquotes tragen
+        source = "a = 'Das ist ein Fehler'; b = \"Das ist ein Hinweis\"; c = `Das ist ${x} Text`;"
+        found = [
+            next(group for group in match.groups() if group is not None)
+            for match in SCRIPT_LITERAL.finditer(source)
+        ]
+        self.assertEqual(
+            found, ["Das ist ein Fehler", "Das ist ein Hinweis", "Das ist ${x} Text"]
+        )
+
     def test_every_german_literal_of_the_scripts_has_an_english_text(self):
         # Texte, die per setMsg/el/Ternary ins DOM gehen, trägt kein t() ein: der Beobachter
         # übersetzt sie nur, wenn der Katalog sie kennt
@@ -428,7 +442,7 @@ class FrontendCatalogueTest(unittest.TestCase):
                 flags=re.MULTILINE,
             )
             for match in SCRIPT_LITERAL.finditer(source):
-                text = match.group(1) if match.group(1) is not None else match.group(2)
+                text = next(group for group in match.groups() if group is not None)
                 text = re.sub(r"\$\{[^}]*\}", "{}", " ".join(text.split()))
                 if (
                     len(text) > 3
@@ -572,6 +586,34 @@ class HttpErrorTest(ServerCase):
         self.assertEqual(seen, [True])
         self.assertFalse(app._system_lock.locked())
 
+    def test_mdns_is_renamed_under_the_lock(self):
+        # sonst können zwei Speichern den Namen in der Datenbank und im Responder vertauschen
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        seen = []
+        app.mdns = mock.Mock(hostname="alt", address=None)
+        app.mdns.rename.side_effect = lambda name: seen.append(
+            (name, app._system_lock.locked())
+        )
+        app.save_system({"hostname": "neu"})
+        self.assertEqual(seen, [("neu", True)])
+        self.assertFalse(app._system_lock.locked())
+
+    def test_fields_missing_from_the_request_keep_their_stored_value(self):
+        # Vertrag, auf den sich die Seite verlässt: sie sendet nur Geändertes
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.save_system({"hostname": "haus", "holiday_state": "BY", "language": "en"})
+        app.save_system({"hostname": "keller"})
+        config = app.save_system({})
+        self.assertEqual(
+            (config["hostname"], config["holiday_state"], config["language"]),
+            ("keller", "BY", "en"),
+        )
+
     def test_language_is_kept_when_the_request_has_none(self):
         self.addCleanup(i18n.set_language, "de")
         folder = tempfile.mkdtemp()
@@ -608,6 +650,32 @@ class FrontendRuntimeTest(unittest.TestCase):
         if result.returncode != 0:
             raise AssertionError(result.stderr)
         cls.page = json.loads(result.stdout)
+
+    def test_system_settings_send_only_what_changed(self):
+        # eine ältere Seite darf nicht überschreiben, was ein anderes Gerät gespeichert hat
+        result = subprocess.run(
+            [
+                shutil.which("node"),
+                os.path.join(ROOT, "tests", "js", "settings_page.mjs"),
+                pathlib.Path(STATIC, "settings.js").as_uri(),
+                "86400",
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)["system"],
+            [
+                {"language": "en"},  # nur die Sprache wurde gewählt
+                {},  # danach nichts mehr geändert (der Server antwortet mit Deutsch)
+                {"hostname": "neu", "holiday_state": "NW"},
+                # frische Seite ohne Ausgangsstand: alle Felder des Formulars
+                {"hostname": "alt", "holiday_state": "BY", "language": "de"},
+            ],
+        )
 
     def test_english_t_calls_translate_texts_and_fill_values(self):
         english = self.page["english"]

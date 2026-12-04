@@ -707,7 +707,9 @@ class App:
         }
 
     def save_system(self, data):
-        # lesen, zusammenführen, speichern und Sprache setzen: ein Schritt
+        # alles unter einer Sperre (lesen, zusammenführen, speichern, Sprache, mDNS-Name):
+        # zwei Speichern laufen nacheinander, sonst gewinnt in der Datenbank ein anderer
+        # Name als im Responder. Das ist Serialisierung, keine Rückabwicklung bei Fehlern.
         with self._system_lock:
             stored = self.store.json_setting("system", {})
             name = clean_hostname(data.get("hostname", stored.get("hostname")))
@@ -719,8 +721,8 @@ class App:
                 "system", {"hostname": name, "holiday_state": state, "language": lang}
             )
             i18n.set_language(lang)
-        if self.mdns is not None and self.mdns.hostname != name:
-            self.mdns.rename(name)
+            if self.mdns is not None and self.mdns.hostname != name:
+                self.mdns.rename(name)
         return self.system_config({})
 
     def about(self, _qs):

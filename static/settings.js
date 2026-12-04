@@ -679,6 +679,7 @@ export class Settings {
   }
 
   showSystem(cfg) {
+    this.system = cfg; // Stand, gegen den saveSystem die geänderten Felder erkennt
     $("system-form").hostname.value = cfg.hostname;
     $("system-form").holiday_state.value = cfg.holiday_state;
     const lang = $("system-form").language;
@@ -696,11 +697,17 @@ export class Settings {
     ev.preventDefault();
     try {
       const form = $("system-form");
-      const saved = await api("/api/system", {
+      const fields = {
         hostname: form.hostname.value,
         holiday_state: form.holiday_state.value,
         language: form.language.value,
-      });
+      };
+      // nur Geändertes senden: eine ältere Seite überschreibt sonst, was ein anderes Gerät
+      // inzwischen gespeichert hat (der Server behält fehlende Felder)
+      const changed = Object.fromEntries(
+        Object.entries(fields).filter(([key, value]) => value !== this.system?.[key]),
+      );
+      const saved = await api("/api/system", changed);
       if (adoptLanguage(saved.language)) return; // Seite lädt in der neuen Sprache neu
       this.showSystem(saved);
     } catch (err) {
