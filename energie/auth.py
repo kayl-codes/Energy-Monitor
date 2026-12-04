@@ -366,7 +366,8 @@ class Auth:
         pw = hash_secret(clean_password(password))
         with self._lock:
             account = self._existing(name)
-            self.store.set_password(account["name"], pw)
+            if not self.store.set_password(account["name"], pw):
+                raise ValueError(NO_ACCOUNT)  # im Spalt gelöscht
         LOG.info("Passwort von %r zurückgesetzt", account["name"])
 
     def set_role(self, name, role):
@@ -415,10 +416,9 @@ class Auth:
         token = normalize_token(
             token
         )  # falscher Typ: TypeError, bevor ein Versuch zählt
-        (
-            clean_name(name),
-            clean_password(password),
-        )  # Eingabefehler vor der Prüfung melden
+        # Eingabefehler vor der Prüfung melden
+        clean_name(name)
+        clean_password(password)
         key = _target(client)
         self.throttle.attempt(key)
         with self._refund_if_unchecked(key):

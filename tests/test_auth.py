@@ -197,6 +197,22 @@ class SetupAndLoginTest(StoreCase):
             self.auth.change_password("Chef", "falsch-000", "kurz", "s", HERE)
         self.assertEqual(self.auth.throttle._tries, {})
 
+    def test_admin_reset_of_an_account_deleted_in_the_gap_is_an_error(self):
+        self.admin()
+        self.auth.add_user("Gast", USER, PW)
+        other = Auth(self.store, Throttle(), clock=lambda: self.now)  # eigener Lock
+        real = self.store.set_password
+
+        def set_after_delete(*args, **kwargs):
+            other.delete_user("Gast", "Chef")
+            return real(*args, **kwargs)
+
+        with (
+            mock.patch.object(self.store, "set_password", side_effect=set_after_delete),
+            self.assertRaisesRegex(ValueError, "nicht gefunden"),
+        ):
+            self.auth.reset_password("Gast", NEW_PW)
+
     def test_reset_creates_the_account_when_it_was_deleted_in_the_gap(self):
         self.admin()
         self.auth.add_user("Gast", USER, PW)
