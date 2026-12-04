@@ -1383,6 +1383,20 @@ class RuleTest(unittest.TestCase):
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "http://["}))
 
+    def test_origin_without_host_is_foreign(self):
+        # Fehlt der Host, lässt sich die Herkunft nicht prüfen: abweisen, nicht durchlassen
+        origin = "http://energymonitor.local"
+        self.assertTrue(auth_http.foreign_origin({"Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "  ", "Origin": origin}))
+        # ein Origin ohne Rechner („null“, „http://“) gleicht einem fehlenden Host nie
+        self.assertTrue(auth_http.foreign_origin({"Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Origin": "http://"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "http://"}))
+        # ohne Origin gibt es nichts zu prüfen, auch ohne Host (Skripte, curl)
+        self.assertFalse(auth_http.foreign_origin({}))
+
     def test_origin_and_host_may_differ_in_case_and_default_port(self):
         def foreign(host, origin):
             return auth_http.foreign_origin({"Host": host, "Origin": origin})
