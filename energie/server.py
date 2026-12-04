@@ -946,10 +946,10 @@ def _shell_missing(static_dir):
 def _read_error_reply(static_dir, path, exc):
     """Antwort auf einen Lesefehler: 503, wenn die Datei beim Tausch durch das Update verschwand
     (oder die Oberfläche fehlt), sonst ein echter Fehler mit Eintrag im Log (z. B. Rechte)."""
-    if isinstance(exc, FileNotFoundError):
-        LOG.warning("Datei %s nicht lesbar: %s", path, exc)
-        return _retry_reply()
-    if _shell_missing(static_dir):
+    if isinstance(exc, FileNotFoundError) or _shell_missing(static_dir):
+        LOG.warning(
+            "Datei %s nicht lesbar: %s", path, exc
+        )  # mit der Ursache, auch ohne Ordner
         return _retry_reply()
     LOG.error("Datei %s nicht lesbar", path, exc_info=exc)
     return _fresh_reply(500, b"file unreadable", TEXT_TYPE)

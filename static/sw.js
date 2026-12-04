@@ -18,7 +18,9 @@ self.addEventListener("install", (event) => {
         await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "no-cache" }))); // NOSONAR S4158: der Server füllt die Liste beim Ausliefern
       } catch (err) {
         // Der Worker wird nie aktiv, `activate` räumt also nicht auf: den halben Cache selbst löschen
-        await caches.delete(CACHE);
+        await caches
+          .delete(CACHE)
+          .catch((error_) => console.warn("Web-App: halber Speicher nicht gelöscht", error_));
         throw err;
       }
       await self.skipWaiting();

@@ -143,6 +143,12 @@ class ServedTest(unittest.TestCase):
         cls.addClassCleanup(server.shutdown)
         return server
 
+    def tmp_folder(self):
+        """Leerer Ordner für einen eigenen Server; verschwindet nach dem Test (auch halb gelöscht)."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        return folder
+
     def get(self, url, headers=None, server=None):
         port = (server or self.server).server_address[1]
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -214,8 +220,7 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(stale_body, body)
 
     def test_etag_follows_the_content_not_size_or_time(self):
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         path = write(folder, "index.html", "eins")
         server = self.start(folder)
         first, _body = self.get("/", server=server)
@@ -235,8 +240,7 @@ class ServedTest(unittest.TestCase):
 
     def test_missing_static_folder_asks_to_retry(self):
         # Update im Gang: der alte Ordner ist weg, der neue noch nicht da
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        folder = self.tmp_folder()
         write(folder, "index.html", "eins")
         server = self.start(folder)
         missing, _body = self.get("/fehlt.js", server=server)
@@ -255,8 +259,7 @@ class ServedTest(unittest.TestCase):
 
     def test_half_filled_static_folder_asks_to_retry(self):
         # Ordner da, die Startseite noch nicht: beim Kopieren über Laufwerke möglich
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "lang/en.js", "export default {};")
         server = self.start(folder)
         with self.assertLogs("energie", "WARNING"):
@@ -296,23 +299,29 @@ class ServedTest(unittest.TestCase):
             response, _body = self.get("/main.js")
         self.assertEqual(response.status, 500)
         self.assertNotIn("Retry-After", response.headers)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("nicht lesbar", logs.output[0])
+        self.assertIsNotNone(logs.records[0].exc_info)
 
     def test_unreadable_file_without_the_shell_asks_to_retry(self):
         # Tausch durch das Update unter Windows: gesperrt statt verschwunden, die Oberfläche fehlt
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "main.js", "export {};")
         server = self.start(folder)
         with (
             mock.patch(
                 "energie.server._static_reply", side_effect=PermissionError("gesperrt")
             ),
-            self.assertLogs("energie", "WARNING"),
+            self.assertLogs("energie", "WARNING") as logs,
         ):
             response, _body = self.get("/main.js", server=server)
         self.assertEqual(response.status, 503)
         self.assertEqual(response.headers["Retry-After"], "2")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        # erst die Prüfung auf die Oberfläche, dann die Zeile mit der Ursache des Lesefehlers
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("Oberfläche", logs.output[0])
+        self.assertIn("gesperrt", logs.output[1])
 
     def test_data_is_never_cacheable(self):
         response, _body = self.get("/api/health")
@@ -320,8 +329,7 @@ class ServedTest(unittest.TestCase):
         self.assertNotIn("ETag", response.headers)
 
     def test_broken_worker_template_is_logged_and_not_served(self):
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "index.html", "")
         write(folder, pwa.SW_FILE, "// ohne Platzhalter\n")
         server = self.start(folder)
@@ -339,8 +347,7 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(build.call_count, 1)
 
     def test_worker_is_built_once_when_nothing_goes_wrong(self):
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "index.html", "")
         write(folder, pwa.SW_FILE, TEMPLATE)
         server = self.start(folder)
@@ -353,8 +360,7 @@ class ServedTest(unittest.TestCase):
 
     def test_worker_asks_to_retry_when_the_folder_goes_during_the_read(self):
         # Update: die Prüfung auf die Oberfläche war noch gut, beim Lesen ist sie weg
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        folder = self.tmp_folder()
         write(folder, "index.html", "")
         write(folder, pwa.SW_FILE, TEMPLATE)
         server = self.start(folder)
@@ -377,8 +383,7 @@ class ServedTest(unittest.TestCase):
 
     def test_worker_reads_the_new_tree_when_a_listed_file_vanished(self):
         # nach einem FileNotFoundError versucht der Server es ein zweites Mal
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "index.html", "")
         server = self.start(folder)
         new_worker = b"const VERSION = 'neu';"
@@ -391,8 +396,7 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(build.call_count, 2)
 
     def test_missing_worker_template_is_logged_and_not_served(self):
-        folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
+        folder = self.tmp_folder()
         write(folder, "index.html", "")
         server = self.start(folder)
         with (
