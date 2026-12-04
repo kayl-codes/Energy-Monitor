@@ -68,7 +68,12 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
   Updaters muss die **alte** Version die geänderte Datenbank weiter öffnen können.
 - Neue Funktion: Test, `README.md`, `static/help.html` und `CHANGELOG.md` mitziehen.
 - Keine persönlichen Daten (Namen, Heimnetz-Adressen, Pfade) ins Repo: Das Auto-Update verteilt
-  alle Dateien ohne führenden Punkt auf jede Installation.
+  jeden Eintrag im Hauptordner ohne führenden Punkt auf jede Installation, Ordner samt allem darin
+  (auch versteckte Dateien in `docs/` oder `static/`). Draußen bleiben nur versteckte Einträge
+  direkt im Hauptordner und die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
+  `__pycache__`, `venv`): Die verteilt das Update nicht, es lässt die vorhandenen unverändert.
+  Darum liegt diese Datei unter `.claude/` und nicht im Hauptordner: Sie nennt Ports und
+  Testaufbau des Entwicklers.
 
 ## Ablauf: Änderung und Release
 

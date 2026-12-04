@@ -51,7 +51,15 @@ export class AccountTab {
 
   async addUser(form) {
     const data = { name: form.account.value, role: form.role.value, password: form.password.value };
-    this.showUsers((await api(USERS_URL, data)).users);
+    const mine = this.nextChange();
+    let users;
+    try {
+      ({ users } = await api(USERS_URL, data));
+    } catch (err) {
+      await this.load(); // eine überholte Änderung zeigt sonst den alten Stand
+      throw err;
+    }
+    if (mine === this.changes) this.showUsers(users); // nur die letzte Antwort zeigen
     form.reset();
     form.role.value = "user";
     return "Konto angelegt.";
@@ -104,10 +112,18 @@ export class AccountTab {
     await this.change(`${USERS_URL}/delete`, { name });
   }
 
+  // Nummer der Änderung an der Benutzerliste: angezeigt wird nur die Antwort der letzten
+  nextChange() {
+    this.changes = (this.changes || 0) + 1;
+    return this.changes;
+  }
+
   // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
   async change(url, data) {
+    const mine = this.nextChange();
     try {
-      this.showUsers((await api(url, data)).users);
+      const { users } = await api(url, data);
+      if (mine === this.changes) this.showUsers(users);
       setMsg($("account-users-msg"), "Gespeichert.");
       return true;
     } catch (err) {

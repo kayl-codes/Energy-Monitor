@@ -33,7 +33,7 @@ from .analysis import (
     sum_series,
     totals,
 )
-from .auth import Auth
+from .auth import Auth, Busy
 from .auth_http import (
     FOREIGN_ORIGIN,
     AuthApi,
@@ -41,6 +41,7 @@ from .auth_http import (
     read_session,
     refusal,
     session_cookie,
+    visible_to,
 )
 from .config import HOLIDAY_STATES, PHASES
 from .connectors import CATEGORIES, TYPES, type_infos
@@ -68,7 +69,7 @@ from .mdns import DEFAULT_HOSTNAME, clean_hostname
 from .notify import DEFAULTS, Notifier, split_topic_url
 from .sources import PushReader, to_watts
 from .units import entity_hints
-from .updater import UpdateError
+from .updater import InternalUpdateError, UpdateError
 
 LOG = logging.getLogger("energie")
 
@@ -90,6 +91,8 @@ TEXT_TYPE = "text/plain; charset=utf-8"
 LICENSE_URL = "/license"
 API_PREFIX = "/api/"
 NOT_FOUND = "nicht gefunden"
+DATABASE_ERROR = "Datenbankfehler, Einzelheiten stehen im Server-Log"
+INTERNAL_ERROR = "Interner Fehler, Einzelheiten stehen im Server-Log"
 LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
 
 
@@ -145,6 +148,13 @@ def _times(values, factors):
 
 def _all_known(values):
     return all(v is not None for v in values)
+
+
+class ServerFault(Exception):
+    """Fehler auf dem Server, nicht in der Anfrage: wird als HTTP 500 beantwortet.
+
+    Der Handler protokolliert ihn nicht; wer ihn auslöst, hat den Traceback schon geloggt.
+    """
 
 
 @dataclass
@@ -647,6 +657,8 @@ class App:
         """Jetzt auf ein neues Release prüfen und es bei Bedarf einspielen."""
         try:
             return self._updater().run(force=True)
+        except InternalUpdateError as exc:
+            raise ServerFault(str(exc)) from exc
         except UpdateError as exc:
             raise ValueError(str(exc)) from exc
 
@@ -917,9 +929,10 @@ def make_handler(app, static_dir):
                 return self._respond(200, fh.read(), found[1])
 
         def do_POST(self):
-            if foreign_origin(self.headers):
-                return self._send_json({"error": FOREIGN_ORIGIN}, 403)
             length = _content_length(self.headers)
+            if foreign_origin(self.headers):
+                self._drain(length)
+                return self._send_json({"error": FOREIGN_ORIGIN}, 403)
             if length is None:
                 return self._send_json({"error": "ungültige Content-Length"}, 400)
             if length > MAX_BODY:
@@ -937,7 +950,9 @@ def make_handler(app, static_dir):
             port = self.server.server_address[1]
             session = read_session(self.headers, port)
             try:
-                user = app.auth.user_for(session)
+                # die Lebenszeichen-Abfrage braucht keine Sitzung: kein Datenbankzugriff
+                is_health = method == "GET" and path == "/api/health"
+                user = None if is_health else app.auth.user_for(session)
             except sqlite3.Error as exc:
                 return self._database_error(exc)
             denied = refusal(method, path, user)
@@ -956,7 +971,7 @@ def make_handler(app, static_dir):
                 return self._run(lambda: account_routes[path](data, ctx), port=port)
             routes = get_routes if method == "GET" else post_routes
             if path in routes:
-                return self._run(lambda: routes[path](data))
+                return self._run(lambda: visible_to(user, path, routes[path](data)))
             if method == "GET" and path in file_routes:
                 return self._run(lambda: file_routes[path](data), as_file=True)
             return self._send_json({"error": NOT_FOUND}, 404)
@@ -966,11 +981,22 @@ def make_handler(app, static_dir):
             try:
                 result = action()
             except (ValueError, KeyError, TypeError) as exc:
+                path = self._log_path()
+                LOG.debug("Eingabefehler bei %s", path, exc_info=exc)  # mit Traceback
+                if not isinstance(exc, ValueError):  # fehlendes Feld, falscher Typ
+                    LOG.warning("Eingabefehler bei %s: %r", path, exc)  # eine Zeile
                 return self._send_json({"error": str(exc)}, 400)
+            except Busy as exc:
+                return self._send_json({"error": str(exc)}, 503)
             except PermissionError as exc:
                 return self._send_json({"error": str(exc)}, 403)
+            except ServerFault as exc:
+                return self._send_json({"error": str(exc)}, 500)
             except sqlite3.Error as exc:
                 return self._database_error(exc)
+            except Exception:  # Antwort statt abgebrochener Verbindung
+                LOG.exception("Unerwarteter Fehler bei %s", self._log_path())
+                return self._send_json({"error": INTERNAL_ERROR}, 500)
             if as_file:
                 return self._send_file(*result)
             if port is None:
@@ -979,9 +1005,20 @@ def make_handler(app, static_dir):
             cookie = None if session is None else session_cookie(port, session)
             return self._send_json(payload, cookie=cookie)
 
+        def _drain(self, length):
+            """Den Körper einer abgelehnten Anfrage lesen: sonst setzt das Schließen die
+            Verbindung zurück, und der Client sieht die Antwort nicht."""
+            if length and length <= MAX_BODY:
+                self.rfile.read(length)
+
+        def _log_path(self):
+            """Adresse ohne Abfrage und ohne Zeilenumbrüche für das Log (kein Einschleusen)."""
+            return self.path.partition("?")[0].replace("\r", "").replace("\n", "")
+
         def _database_error(self, exc):
+            # der SQLite-Text nennt Tabellen und Spalten: nur ins Log, auch vor der Anmeldung
             LOG.error("Datenbankfehler", exc_info=exc)
-            return self._send_json({"error": f"Datenbankfehler: {exc}"}, 500)
+            return self._send_json({"error": DATABASE_ERROR}, 500)
 
         def _send_file(self, body, name, ctype):
             self.send_response(200)
@@ -1007,6 +1044,13 @@ def make_handler(app, static_dir):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def end_headers(self):  # gilt für jede Antwort, auch Fehlerseiten
+            # keine Einbettung in andere Seiten: SameSite schützt nicht vor einem Rahmen
+            # derselben Site (anderer Dienst auf demselben Rechner), dort ginge das Cookie mit
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
 
         def log_message(self, fmt, *args):
             LOG.debug(fmt, *args)

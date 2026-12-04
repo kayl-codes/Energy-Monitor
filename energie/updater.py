@@ -13,6 +13,8 @@ Das fehlgeschlagene Release wird danach nicht noch einmal versucht.
 """
 
 import compileall
+import contextlib
+import functools
 import json
 import logging
 import os
@@ -34,6 +36,7 @@ LOG = logging.getLogger("energie")
 
 API = "https://api.github.com"
 SETTING_KEY = "update"
+INTERVAL_KEY = "interval_s"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 TAG_PATTERN = re.compile(r"^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?$")
 VERSION_LINE = re.compile(r'^VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
@@ -79,6 +82,10 @@ class InstallError(UpdateError):
     """Das Release selbst ist unbrauchbar; es wird nicht noch einmal versucht."""
 
 
+class InternalUpdateError(UpdateError):
+    """Unerwarteter Fehler im Updater selbst; kein Fehler des Aufrufers (Traceback im Log)."""
+
+
 # ---------------------------------------------------------------- Versionen
 
 
@@ -116,7 +123,7 @@ def pick_release(releases, current, allow_rc, skip=None):
 
 def check_seconds(cfg):
     """Abstand der Release-Abfrage aus den Einstellungen (Standard stündlich)."""
-    value = cfg.get("interval_s")
+    value = cfg.get(INTERVAL_KEY)
     return value if value in CHECK_CHOICES_S else DEFAULT_CHECK_S
 
 
@@ -304,21 +311,33 @@ def restore(app_dir, state_dir):
         shutil.move(os.path.join(backup, name), os.path.join(app_dir, name))
 
 
-def install(archive, app_dir, tag):
-    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung."""
+def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None):
+    """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
+
+    `cancelled()` wird nach dem Prüfen unmittelbar vor dem Dateitausch gefragt: Bei True bleibt
+    die alte Fassung stehen und das Ergebnis ist False, sonst True. `lock` (ein Kontextmanager)
+    gilt von dieser Abfrage bis zum Ende des Tauschs: Wer währenddessen etwas ändern will,
+    kommt erst danach an die Reihe. `cancelled` läuft unter `lock` und darf ihn nicht erneut
+    nehmen (die Sperre ist nicht wiederholbar). `repo` kommt in die Marke, damit ein
+    Rückfall das Release nur für dieses Repo sperrt.
+    """
     state_dir = os.path.join(app_dir, STATE_DIR)
     os.makedirs(state_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="new-", dir=state_dir)
     try:
         tree = extract(archive, work)
         validate(tree, tag)
-        swap(app_dir, tree, state_dir)
+        with lock if lock is not None else contextlib.nullcontext():
+            if cancelled and cancelled():
+                return False
+            swap(app_dir, tree, state_dir)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    write_json(
-        os.path.join(state_dir, MARKER_FILE),
-        {"from": VERSION, "to": tag, "attempts": 0},
-    )
+    marker = {"from": VERSION, "to": tag, "attempts": 0}
+    if repo:
+        marker["repo"] = repo
+    write_json(os.path.join(state_dir, MARKER_FILE), marker)
+    return True
 
 
 # ---------------------------------------------------------------- Marken-Dateien
@@ -344,19 +363,31 @@ def _state_path(app_dir, name):
     return os.path.join(app_dir, STATE_DIR, name)
 
 
-def mark_failed(app_dir, tag, reason):
+def mark_failed(app_dir, tag, reason, repo=None):
+    """Release als gescheitert merken; mit `repo` gilt die Sperre nur für dieses Repo."""
     os.makedirs(os.path.join(app_dir, STATE_DIR), exist_ok=True)
-    write_json(
-        _state_path(app_dir, FAILED_FILE),
-        {"tag": tag, "reason": reason, "ts": int(time.time())},
-    )
+    marker = {"tag": tag, "reason": reason, "ts": int(time.time())}
+    if repo:
+        marker["repo"] = repo
+    write_json(_state_path(app_dir, FAILED_FILE), marker)
+
+
+def skipped_tag(failed, repo):
+    """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes).
+
+    GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung.
+    """
+    marked = failed.get("repo")
+    if marked is None or marked.casefold() == repo.casefold():
+        return failed.get("tag")
+    return None
 
 
 def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
     restore(app_dir, os.path.join(app_dir, STATE_DIR))
-    mark_failed(app_dir, marker.get("to", "?"), reason)
+    mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
         os.remove(_state_path(app_dir, MARKER_FILE))
     except OSError:
@@ -404,6 +435,7 @@ class UpdateWatcher:
         self._errors = 0
         self._unhealthy = 0
         self._settings_rev = 0
+        self._save_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -419,43 +451,55 @@ class UpdateWatcher:
             "repo": cfg.get("repo", ""),
             "rc": bool(cfg.get("rc")),
             "token_set": bool(cfg.get("token")),
-            "interval_s": check_seconds(cfg),
+            INTERVAL_KEY: check_seconds(cfg),
         }
 
     def save(self, data):
-        cfg = self.settings()
+        with self._save_lock:  # Lesen, Zusammenführen und Schreiben nie überlappen
+            cfg = self.settings()
+            merged = self._merge(data, cfg)
+            # Unverändert speichern lässt Prüfung, Takt und Fehlerstand in Ruhe; eine neue
+            # Prüfung nach einem Fehler startet das Ändern der Einstellung oder „Jetzt prüfen“.
+            if merged != cfg:
+                self.store.set_json_setting(SETTING_KEY, merged)
+                self._settings_rev += 1
+                self._forget_last_check()
+        return self.status()
+
+    def _snapshot(self):
+        """Revision und Einstellungen zusammen lesen, nie mitten in einem Speichern."""
+        with self._save_lock:
+            return self._settings_rev, self.settings()
+
+    @staticmethod
+    def _merge(data, cfg):
+        """Neue Einstellungen aus Eingabe und gespeichertem Stand; ValueError bei Fehlern."""
         repo = clean_repo(data.get("repo", cfg.get("repo")))
         token = str(data.get("token") or "").strip() or cfg.get("token", "")
         if data.get("clear_token"):
             token = ""
         enabled = bool(data.get("enabled", cfg.get("enabled")))
-        interval = data.get("interval_s", check_seconds(cfg))
+        interval = data.get(INTERVAL_KEY, check_seconds(cfg))
         if interval not in CHECK_CHOICES_S:
             raise ValueError("Ungültiges Prüfintervall")
         if enabled and not (repo and token):
             raise ValueError(
                 "Für das Auto-Update werden Repo und Zugriffstoken gebraucht"
             )
-        self.store.set_json_setting(
-            SETTING_KEY,
-            {
-                "enabled": enabled,
-                "repo": repo,
-                "token": token,
-                "rc": bool(data.get("rc", cfg.get("rc"))),
-                "interval_s": interval,
-            },
-        )
-        self._settings_rev += 1
-        self._forget_last_check()
-        return self.status()
+        return {
+            "enabled": enabled,
+            "repo": repo,
+            "token": token,
+            "rc": bool(data.get("rc", cfg.get("rc"))),
+            INTERVAL_KEY: interval,
+        }
 
     def _forget_last_check(self):
-        """Nach neuen Einstellungen: Liste frisch holen, alten Fehler vergessen, gleich prüfen."""
+        """Nach neuen Einstellungen: Liste frisch holen, alten Stand vergessen, gleich prüfen."""
         self._etag = self._releases = None
         self._last_run = float("-inf")
         self._errors = 0
-        self.state["error"] = None
+        self.state.update(latest=None, checked=None, error=None)
 
     def status(self):
         failed = read_json(_state_path(self.app_dir, FAILED_FILE))
@@ -495,12 +539,12 @@ class UpdateWatcher:
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
         if read_json(_state_path(self.app_dir, MARKER_FILE)):
             return self._confirm_or_roll_back()
-        cfg = self.settings()
+        revision, cfg = self._snapshot()
         if not cfg.get("enabled"):
             return None
         if time.monotonic() - self._last_run < self._wait_s(cfg) - CLOCK_SLACK_S:
             return None
-        return self.run()
+        return self.run(snapshot=(revision, cfg))
 
     def _wait_s(self, cfg):
         """Abstand bis zur nächsten Abfrage; nach den ersten Fehlern kürzer."""
@@ -528,31 +572,43 @@ class UpdateWatcher:
             os.remove(_state_path(self.app_dir, FAILED_FILE))
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
 
-    def run(self, force=False):
-        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status."""
+    def run(self, force=False, snapshot=None):
+        """Release suchen und, falls neuer, installieren (Neustart folgt) → Status.
+
+        `snapshot` (Revision, Einstellungen) nutzt der automatische Lauf, damit er genau mit
+        den Einstellungen arbeitet, für die `tick` ihn freigegeben hat.
+        """
+        revision, cfg = snapshot or self._snapshot()  # kann werfen: vor der Sperre
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Eine Update-Prüfung läuft bereits")
-        revision, install_error = self._settings_rev, None
+        install_error = None
         try:
-            self._run(force)
+            self._run(force, revision, cfg)
+        except InstallError as exc:
+            self._note_error(str(exc))
+            install_error = str(exc)
         except UpdateError as exc:
             self._note_error(str(exc))
-            if not isinstance(exc, InstallError):
+            if not self._changed_since(revision):
                 raise
-            install_error = str(exc)
+            # Der Fehler gehört zu inzwischen ersetzten Einstellungen: nur ins Log
+            LOG.warning(
+                "Fehler einer Prüfung mit alten Einstellungen verworfen: %s", exc
+            )
         except Exception as exc:
             LOG.exception("Update-Prüfung: interner Fehler")
             message = f"Interner Fehler ({type(exc).__name__}), siehe Log"
             self._note_error(message)
-            raise UpdateError(message) from exc
+            raise InternalUpdateError(message) from exc
         else:
             self._errors = 0
             self.state["error"] = None
         finally:
             self.state["checked"] = int(time.time())
-            if revision == self._settings_rev:
-                self._last_run = time.monotonic()
-            else:  # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten
+            self._last_run = time.monotonic()
+            if revision != self._settings_rev:
+                # währenddessen gespeichert: das Ergebnis gehört zu den alten Werten.
+                # Erst zuweisen, dann prüfen: ein Speichern dazwischen wird so nie überschrieben.
                 self._forget_last_check()
             self._lock.release()
         status = self.status()
@@ -564,8 +620,28 @@ class UpdateWatcher:
         self._errors += 1
         self.state["error"] = text
 
-    def _run(self, force):
-        cfg = self.settings()
+    def _changed_since(self, revision):
+        """True, wenn seit der Momentaufnahme neue Einstellungen gespeichert wurden."""
+        with self._save_lock:  # ein laufendes Speichern erst zu Ende kommen lassen
+            return revision != self._settings_rev
+
+    def _outdated(self, revision, tag, locked=False):
+        """Wie `_changed_since`, mit Log-Eintrag zur ausgelassenen Installation.
+
+        `locked`: Der Aufrufer hält `_save_lock` schon (die Sperre ist nicht wiederholbar).
+        """
+        changed = (
+            revision != self._settings_rev if locked else self._changed_since(revision)
+        )
+        if not changed:
+            return False
+        LOG.info(
+            "Update %s nicht installiert: Einstellungen wurden währenddessen geändert",
+            tag,
+        )
+        return True
+
+    def _run(self, force, revision, cfg):
         repo, token = cfg.get("repo"), cfg.get("token")
         if not repo or not token:
             raise UpdateError("Repo und Zugriffstoken eintragen")
@@ -576,22 +652,33 @@ class UpdateWatcher:
             self._releases = releases
         failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
         release = pick_release(
-            self._releases, VERSION, cfg.get("rc"), skip=failed.get("tag")
+            self._releases, VERSION, cfg.get("rc"), skip=skipped_tag(failed, repo)
         )
         self.state["latest"] = release["tag_name"] if release else None
-        if release:
-            self._install(repo, token, release["tag_name"])
+        # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
+        # den alten Werten installieren, der nächste Durchlauf prüft neu.
+        if release and not self._outdated(revision, release["tag_name"]):
+            self._install(repo, token, release["tag_name"], revision)
 
-    def _install(self, repo, token, tag):
+    def _install(self, repo, token, tag, revision):
         LOG.info("Update %s -> %s", VERSION, tag)
         os.makedirs(os.path.join(self.app_dir, STATE_DIR), exist_ok=True)
         archive = os.path.join(self.app_dir, STATE_DIR, "release.tar.gz")
         try:
             download(repo, tag, token, archive)
-            install(archive, self.app_dir, tag)
+            if self._outdated(revision, tag):  # der Download dauert: nochmals prüfen
+                return
+            # Entpacken und Prüfen dauern auch: letzte Abfrage direkt vor dem Dateitausch,
+            # unter der Speichersperre. Ein Speichern kommt so vor der Abfrage (die Installation
+            # unterbleibt) oder nach dem Tausch an die Reihe, nie dazwischen.
+            cancelled = functools.partial(self._outdated, revision, tag, locked=True)
+            if not install(
+                archive, self.app_dir, tag, cancelled, repo, self._save_lock
+            ):
+                return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
-            mark_failed(self.app_dir, tag, str(exc))
+            mark_failed(self.app_dir, tag, str(exc), repo)
             raise
         finally:
             if os.path.isfile(archive):

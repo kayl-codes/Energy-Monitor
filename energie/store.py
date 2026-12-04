@@ -7,7 +7,10 @@ zweier Zählerstände.
 """
 
 import bisect
+import contextlib
 import json
+import os
+import secrets
 import sqlite3
 import threading
 
@@ -59,6 +62,8 @@ CREATE TABLE IF NOT EXISTS session (
     account TEXT NOT NULL COLLATE NOCASE,
     expires INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS session_expires ON session(expires);
+CREATE INDEX IF NOT EXISTS session_account ON session(account);
 CREATE TABLE IF NOT EXISTS price (
     valid_from INTEGER PRIMARY KEY,
     price REAL NOT NULL
@@ -131,11 +136,28 @@ def _latest(rows):
 
 
 INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+# „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
+# ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
+SQL_SET_ROLE = (
+    "UPDATE account SET role = ? WHERE name = ? AND (? = 'admin' OR role != 'admin' "
+    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
+SQL_DELETE_ACCOUNT = (
+    "DELETE FROM account WHERE name = ? AND (role != 'admin' "
+    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
 INSERT_SESSION = "INSERT INTO session(key, account, expires) VALUES (?, ?, ?)"
 UPSERT_SETTING = (
     "INSERT INTO setting(key, value) VALUES (?, ?) "
     "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
+
+
+def _discard_database(path):
+    """Eine liegengebliebene Datenbankdatei samt Nebendateien entfernen (falls vorhanden)."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path + suffix)
 
 
 class Store:
@@ -223,33 +245,69 @@ class Store:
         self._write(INSERT_ACCOUNT, (name, role, pw, created))
 
     def create_first_admin(self, account, setting, session):
-        """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht."""
+        """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
+
+        → False, wenn es schon ein Konto gibt (auch aus einem anderen Prozess); dann bleibt alles
+        unverändert.
+        """
         with self._lock, self._db:
-            self._db.execute(INSERT_ACCOUNT, account)
+            first = self._db.execute(
+                "INSERT INTO account(name, role, pw, created) SELECT ?, ?, ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM account)",
+                account,
+            )
+            if first.rowcount != 1:
+                return False
             self._db.execute(UPSERT_SETTING, setting)
             self._db.execute(INSERT_SESSION, session)
+        return True
 
     def set_account_role(self, name, role):
-        self._write("UPDATE account SET role = ? WHERE name = ?", (role, name))
+        """→ False, wenn nichts geändert wurde: kein solches Konto oder letzter Administrator."""
+        return self._write(SQL_SET_ROLE, (role, name, role, name)).rowcount == 1
 
-    def set_password(self, name, pw, role=None, keep=""):
-        """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt."""
+    def set_password(self, name, pw, role=None, keep="", expected=None):
+        """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
+
+        Mit `expected` nur, solange das Konto noch dieses gespeicherte Passwort hat (auch gegen
+        einen anderen Prozess, etwa den Reset auf dem Server). → False, wenn nichts geändert wurde
+        (auch wenn es das Konto nicht mehr gibt).
+        """
+        sql = "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?"
+        args = [pw, role, name]
+        if expected is not None:
+            sql += " AND pw = ?"
+            args.append(expected)
         with self._lock, self._db:
-            self._db.execute(
-                "UPDATE account SET pw = ?, role = COALESCE(?, role) WHERE name = ?",
-                (pw, role, name),
-            )
+            if self._db.execute(sql, args).rowcount == 0:
+                return (
+                    False  # kein solches Konto (oder anderes Passwort bei `expected`)
+                )
             self._db.execute(
                 "DELETE FROM session WHERE account = ? AND key != ?", (name, keep)
             )
+        return True
 
     def delete_account(self, name):
+        """Konto samt Sitzungen löschen → False wie bei `set_account_role`."""
         with self._lock, self._db:
+            if self._db.execute(SQL_DELETE_ACCOUNT, (name, name)).rowcount != 1:
+                return False
             self._db.execute("DELETE FROM session WHERE account = ?", (name,))
-            self._db.execute("DELETE FROM account WHERE name = ?", (name,))
+        return True
 
-    def add_session(self, key, name, expires):
-        self._write(INSERT_SESSION, (key, name, expires))
+    def add_session(self, key, name, expires, pw=None):
+        """Sitzung anlegen; mit `pw` nur, solange das Konto noch dieses Passwort hat → False sonst."""
+        if pw is None:
+            self._write(INSERT_SESSION, (key, name, expires))
+            return True
+        with self._lock, self._db:
+            found = self._db.execute(
+                "INSERT INTO session(key, account, expires) SELECT ?, ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?)",
+                (key, name, expires, name, pw),
+            )
+        return found.rowcount == 1
 
     def session_account(self, key, now):
         """{name, role} einer gültigen Sitzung; die Rolle gilt immer so, wie sie jetzt ist."""
@@ -274,6 +332,19 @@ class Store:
 
     def set_setting(self, key, value):
         self._write(UPSERT_SETTING, (key, value))
+
+    def replace_setting_if_password(self, key, value, previous, name, pw):
+        """Einstellung nur ersetzen, solange sie noch `previous` ist (None: sie fehlt) und das
+        Konto noch dieses Passwort hat → False sonst."""
+        with self._lock, self._db:
+            found = self._db.execute(
+                "INSERT INTO setting(key, value) SELECT ?, ? "
+                "WHERE (SELECT value FROM setting WHERE key = ?) IS ? "
+                "AND EXISTS (SELECT 1 FROM account WHERE name = ? AND pw = ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value, key, previous, name, pw),
+            )
+        return found.rowcount == 1
 
     def prices(self, kind="import"):
         """Preisplan [(gültig_ab_ts, €/kWh)], aufsteigend; nie leer.
@@ -301,16 +372,36 @@ class Store:
             ]  # NOSONAR S2077: Tabellenname aus fester Liste
             if count <= 1:
                 raise ValueError("Der letzte Preis kann nicht gelöscht werden")
+            # Tabellenname aus der festen Liste PRICE_TABLES, der Wert ist gebunden
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query
             self._db.execute(
                 f"DELETE FROM {table} WHERE valid_from = ?", (valid_from,)
             )  # NOSONAR S2077: Tabellenname aus fester Liste
 
     def backup_to(self, path):
-        """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei)."""
+        """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei),
+        ohne Sitzungen: beim Zurückspielen soll keine beendete Anmeldung wieder gelten.
+        Unter `path` liegt sie erst, wenn sie fertig ist; scheitert sie, bleibt nichts liegen."""
+        # eigener Name: zwei gleichzeitige Sicherungen stören sich nicht
+        part = f"{path}.{secrets.token_hex(4)}.part"
+        try:
+            self._copy_without_sessions(part)
+            os.replace(part, path)
+        finally:
+            _discard_database(part)
+
+    def _copy_without_sessions(self, path):
         dest = sqlite3.connect(path)
         try:
             with self._lock:
                 self._db.backup(dest)
+            # die Kopie erbt WAL: sonst läge das Löschen in einer Nebendatei, die nicht
+            # mitkopiert wird, wenn ihr Zurückschreiben beim Schließen still scheitert
+            mode = dest.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+            if mode != "delete":
+                raise RuntimeError(f"Sicherungskopie bleibt im Modus {mode}")
+            with dest:
+                dest.execute("DELETE FROM session")
         finally:
             dest.close()
 
@@ -507,15 +598,6 @@ class Store:
                 "VALUES (?, ?, ?)",
                 [(key, ts, e) for ts, e in rows],
             )
-
-    def backup(self, path):
-        """Kopie der Datenbank (konsistent, auch während die Erfassung schreibt)."""
-        target = sqlite3.connect(path)
-        try:
-            with self._lock:
-                self._db.backup(target)
-        finally:
-            target.close()
 
     def energy_series(self, key, boundaries, hourly):
         """Zählerstand an jeder Grenze; vor der ersten Aufzeichnung None.

@@ -10,6 +10,7 @@ import argparse
 import getpass
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -18,7 +19,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from energie.alarms import AlarmMonitor
-from energie.auth import Auth
+from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
 from energie.config import load_config
@@ -93,6 +94,24 @@ def server_answers(port):
         return False
 
 
+ENERGY_TABLES = frozenset(
+    {"setting", "channel", "sample_hour"}
+)  # in jeder Fassung vorhanden
+
+
+def is_energy_database(db_path):
+    """True, wenn die Datei eine SQLite-Datenbank des Energy Monitors ist; sqlite3.Error, wenn
+    sie sich nicht lesen lässt (gesperrt, defekt, keine SQLite-Datei)."""
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute("PRAGMA query_only = ON")  # nur lesen, nichts anlegen
+        rows = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        tables = {name for (name,) in rows}
+    finally:
+        db.close()
+    return ENERGY_TABLES <= tables
+
+
 def require_database(config_path, db_path):
     """Beim Passwort-Reset nie still eine neue, leere Datenbank anlegen (falsche Konfiguration)."""
     explicit = os.environ.get(CONFIG_ENV)
@@ -103,21 +122,66 @@ def require_database(config_path, db_path):
             f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV}, "
             "die Variable hier genauso setzen."
         )
+    try:
+        found = is_energy_database(db_path)
+    except sqlite3.Error as exc:
+        raise SystemExit(f"{db_path} lässt sich nicht lesen: {exc}") from exc
+    if not found:
+        raise SystemExit(
+            f"{db_path} ist keine Energy-Monitor-Datenbank (Tabellen fehlen)."
+        )
     print(f"Datenbank: {db_path}")
+
+
+def not_reset(exc):
+    """Abbruch des Resets, wenn die Datenbank nicht mitspielt (der Server läuft meist noch)."""
+    return SystemExit(
+        f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "
+        "notfalls den Server vorher anhalten."
+    )
+
+
+def reset_command(config_path, cfg, name):
+    """`--reset-password`: vorhandene Datenbank prüfen, öffnen und das Passwort setzen."""
+    require_database(config_path, cfg["db_path"])
+    try:  # schon das Öffnen schreibt (Tabellen ergänzen) und kann an der Sperre scheitern
+        store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+    except sqlite3.Error as exc:
+        raise not_reset(exc) from exc
+    reset_password(store, name)
 
 
 def reset_password(store, name, ask=getpass.getpass):
     """Notfall auf dem Server: Passwort neu setzen, das Konto ist danach Administrator."""
-    password = ask("Neues Passwort: ")
-    if password != ask("Passwort wiederholen: "):
-        raise SystemExit("Die Eingaben stimmen nicht überein")
-    auth = Auth(store)
     try:
+        clean_name(name)  # vor den Eingaben, nicht erst nach zwei Passwörtern
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    try:
+        password = ask("Neues Passwort: ")
+        repeated = ask("Passwort wiederholen: ")
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise SystemExit("Abgebrochen, das Passwort wurde nicht geändert.") from exc
+    if password != repeated:
+        raise SystemExit("Die Eingaben stimmen nicht überein")
+    try:
+        auth = Auth(store)  # rechnet schon einen Hash: kann wie das Setzen scheitern
+        # vor der Änderung gelesen: ein Fehler danach dürfte nicht "nicht geändert" melden
+        has_token = auth.has_emergency_token()
         saved = auth.make_admin(name, password)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    except HashUnavailable as exc:
+        cause = exc.__cause__  # ein MemoryError bringt keinen Text mit
+        reason = str(cause or "ohne Angabe") or type(cause).__name__
+        raise SystemExit(
+            f"Das Passwort wurde nicht geändert ({exc}: {reason}). "
+            "Arbeitsspeicher und OpenSSL dieses Servers prüfen."
+        ) from exc
+    except (sqlite3.Error, Busy) as exc:
+        raise not_reset(exc) from exc
     print(f"Passwort gesetzt, {saved} ist Administrator.")
-    if not auth.has_emergency_token():
+    if not has_token:
         print(
             "Es gibt noch keinen Notfall-Token: unter Einstellungen → Konto erzeugen."
         )
@@ -141,17 +205,21 @@ def main():
         help="Passwort eines Kontos neu setzen (Konto wird bei Bedarf als Admin angelegt)",
     )
     args = parser.parse_args()
+    resetting = args.reset_password is not None  # auch ein leerer Name ist ein Befehl
+    if args.import_ha and resetting:
+        parser.error("--import-ha und --reset-password nicht zusammen angeben")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
-    command = args.import_ha or args.reset_password  # kein Serverstart
+    command = args.import_ha or resetting  # kein Serverstart
     if not command and startup_guard(BASE_DIR):
         respawn()
     config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
     cfg = load_config(config_path, BASE_DIR)
-    if args.reset_password:
-        require_database(config_path, cfg["db_path"])
+    if resetting:
+        reset_command(config_path, cfg, args.reset_password)
+        return
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)

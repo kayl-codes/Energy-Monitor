@@ -34,6 +34,8 @@ USER_GET = frozenset(
     }
 )
 USER_POST = frozenset({"/api/ui", "/api/auth/password"})
+# Antworten, von denen Benutzerkonten nur diese Felder sehen (der Kalender braucht das Bundesland)
+USER_FIELDS = {"/api/system": ("holiday_state",)}
 
 LOGIN_NEEDED = "Anmeldung erforderlich"
 ADMIN_NEEDED = "Dafür sind Administrator-Rechte nötig"
@@ -54,10 +56,35 @@ def refusal(method, path, user):
     return 403, ADMIN_NEEDED
 
 
+def visible_to(user, path, answer):
+    """Die Antwort, gekürzt auf das, was dieses Konto sehen darf."""
+    fields = USER_FIELDS.get(path)
+    if fields is None or user["role"] == ADMIN:
+        return answer
+    return {key: answer[key] for key in fields}
+
+
+DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def _authority(text, scheme):
+    """Rechner und Port ohne Groß-/Kleinschreibung und ohne den Standardport des Schemas."""
+    text = text.lower()
+    port = DEFAULT_PORTS.get(scheme, "")
+    return text[: -len(port)] if port and text.endswith(port) else text
+
+
 def foreign_origin(headers):
     """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
     origin = headers.get("Origin")
-    return bool(origin) and urlparse(origin).netloc != headers.get("Host", "")
+    if not origin:
+        return False
+    try:
+        parts = urlparse(origin)
+        host = headers.get("Host", "")
+        return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
+    except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
+        return True
 
 
 def cookie_name(port):

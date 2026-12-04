@@ -151,8 +151,9 @@ class ReadTest(unittest.TestCase):
 
     def test_no_connection(self):
         cfg = EmporiaVueConnector.clean({"host": "127.0.0.1:9"})
+        connector = EmporiaVueConnector(cfg)
         with self.assertRaisesRegex(ConnectorError, "Keine Verbindung"):
-            EmporiaVueConnector(cfg).read()
+            connector.read()
 
 
 class ChannelRoutingTest(unittest.TestCase):

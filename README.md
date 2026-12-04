@@ -43,6 +43,9 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   Anmeldung von diesem Gerät 5 Minuten gesperrt.
 - **Schnittstelle:** Alles unter `/api/` verlangt die Anmeldung. Ausnahmen: `/api/health` (nur
   „läuft“), die Anmelde-Adressen unter `/api/auth` und `/api/ingest` mit seinem eigenen Geheimnis.
+- **Einbetten:** Die Seite lässt sich nicht in andere Seiten einbetten (iframe, etwa die
+  Webseiten-Karte eines Dashboards). So kann keine fremde Seite Klicks in einer angemeldeten
+  Sitzung unterschieben.
 - **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
   `proxy_set_header Host $http_host;`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die
   Sperre nach Fehlversuchen gilt dann für alle gemeinsam.
@@ -315,7 +318,8 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   fragt im gewählten Abstand die Release-Liste ab (1 mal am Tag bis jede Minute, Standard jede
   Stunde; mit ETag, das zählt nicht gegen das Abruf-Limit). „Jetzt prüfen“ fragt sofort, nach dem
   Speichern der Einstellungen prüft er innerhalb einer Minute, und nach einem Fehler versucht er es
-  anfangs schon nach 5 Minuten erneut.
+  anfangs schon nach etwa 5 Minuten erneut (bei kürzerem Abstand nach diesem). Er schaut dafür
+  minütlich nach, es kann also bis zu eine Minute länger dauern.
 - **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
   „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
   und geht nur an `api.github.com`.
@@ -348,7 +352,9 @@ der Server die Uhrzeit, läuft die Sicherung beim nächsten Start. Schlägt sie 
 Push. „Jetzt sichern“ legt sofort eine an.
 
 Zurückspielen: Server beenden, die gewünschte Kopie über die Datenbankdatei legen, die Dateien
-`<db>-wal` und `<db>-shm` löschen, Server starten. Der Backup-Ordner sollte zusätzlich auf
+`<db>-wal` und `<db>-shm` löschen, Server starten. Sicherungen enthalten keine Sitzungen (nach
+dem Zurückspielen neu anmelden), aber Passwörter und Notfall-Token vom Zeitpunkt der Sicherung:
+Waren sie inzwischen geändert, weil jemand sie kannte, danach neu setzen. Der Backup-Ordner sollte zusätzlich auf
 einem anderen Datenträger gesichert werden, sonst schützt er nicht vor einem Plattenausfall.
 
 ## Verlauf aus Home Assistant übernehmen
@@ -383,8 +389,9 @@ des Batterie-Ladestands übernommen.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
   funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
-- [CLAUDE.md](CLAUDE.md) (Aufbau und Regeln), [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte),
-  [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen), [CHANGELOG.md](CHANGELOG.md).
+- Aufbau und Regeln für Entwickler: `.claude/CLAUDE.md` (nur im Repository, nicht in Installationen),
+  [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte), [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen),
+  [CHANGELOG.md](CHANGELOG.md).
 
 ## Hinweise
 

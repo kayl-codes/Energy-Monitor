@@ -14,7 +14,9 @@ EN = {
     "JSON-Objekt erwartet": "JSON object expected",
     "ungültiges JSON": "invalid JSON",
     "ungültige Content-Length": "invalid Content-Length",
-    "Datenbankfehler: {}": "Database error: {}",
+    "Datenbankfehler, Einzelheiten stehen im Server-Log": "Database error, details are in the server log",
+    "Interner Fehler, Einzelheiten stehen im Server-Log": "Internal error, details are in the server log",
+    "Sicherungskopie bleibt im Modus {}": "Backup copy stays in mode {}",
     "Feld '{}' fehlt oder hat den falschen Typ": "Field '{}' is missing or has the wrong type",
     "Unbekannter Kanal: {}": "Unknown channel: {}",
     "Zeitraum liegt in der Zukunft": "The period lies in the future",
@@ -34,7 +36,22 @@ EN = {
     "Name: 1 bis 32 Zeichen, Buchstaben, Ziffern, Leerzeichen und . _ -": (
         "Name: 1 to 32 characters, letters, digits, spaces and . _ -"
     ),
-    "Passwort: ungültige Zeichen": "Password: invalid characters",
+    "{}: ungültige Zeichen": "{}: invalid characters",
+    "{}: Text erwartet": "{}: text expected",
+    "nicht unterstützte Kostenparameter": "unsupported cost parameters",
+    "unerwartete Länge von Salz oder Prüfsumme": "unexpected length of salt or checksum",
+    "Passwort": "Password",
+    "Notfall-Token": "Emergency token",
+    "Berechtigung": "Permission",
+    "Der Server ist gerade ausgelastet, bitte gleich noch einmal versuchen": (
+        "The server is busy, please try again in a moment"
+    ),
+    "Die Passwortprüfung ist auf diesem Server nicht möglich": (
+        "Password checking is not possible on this server"
+    ),
+    "Das Konto wurde inzwischen geändert, bitte erneut versuchen": (
+        "The account was changed in the meantime, please try again"
+    ),
     "Passwort: {} bis {} Zeichen": "Password: {} to {} characters",
     "Unbekannte Berechtigungsstufe": "Unknown permission level",
     "Diesen Namen gibt es schon": "This name already exists",

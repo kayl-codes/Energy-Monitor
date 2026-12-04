@@ -14,7 +14,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - `/api/health` für den Gesundheitscheck ohne Anmeldung.
 - Logo, Icons und Banner; Favicon, Apple-Touch-Icon und Web-Manifest.
 - Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
-  nach Fehlern anfangs schon nach 5 Minuten erneut.
+  nach Fehlern anfangs schon nach etwa 5 Minuten erneut.
 - Projektunterlagen: CI, Pull-Request-Vorlage, Review-Checkliste, Roadmap, Backlog.
 - Zweisprachigkeit Deutsch/Englisch: Oberfläche, Hilfe, Meldungen des Servers, Push-Nachrichten,
   Berichte und CSV-Export. Die Sprache gilt für den ganzen Server und wird unter
@@ -27,6 +27,28 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.
 - Anfragen, die der Browser von einer fremden Seite aus schickt, werden abgelehnt.
+- Die Seite lässt sich nicht mehr in andere Seiten einbetten (iframe), auch nicht in die
+  Webseiten-Karte eines Dashboards.
+- Datensicherungen enthalten keine Sitzungen: nach dem Zurückspielen ist neu anzumelden.
+
+### Fixed
+
+- Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
+  Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
+- Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;
+  nach einem Repo-Wechsel wird derselbe Tag im neuen Repo wieder versucht.
+- Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
+  inzwischen gespeicherte Einstellungen nicht mehr zurück.
+- Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
+  letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
+- Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
+- Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
+  schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
+  mit Traceback im Log.
+- Codepflege nach SonarCloud-Altlasten: Konstanten statt wiederholter Texte, begründete
+  Ausnahmen für Multicast-Gruppen und HTTP-Batterie, genauere Tests.
+- Tests: Die Prüfung der Intervall-Auswahl führt den Konstruktor der Einstellungsseite in Node
+  aus (ohne Pakete und Browser), statt nur den Aufruf aus dem Quelltext auszuschneiden.
 
 ## [0.9.0] - 2026-12-02
 
