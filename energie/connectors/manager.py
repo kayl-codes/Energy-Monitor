@@ -268,12 +268,15 @@ class ConnectorManager:
             out[entity] = cache[connector_id].get(signal)
         return out
 
+    def _runner_snapshot(self):
+        """Kopie von runners; save() und delete() ändern es unter derselben Sperre."""
+        with self._lock:
+            return list(self.runners.items())
+
     def available(self, now):
         """Aktuelle Werte aller Konnektoren für die Zuordnung in der Oberfläche."""
         out = {}
-        # Schnappschuss: runners ändert sich beim Speichern der Einstellungen
-        runners = list(self.runners.items())
-        for connector_id, runner in runners:
+        for connector_id, runner in self._runner_snapshot():
             for name, value in runner.fresh(now).items():
                 if value is not None:
                     out[entity_name(connector_id, name)] = value
@@ -286,9 +289,7 @@ class ConnectorManager:
         Kreise und Hauptphasen gehören in keine Quelle.
         """
         out = {}
-        # Schnappschuss: runners ändert sich beim Speichern der Einstellungen
-        runners = list(self.runners.items())
-        for connector_id, runner in runners:
+        for connector_id, runner in self._runner_snapshot():
             circuits = TYPES[runner.spec["type"]].provides_channels
             for name, value in runner.fresh(now).items():
                 if value is not None:

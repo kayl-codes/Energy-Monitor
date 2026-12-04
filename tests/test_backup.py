@@ -87,6 +87,7 @@ class BackupTest(unittest.TestCase):
         with self.assertLogs("energie", "ERROR") as logs:
             broken.tick(now)
         self.assertIn("Backup fehlgeschlagen", logs.output[0])
+        self.assertIsNotNone(logs.records[0].exc_info)  # mit Traceback
         self.assertEqual(len(self.notifier.sent), 1)
         self.assertEqual(self.notifier.sent[0][0], "Backup fehlgeschlagen")
         self.assertFalse(broken.status()["last"]["ok"])
