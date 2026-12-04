@@ -401,6 +401,7 @@ class ServedTest(unittest.TestCase):
         folder = self.tmp_folder()
         write(folder, "index.html", "")
         write(folder, "neu.js", "export {};")
+        write(folder, "alt.js", "export {};")
         write(folder, pwa.SW_FILE, TEMPLATE)
         server = self.start(folder)
         real_version = pwa.shell_version
@@ -409,6 +410,8 @@ class ServedTest(unittest.TestCase):
         def vanished_once(files):
             calls.append(files)
             if len(calls) == 1:
+                # die Datei der alten Liste verschwindet wirklich, bevor das Hashen scheitert
+                os.remove(os.path.join(folder, "alt.js"))
                 raise FileNotFoundError("alte Liste")
             return real_version(files)
 
@@ -417,6 +420,8 @@ class ServedTest(unittest.TestCase):
         version, precache = worker_values(body)
         self.assertEqual(response.status, 200)
         self.assertEqual(len(calls), 2)
+        # der zweite Versuch hat den Ordner neu gelesen: die alte Liste wird nicht wiederverwendet
+        self.assertNotEqual(calls[0], calls[1])
         self.assertEqual(version, real_version(pwa.static_files(folder, CONTENT_TYPES)))
         self.assertEqual(precache, ["/", "/neu.js"])
 

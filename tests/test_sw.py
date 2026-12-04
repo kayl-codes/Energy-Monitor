@@ -56,6 +56,8 @@ class ServiceWorkerTest(unittest.TestCase):
                 "message": "Netz weg",
                 "order": [f"delete {CURRENT}"],
                 "skipWaiting": 0,
+                # der schon geschriebene Teil ist mit dem Speicher verschwunden
+                "stored": [],
             },
         )
 
@@ -106,7 +108,8 @@ class ServiceWorkerTest(unittest.TestCase):
     def test_a_failed_answer_is_passed_on_but_not_kept(self):
         self.assertEqual(
             self.run_case("fetch_keeps_only_good_answers"),
-            {"status": 404, "stored": []},
+            # die Antwort des Servers kommt unverändert durch, auch ihr Inhalt
+            {"status": 404, "body": "vom Server", "stored": []},
         )
 
     def test_data_license_worker_posts_and_foreign_origins_bypass_the_cache(self):

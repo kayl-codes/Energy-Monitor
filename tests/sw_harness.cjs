@@ -55,8 +55,11 @@ function build(opts) {
     return {
       addAll: async (requests) => {
         log.added.push(...requests.map((request) => `${request.url} ${request.cache}`));
+        // wie im Browser kann ein Teil schon im Speicher liegen, wenn eine Anfrage scheitert
+        for (const request of opts.addAllFails ? requests.slice(0, 1) : requests) {
+          entries.set(request.url, makeResponse("vorgeladen"));
+        }
         if (opts.addAllFails) throw new Error("Netz weg");
-        for (const request of requests) entries.set(request.url, makeResponse("vorgeladen"));
       },
       match: async (key) => {
         if (opts.matchFails) throw new Error("Lesefehler");
@@ -139,8 +142,10 @@ const CASES = {
     };
   },
   async install_fails_new_cache() {
-    const { listeners, log } = build({ addAllFails: true });
-    return { ...(await fire(listeners, "install")), order: log.order, skipWaiting: log.skipWaiting };
+    const { listeners, log, stored } = build({ addAllFails: true });
+    const result = await fire(listeners, "install");
+    // vom halben Füllen darf nichts übrig bleiben
+    return { ...result, order: log.order, skipWaiting: log.skipWaiting, stored: stored() };
   },
   async install_fails_cache_of_active_worker() {
     const { listeners, log } = build({ addAllFails: true, existing: [CURRENT] });
@@ -168,7 +173,7 @@ const CASES = {
   async fetch_keeps_only_good_answers() {
     const { listeners, stored } = build({ existing: [CURRENT], status: 404 });
     const answer = await ask(listeners, "https://geraet/main.js");
-    return { status: answer.status, stored: stored() };
+    return { status: answer.status, body: answer.consume(), stored: stored() };
   },
   async fetch_leaves_data_and_foreign_requests_alone() {
     const { listeners } = build({ existing: [CURRENT] });
