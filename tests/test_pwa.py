@@ -325,6 +325,22 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual([entry.split(":")[0] for entry in logs.output], ["WARNING"])
 
+    def test_worker_reads_the_new_tree_when_a_listed_file_vanished(self):
+        # der Tausch kam nach dem Durchlaufen des Ordners: die Datei der alten Liste fehlt,
+        # ein zweiter Versuch sieht den neuen Stand und liefert den Worker
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        write(folder, "index.html", "")
+        server = self.start(folder)
+        new_worker = b"const VERSION = 'neu';"
+        with mock.patch(
+            "energie.server.service_worker",
+            side_effect=[FileNotFoundError("alte Liste"), new_worker],
+        ) as build:
+            response, body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual((response.status, body), (200, new_worker))
+        self.assertEqual(build.call_count, 2)
+
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)

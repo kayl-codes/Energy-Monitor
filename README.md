@@ -58,8 +58,10 @@ Ohne Anmeldung zeigt die Seite keine Daten.
 
 Die Seite lässt sich auf dem Handy als App auf den Startbildschirm legen. Die App zeigt nur an,
 auf dem Handy läuft nichts vom Server. Ein Service Worker (`static/sw.js`) hält die Oberfläche auf
-dem Gerät, beim Öffnen gehen nur noch die Daten (`/api/…`) übers Netz. Nach einem Update des
-Servers holt die App die neue Oberfläche von selbst und lädt einmal neu.
+dem Gerät, beim Öffnen gehen nur noch die Daten (`/api/…`) übers Netz. Zusätzlich fragt die App
+beim Öffnen nach, ob `sw.js` neu ist (so erfährt sie von einem Update). Die Icons (PNG) holt das
+Handy bei der Installation; die Seite selbst zeigt keines davon an und braucht sie offline nicht.
+Nach einem Update des Servers holt die App die neue Oberfläche von selbst und lädt einmal neu.
 
 Browser erlauben das nur über https (oder `localhost`). Über `http://<Rechner>:8097` funktioniert
 die Seite wie bisher, bleibt aber nicht auf dem Gerät. Auch dort fragt der Browser je Datei nur

@@ -894,6 +894,16 @@ def _fresh_reply(status, body, ctype, extra=None):
     return status, headers | (extra or {}), body
 
 
+def _build_service_worker(static_dir):
+    """Inhalt von /sw.js. Verschwindet eine Datei der Liste, während sie gelesen wird (der
+    Tausch durch das Update kam nach dem Durchlaufen des Ordners), liest ein zweiter Versuch
+    den neuen Stand; erst ein erneuter Fehler zählt."""
+    try:
+        return service_worker(static_dir, CONTENT_TYPES)
+    except FileNotFoundError:
+        return service_worker(static_dir, CONTENT_TYPES)
+
+
 def _service_worker_reply(static_dir):
     """Antwort für /sw.js. Fehlt die Vorlage oder ist sie kaputt: 500 und Eintrag im Log.
 
@@ -902,7 +912,7 @@ def _service_worker_reply(static_dir):
     den anderen Dateien: 503, später noch einmal fragen.
     """
     try:
-        body = service_worker(static_dir, CONTENT_TYPES)
+        body = _build_service_worker(static_dir)
     except (OSError, ValueError) as exc:
         # ValueError: kaputte Vorlage, das bleibt ein Fehler; OSError ohne Oberfläche: Tausch
         if not isinstance(exc, ValueError) and _shell_missing(static_dir):
