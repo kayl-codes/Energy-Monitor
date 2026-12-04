@@ -91,7 +91,7 @@ class HttpJsonConnector(Connector):
             "label": "Adresse (URL)",
             "kind": "text",
             "required": True,
-            "placeholder": "http://192.168.1.50/rpc/Switch.GetStatus?id=0",
+            "placeholder": "http://192.168.1.50/rpc/Switch.GetStatus?id=0",  # NOSONAR S1313 S5332: nur Beispiel im Formular
         },
         {"key": "username", "label": "Benutzer (optional)", "kind": "text"},
         {"key": "password", "label": "Passwort (optional)", "kind": "password"},

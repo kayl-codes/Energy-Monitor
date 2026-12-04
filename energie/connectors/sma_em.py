@@ -19,7 +19,7 @@ import time
 
 from .base import Connector, ConnectorError, register
 
-GROUP = "239.12.255.254"
+GROUP = "239.12.255.254"  # NOSONAR S1313: feste SMA-Multicast-Gruppe
 PORT = 9522
 TIMEOUT_S = 3
 MAGIC = b"SMA\x00"

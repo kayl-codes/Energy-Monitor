@@ -73,8 +73,9 @@ class CleanTest(unittest.TestCase):
             {"signals": signals(("a", "sensor.x", 1), ("a", "sensor.y", 1))},
             {"signals": signals(("a", "sensor.x", 0))},
         ):
+            config = self.base(**extra)
             with self.assertRaises(ValueError, msg=str(extra)):
-                HomeAssistantConnector.clean(self.base(**extra))
+                HomeAssistantConnector.clean(config)
 
     def test_registered_as_hub(self):
         self.assertIn(TYPES["homeassistant"].category, CATEGORIES)
@@ -143,12 +144,14 @@ class ReadTest(unittest.TestCase):
         self.assertIn("nicht gefunden", problems["fehlt"])
 
     def test_only_problems_raise(self):
+        connector = self.connector([("x", "sensor.gibtsnicht", 1)])
         with self.assertRaisesRegex(ConnectorError, "nicht gefunden"):
-            self.connector([("x", "sensor.gibtsnicht", 1)]).read()
+            connector.read()
 
     def test_wrong_token_is_explained(self):
+        connector = self.connector([("x", "sensor.grid", 1)], token="falsch")
         with self.assertRaisesRegex(ConnectorError, "Token"):
-            self.connector([("x", "sensor.grid", 1)], token="falsch").read()
+            connector.read()
 
     def test_no_connection(self):
         cfg = HomeAssistantConnector.clean(
@@ -158,8 +161,9 @@ class ReadTest(unittest.TestCase):
                 "signals": signals(("x", "sensor.grid", 1)),
             }
         )
+        connector = HomeAssistantConnector(cfg)
         with self.assertRaisesRegex(ConnectorError, "Keine Verbindung"):
-            HomeAssistantConnector(cfg).read()
+            connector.read()
 
 
 if __name__ == "__main__":
