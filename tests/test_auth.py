@@ -1514,7 +1514,15 @@ class HttpTest(unittest.TestCase):
 
     def test_update_health_check_works_with_password_protection(self):
         self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
-        self.assertTrue(server_answers(self.port))
+        self.assert_health_check_reaches_server()
+
+    def assert_health_check_reaches_server(self):
+        """Die Prüfung meldet "lebt" und der Server hat ihre Anfrage wirklich bekommen."""
+        with mock.patch.object(
+            self.server, "finish_request", wraps=self.server.finish_request
+        ) as served:
+            self.assertTrue(server_answers(self.port))
+        served.assert_called_once()
 
     def test_update_health_check_ignores_a_proxy_in_the_environment(self):
         # ein Proxy der Umgebung erreicht den Loopback nicht: ginge die Prüfung dorthin, gälte
@@ -1533,17 +1541,24 @@ class HttpTest(unittest.TestCase):
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         self.addCleanup(proxy.server_close)
         self.addCleanup(proxy.shutdown)
+        # no_proxy leeren: sonst führte ein no_proxy der Umgebung den Loopback am Proxy vorbei
+        # und der Test bliebe auch mit proxy-fähigem Code grün
         env = {
             name: f"http://127.0.0.1:{proxy.server_port}"
             for name in ("http_proxy", "HTTP_PROXY")
-        }
+        } | {"no_proxy": "", "NO_PROXY": ""}
         # urlopen baut seinen Standard-Opener einmal je Prozess: frisch bauen lassen, sonst
         # hinge das Ergebnis davon ab, ob davor schon ein Test urlopen benutzt hat
         with (
             mock.patch.dict(os.environ, env),
             mock.patch.object(urllib.request, "_opener", None),
         ):
-            self.assertTrue(server_answers(self.port))
+            # Vorbedingung: die Umgebung wirkt wirklich als Proxy, sonst prüfte der Test nichts
+            self.assertEqual(
+                urllib.request.getproxies().get("http"),
+                f"http://127.0.0.1:{proxy.server_port}",
+            )
+            self.assert_health_check_reaches_server()
         self.assertEqual(asked, [])
 
     def answer_headers(self, method, path, cookie=None, body=None):
