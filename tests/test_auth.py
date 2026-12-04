@@ -1383,6 +1383,20 @@ class RuleTest(unittest.TestCase):
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "http://["}))
 
+    def test_origin_without_host_is_foreign(self):
+        # Fehlt der Host, lässt sich die Herkunft nicht prüfen: abweisen, nicht durchlassen
+        origin = "http://energymonitor.local"
+        self.assertTrue(auth_http.foreign_origin({"Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "  ", "Origin": origin}))
+        # ein Origin ohne Rechner („null“, „http://“) gleicht einem fehlenden Host nie
+        self.assertTrue(auth_http.foreign_origin({"Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Origin": "http://"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "http://"}))
+        # ohne Origin gibt es nichts zu prüfen, auch ohne Host (Skripte, curl)
+        self.assertFalse(auth_http.foreign_origin({}))
+
     def test_origin_and_host_may_differ_in_case_and_default_port(self):
         def foreign(host, origin):
             return auth_http.foreign_origin({"Host": host, "Origin": origin})
@@ -1399,7 +1413,13 @@ class RuleTest(unittest.TestCase):
         self.assertFalse(
             foreign("energymonitor.local:443", "https://energymonitor.local")
         )
-        # ein anderer Port oder ein anderes Schema bleibt eine andere Herkunft
+        # hinter einem TLS-Proxy spricht der Server HTTP, der Browser-Origin ist HTTPS:
+        # das Schema des Origin wird nicht gegen das der Serveranfrage verglichen
+        self.assertFalse(foreign("energymonitor.local", "https://energymonitor.local"))
+        self.assertFalse(
+            foreign("energymonitor.local:8097", "https://energymonitor.local:8097")
+        )
+        # ein anderer Port bleibt eine andere Herkunft, auch der Standardport eines anderen Schemas
         self.assertTrue(
             foreign("energymonitor.local:8097", "http://energymonitor.local")
         )

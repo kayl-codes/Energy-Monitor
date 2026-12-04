@@ -33,9 +33,11 @@ Geprüft gegen den Code am 02.12.2026.
 ## Release und Betrieb
 
 9. Erstes Release (0.9.1) als erster echter Test des Auto-Updates.
-10. SonarCloud: Altbestand der ersten Fassung sichten und abbauen (Stand 02.12.2026 auf `main`:
-   1 Bug, 6 Vulnerabilities, 71 Code Smells). Die automatische Analyse läuft, auch auf Pull
-   Requests (Konfiguration in `.sonarcloud.properties`).
+10. SonarCloud: Altbestand der ersten Fassung abbauen. Teil 1 (Backend und Tests) ist gemergt
+   (PR #8); Stand 04.12.2026 auf `main`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
+   betrifft `app.py`, `server.py`, Store, Export, Notify, Updater, die statischen JS/CSS-Dateien
+   und `test_updater.py`; er folgt, sobald PR #5 (i18n) gemergt ist, sonst gibt es Konflikte. Die
+   automatische Analyse läuft, auch auf Pull Requests (Konfiguration in `.sonarcloud.properties`).
 11. Die Logo- und Banner-SVGs unter `docs/brand/` enthalten Text in der Schrift „Inter“; in Pfade
     wandeln, damit sie ohne die Schrift gleich aussehen.
 12. Dauerbetrieb auf einem eigenen Rechner (Mini-PC oder Linux-VM). Der Dienstbenutzer braucht
@@ -50,3 +52,9 @@ Geprüft gegen den Code am 02.12.2026.
     (siehe Punkt 9).
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
 17. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
+
+## Kleinere Fehler
+
+18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
+    fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
+    (`BackupManager.tick` in `energie/backup.py`).

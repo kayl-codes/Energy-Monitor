@@ -86,3 +86,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
    Updater das Release ab.
 4. Installationen mit eingeschaltetem Auto-Update holen das Release selbst. Ein Release geht also
    ohne weiteren Schritt auf laufende Server: nur auf ausdrücklichen Wunsch anlegen.
+5. Sourcery prüft in diesem privaten Repo neue Pull Requests nicht von selbst. Nach dem Öffnen eines
+   PR mit Logik (Doku-PRs ausgenommen) deshalb gleich `@sourcery-ai review` als eigenen Kommentar
+   posten, sofern noch keine Sourcery-Prüfung da ist (zählt als Auslöser 1 von 5). Danach gilt die
+   Schleife der globalen Regeln.
