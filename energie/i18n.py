@@ -25,6 +25,7 @@ USER_FIELDS = frozenset(
         "path",
         "entity",
         "entities",  # Kennungen der Messwerte je Rolle: werden unverändert zurückgesendet
+        "username",  # Benutzername eines Konnektors: wird beim Speichern zurückgesendet
         "url",
         "address",
         "hostname",

@@ -212,6 +212,15 @@ class TranslateTest(EnglishCase):
             },
         )
 
+    def test_connector_username_is_never_translated(self):
+        # "Passwort" steht im Katalog: der Benutzername käme sonst auf Englisch zurück
+        # und würde beim Speichern des Konnektors so abgelegt
+        payload = {"config": {"username": "Passwort", "label": "Passwort"}}
+        self.assertEqual(
+            i18n.translate(payload),
+            {"config": {"username": "Passwort", "label": "Password"}},
+        )
+
     def test_unknown_language_is_refused_and_falls_back(self):
         with self.assertRaisesRegex(ValueError, "language"):
             i18n.clean_language("fr")
@@ -855,6 +864,7 @@ class FrontendRuntimeTest(unittest.TestCase):
             english["values"], "Version 1.2.3 installed, server restarting …"
         )
         self.assertEqual(english["groupSuffix"], "Haus (group)")  # Name bleibt deutsch
+        self.assertEqual(english["emptyValue"], "Delete account “”?")
         self.assertEqual(
             english["fullSentence"], "New version installed, server restarting …"
         )

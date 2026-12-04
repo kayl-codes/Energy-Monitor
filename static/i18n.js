@@ -35,7 +35,8 @@ function load(catalogue) {
     .filter(([key]) => key.includes("{}"))
     .sort((a, b) => b[0].replaceAll("{}", "").length - a[0].replaceAll("{}", "").length)
     .map(([key, value]) => ({
-      regex: new RegExp(`^${key.split("{}").map(escapeRegex).join("(.+?)")}$`, "s"),
+      // (.*?) wie im Backend: auch ein leerer Wert passt in die Vorlage
+      regex: new RegExp(`^${key.split("{}").map(escapeRegex).join("(.*?)")}$`, "s"),
       value,
     }));
 }

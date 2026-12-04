@@ -48,6 +48,7 @@ result.english = {
   values: en.t("Version {} installiert, Server startet neu …", "1.2.3"),
   fullSentence: en.t("Neue Version installiert, Server startet neu …"), // ohne Versionsangabe (settings.js)
   groupSuffix: en.t("{} (Gruppe)", "Haus"), // der Name bleibt, wie er vergeben wurde
+  emptyValue: en.t("Konto „“ löschen?"), // ein leerer Wert passt ebenfalls in die Vorlage
   padded: en.t("\n  Keine neuere Version gefunden.\t "), // Rand bleibt, nur der Kern wird übersetzt
   multiline: en.t("  Keine neuere\n Version gefunden. "), // Leerraum im Kern wird zu einem Leerzeichen
   blank: [en.t(""), en.t("   "), en.t(" 42 ")], // nichts zu übersetzen: unverändert
