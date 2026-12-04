@@ -21,6 +21,7 @@ from energie import export, i18n, reports
 from energie.collector import Collector
 from energie.config import load_config
 from energie.connectors import ConnectorManager
+from energie.flows import clean_meters
 from energie.lang_en import EN
 from energie.notify import Notifier, digest
 from energie.server import App, make_handler
@@ -220,6 +221,13 @@ class TranslateTest(EnglishCase):
             i18n.translate(payload),
             {"config": {"username": "Passwort", "label": "Password"}},
         )
+
+    def test_meter_inputs_come_back_unchanged_in_english(self):
+        # "Kreis" und "Passwort" stehen im Katalog: Die Eingänge der Netzzähler gehen über
+        # die Einstellungsseite zurück in die Einstellung und dürfen nicht übersetzt werden
+        self.assertIn("Kreis", EN)  # sonst prüft der Test nichts
+        meters = clean_meters({"import": "Kreis", "export": "Passwort"})
+        self.assertEqual(i18n.translate({"meters": meters}), {"meters": meters})
 
     def test_unknown_language_is_refused_and_falls_back(self):
         with self.assertRaisesRegex(ValueError, "language"):
@@ -941,6 +949,76 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(
             german["values"], "Version 1.2.3 installiert, Server startet neu …"
         )
+
+    def test_english_page_translates_text_and_attributes_but_not_protected_parts(self):
+        # echter Übersetzungspfad auf einem kleinen DOM: Textknoten, Attribute, Teilbäume
+        known, english = "Keine neuere Version gefunden.", "No newer version found."
+        dom = self.page["dom"]
+        self.assertEqual(
+            dom["english"],
+            {
+                "heading": english,
+                "field": {
+                    "title": english,
+                    "placeholder": english,
+                    "aria-label": english,
+                    "data-label": english,
+                    "class": known,  # kein übersetztes Attribut
+                },
+                "userName": known,  # translate="no": Nutzername bleibt, wie er vergeben wurde
+                "nestedName": known,  # auch tiefer im geschützten Teilbaum
+                "protectedTitle": known,  # Attribute des geschützten Elements ebenso
+                "textarea": known,
+                "script": known,
+                "style": known,
+                "after": english,  # hinter den übersprungenen Teilbäumen geht es weiter
+                "last": known,  # geschützter Teilbaum ganz am Ende der Seite
+            },
+        )
+
+    def test_observer_translates_later_changes_but_not_protected_ones(self):
+        known, english = "Keine neuere Version gefunden.", "No newer version found."
+        dom = self.page["dom"]
+        self.assertEqual(
+            dom["observes"],
+            {
+                "target": True,  # beobachtet wird die ganze Seite
+                "subtree": True,
+                "characterData": True,
+                "attributeFilter": [
+                    "title",
+                    "placeholder",
+                    "aria-label",
+                    "alt",
+                    "data-label",
+                ],
+            },
+        )
+        self.assertEqual(
+            dom["afterMutations"],
+            {
+                "added": [english, english],  # später eingefügtes Element samt Attribut
+                "addedProtected": [
+                    known,
+                    known,
+                ],  # eingefügt mit translate="no": bleibt
+                "retyped": english,  # geänderter Text
+                "retitled": english,  # geändertes Attribut
+                "protectedTitle": known,  # geschütztes Element: Attribut bleibt
+                "protectedText": known,  # geschützter Text bleibt
+            },
+        )
+
+    def test_german_page_is_left_alone_and_not_observed(self):
+        known = "Keine neuere Version gefunden."
+        german = self.page["dom"]["german"]
+        self.assertEqual(sorted(set(self._texts(german))), [known])  # nichts übersetzt
+        self.assertIsNone(self.page["dom"]["germanObserver"])
+
+    @staticmethod
+    def _texts(page):
+        for value in page.values():
+            yield from (value.values() if isinstance(value, dict) else [value])
 
     def test_page_reloads_only_when_the_new_language_was_really_saved(self):
         def case(returned, reloads, stored):

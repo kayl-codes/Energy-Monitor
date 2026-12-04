@@ -25,6 +25,8 @@ USER_FIELDS = frozenset(
         "path",
         "entity",
         "entities",  # Kennungen der Messwerte je Rolle: werden unverändert zurückgesendet
+        "import",  # Eingänge der Netzzähler (meters.import/export): Kennungen der Messwerte
+        "export",
         "username",  # Benutzername eines Konnektors: wird beim Speichern zurückgesendet
         "circuit_pattern",  # Namensmuster des ESPHome-Konnektors (Eingabe des Nutzers)
         "phase_pattern",
