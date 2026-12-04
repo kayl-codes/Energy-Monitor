@@ -252,12 +252,18 @@ class SetupAndLoginTest(StoreCase):
         self.assertNotIn("ZZZZ", text)
 
     def test_setup_code_comes_from_the_secure_source(self):
-        # unterscheidbare Bytes: ein Code, der sie ignoriert, fiele durch (Base32 von 01 02 03 04 05)
+        # zwei verschiedene Byte-Folgen, je mit dem Base32-Ergebnis: ein Code, der sie ignoriert
+        # (auch einer mit fester Zeichenfolge), besteht höchstens eine der beiden Prüfungen
         with mock.patch(
             "energie.auth.secrets.token_bytes", return_value=bytes([1, 2, 3, 4, 5])
         ) as source:
             self.assertEqual(new_setup_code(), "AEBA-GBAF")
         source.assert_called_once_with(SETUP_CODE_BYTES)
+        with mock.patch(
+            "energie.auth.secrets.token_bytes",
+            return_value=bytes([250, 251, 252, 253, 254]),
+        ):
+            self.assertEqual(new_setup_code(), "7L57-Z7P6")
 
     def test_setup_code_is_short_random_and_gone_after_setup(self):
         code = self.auth.setup_code
