@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -334,14 +335,17 @@ def _keep_names(keep):
     Der Ordner des Updaters wird beim Update geleert und enthält auch das Archiv, das gleich
     heruntergeladen wird. Ein `UpdateError`: Nach einer Korrektur der Einstellung klappt das Update.
     """
+    state = os.path.normcase(STATE_DIR)
     try:
         names = keep() if callable(keep) else keep
         # Ein einzelner String ist ein Name, kein Feld aus Zeichen
         names = (names,) if isinstance(names, str) else tuple(names)
-    except (OSError, ValueError, TypeError) as exc:
+        # Hier, weil ein Eintrag ohne Pfadnamen (None, Zahl) dabei einen TypeError auslöst;
+        # sqlite3.Error: Der Sicherungsordner steht in der Datenbank (gesperrt, beschädigt)
+        in_state_dir = any(os.path.normcase(name) == state for name in names)
+    except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         raise UpdateError(f"Geschützte Pfade nicht bestimmbar: {exc}") from exc
-    state = os.path.normcase(STATE_DIR)
-    if any(os.path.normcase(name) == state for name in names):
+    if in_state_dir:
         raise UpdateError(
             f"Ein Datenpfad liegt im Ordner {STATE_DIR} des Updaters, der beim Update geleert wird"
         )
@@ -484,10 +488,24 @@ def skipped_tag(failed, repo):
     return None
 
 
+def _marker_keep(marker):
+    """Die geschützten Namen aus der Marke; ein beschädigter Eintrag schützt, was lesbar ist.
+
+    `install` schreibt eine Liste von Namen. Alles andere (von Hand geändert, abgeschnitten)
+    darf den Rückfall beim Start nicht abbrechen, sonst startet der Server nie wieder.
+    """
+    keep = marker.get("keep")
+    if isinstance(keep, str):
+        return (keep,)
+    return (
+        tuple(n for n in keep if isinstance(n, str)) if isinstance(keep, list) else ()
+    )
+
+
 def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
-    restore(app_dir, os.path.join(app_dir, STATE_DIR), marker.get("keep") or ())
+    restore(app_dir, os.path.join(app_dir, STATE_DIR), _marker_keep(marker))
     mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
         os.remove(_state_path(app_dir, MARKER_FILE))
