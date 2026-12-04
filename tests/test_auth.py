@@ -20,6 +20,7 @@ from app import require_database, reset_password, server_answers
 from energie import auth_http
 from energie.auth import (
     ADMIN,
+    EMERGENCY_KEY,
     LOCK_S,
     MAX_FAILURES,
     MAX_PASSWORD,
@@ -440,12 +441,21 @@ class SetupAndLoginTest(StoreCase):
     def test_database_error_costs_no_attempt_in_confirmation_and_emergency_reset(self):
         _session, token = self.admin()
         broken = sqlite3.OperationalError("locked")
-        for method, call in (
-            ("account", lambda: self.auth.renew_emergency_token("Chef", PW, HERE)),
-            ("setting", lambda: self.auth.emergency_reset(token, "Chef", PW, HERE)),
+        stored = self.store.setting(EMERGENCY_KEY)
+        for method, effect, call in (
+            (
+                "account",
+                broken,
+                lambda: self.auth.renew_emergency_token("Chef", PW, HERE),
+            ),
+            (  # die erste Abfrage („gibt es einen Token?“) gelingt, die der Prüfung nicht
+                "setting",
+                [stored, broken],
+                lambda: self.auth.emergency_reset(token, "Chef", PW, HERE),
+            ),
         ):
             with (
-                mock.patch.object(self.store, method, side_effect=broken),
+                mock.patch.object(self.store, method, side_effect=effect),
                 self.assertRaises(sqlite3.Error),
             ):
                 call()
@@ -469,6 +479,7 @@ class SetupAndLoginTest(StoreCase):
         ):
             self.auth.login("Chef", "falsch-000", HERE)
         self.assertIn("'Chef'", "\n".join(logs.output))
+        self.assertNotIn("falsch-000", "\n".join(logs.output))
 
     def test_emergency_use_is_logged_even_when_the_session_cannot_start(self):
         _session, token = self.admin()
@@ -494,6 +505,17 @@ class SetupAndLoginTest(StoreCase):
                     self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
         self.auth.login("Chef", PW, HERE)  # nicht gesperrt
         self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
+
+    def test_lock_message_names_the_remaining_minutes_rounded_up(self):
+        seconds = [0.0]
+        throttle = Throttle(clock=lambda: seconds[0])
+        key = _target(HERE, "Chef")
+        for _ in range(MAX_FAILURES):
+            throttle.attempt(key)
+        for passed, minutes in ((0, 5), (1, 5), (61, 4), (LOCK_S - 1, 1), (LOCK_S, 1)):
+            seconds[0] = passed
+            with self.assertRaisesRegex(AuthError, f"bitte {minutes} min"):
+                throttle.attempt(key)
 
     def test_lock_log_names_the_client_not_the_typed_name(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -901,6 +923,40 @@ class ConditionalWriteTest(StoreCase):
         )
         self.assertEqual(self.store.setting("k"), "w")
 
+    def test_backups_carry_no_sessions(self):
+        self.assertTrue(self.store.add_session("s1", "Gast", self.now, self.old))
+        copy = os.path.join(self.tmp.name, "kopie.db")
+        self.store.backup_to(copy)
+        db = sqlite3.connect(copy)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM session").fetchone(), (0,))
+        # eine einzelne, vollständige Datei: nichts liegt in einer WAL-Nebendatei
+        self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM account").fetchone(), (2,))
+        self.assertEqual(self.sessions(), ["s1"])  # die laufende bleibt
+
+    def test_a_failed_backup_leaves_no_file_behind(self):
+        folder = os.path.join(self.tmp.name, "ziel")
+        os.mkdir(folder)
+        self.store._db.execute(
+            "DROP TABLE session"
+        )  # das Löschen in der Kopie scheitert
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.backup_to(os.path.join(folder, "kopie.db"))
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_a_backup_that_cannot_leave_wal_mode_is_refused(self):
+        target = mock.Mock()
+        target.execute.return_value.fetchone.return_value = ("wal",)
+        with (
+            mock.patch.object(self.store, "_db"),
+            mock.patch("energie.store.sqlite3.connect", return_value=target),
+            self.assertRaisesRegex(RuntimeError, "Modus wal"),
+        ):
+            self.store.backup_to(os.path.join(self.tmp.name, "kopie.db"))
+        target.close.assert_called_once()
+        target.execute.assert_called_once()  # nichts gelöscht
+
     def test_session_is_added_only_while_the_account_has_that_password(self):
         self.assertTrue(self.store.add_session("s1", "Gast", self.now, self.old))
         self.assertFalse(self.store.add_session("s2", "Gast", self.now, "anderer"))
@@ -1016,6 +1072,15 @@ class CommandLineTest(unittest.TestCase):
                 side_effect=sqlite3.OperationalError("database is locked"),
             ),
             self.assertRaisesRegex(SystemExit, "nicht geändert"),
+        ):
+            reset_password(store, "Chef", ask=lambda _prompt: PW)
+        failure = HashUnavailable("scrypt")
+        failure.__cause__ = ValueError("memory limit exceeded")
+        with (  # scrypt scheitert schon beim Anlegen von Auth; die Ursache steht dabei
+            mock.patch.object(program, "Auth", side_effect=failure),
+            self.assertRaisesRegex(
+                SystemExit, "nicht geändert.*memory limit exceeded.*OpenSSL"
+            ),
         ):
             reset_password(store, "Chef", ask=lambda _prompt: PW)
         asked = []
@@ -1286,6 +1351,17 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/ui", {"visible": {}}, guest)[0], 200)
         for path in auth_http.USER_POST:  # offen für Konten, nicht für Fremde
             self.assertEqual(self.call(path, {})[0], 401, path)
+
+    def test_a_guest_sees_only_the_holiday_state_of_the_system_settings(self):
+        admin, guest, _token = self.two_accounts()
+        saved = {"hostname": "testname", "holiday_state": "BY"}
+        self.assertEqual(self.call("/api/system", saved, admin)[0], 200)
+        self.assertEqual(
+            self.call("/api/system", cookie=guest)[1], {"holiday_state": "BY"}
+        )
+        self.assertEqual(
+            self.call("/api/system", cookie=admin)[1]["hostname"], "testname"
+        )
 
     def test_every_route_a_guest_may_read_exists_and_answers(self):
         _admin, guest, _token = self.two_accounts()

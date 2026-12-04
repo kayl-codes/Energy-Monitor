@@ -404,7 +404,7 @@ def run_import(store, cfg, stats, since=None):
     if not plan:
         return {}
     backup = f"{cfg['db_path']}.vor-import-{time.strftime('%Y%m%d-%H%M%S')}"
-    store.backup(backup)
+    store.backup_to(backup)
     LOG.info("Sicherung: %s", backup)
     for key, (rows, _kwh) in plan.items():
         store.insert_hours(key, rows)

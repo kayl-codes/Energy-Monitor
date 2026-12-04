@@ -146,14 +146,19 @@ def reset_password(store, name, ask=getpass.getpass):
         raise SystemExit("Abgebrochen, das Passwort wurde nicht geändert.") from exc
     if password != repeated:
         raise SystemExit("Die Eingaben stimmen nicht überein")
-    auth = Auth(store)
     try:
+        auth = Auth(store)  # rechnet schon einen Hash: kann wie das Setzen scheitern
         # vor der Änderung gelesen: ein Fehler danach dürfte nicht "nicht geändert" melden
         has_token = auth.has_emergency_token()
         saved = auth.make_admin(name, password)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    except (sqlite3.Error, Busy, HashUnavailable) as exc:
+    except HashUnavailable as exc:
+        raise SystemExit(
+            f"Das Passwort wurde nicht geändert ({exc}: {exc.__cause__ or 'ohne Angabe'}). "
+            "Arbeitsspeicher und OpenSSL dieses Servers prüfen."
+        ) from exc
+    except (sqlite3.Error, Busy) as exc:
         # der Server läuft meist noch: kurz warten und erneut versuchen
         raise SystemExit(
             f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "

@@ -142,7 +142,20 @@ class RunImportTest(unittest.TestCase):
         )
         means = {T0 + i * H: {"sensor.c1": 100.0, "sensor.l1": 200.0} for i in range(5)}
         fake = FakeStats(means)
+        self.store.add_account("Chef", "admin", "pw", start)
+        self.store.add_session("s1", "Chef", start + 10**9)
         summary = run_import(self.store, self.cfg, fake, since=T0)
+        # die Sicherung davor: ohne Sitzungen und ohne die importierten Stunden
+        (name,) = [n for n in os.listdir(self.folder) if ".vor-import-" in n]
+        copy = sqlite3.connect(os.path.join(self.folder, name))
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.execute("SELECT COUNT(*) FROM session").fetchone(), (0,))
+        self.assertEqual(
+            copy.execute(
+                "SELECT COUNT(*) FROM sample_hour WHERE ts = ?", (T0,)
+            ).fetchone(),
+            (0,),
+        )
         self.assertTrue(fake.closed)
         self.assertEqual(summary["c01"], (3, T0, 0.3))
         # Verbrauch über den Übergang: 3 h importiert + 1 Minute eigene Daten

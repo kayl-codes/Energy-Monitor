@@ -41,6 +41,7 @@ from .auth_http import (
     read_session,
     refusal,
     session_cookie,
+    visible_to,
 )
 from .config import HOLIDAY_STATES, PHASES
 from .connectors import CATEGORIES, TYPES, type_infos
@@ -955,7 +956,7 @@ def make_handler(app, static_dir):
                 return self._run(lambda: account_routes[path](data, ctx), port=port)
             routes = get_routes if method == "GET" else post_routes
             if path in routes:
-                return self._run(lambda: routes[path](data))
+                return self._run(lambda: visible_to(user, path, routes[path](data)))
             if method == "GET" and path in file_routes:
                 return self._run(lambda: file_routes[path](data), as_file=True)
             return self._send_json({"error": NOT_FOUND}, 404)

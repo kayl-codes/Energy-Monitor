@@ -7,7 +7,9 @@ zweier Zählerstände.
 """
 
 import bisect
+import contextlib
 import json
+import os
 import sqlite3
 import threading
 
@@ -138,6 +140,13 @@ UPSERT_SETTING = (
     "INSERT INTO setting(key, value) VALUES (?, ?) "
     "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
+
+
+def _discard_database(path):
+    """Eine liegengebliebene Datenbankdatei samt Nebendateien entfernen (falls vorhanden)."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path + suffix)
 
 
 class Store:
@@ -351,11 +360,28 @@ class Store:
             )  # NOSONAR S2077: Tabellenname aus fester Liste
 
     def backup_to(self, path):
-        """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei)."""
+        """Konsistente Kopie der laufenden Datenbank (SQLite-Backup, auch mit WAL-Datei),
+        ohne Sitzungen: beim Zurückspielen soll keine beendete Anmeldung wieder gelten.
+        Unter `path` liegt sie erst, wenn sie fertig ist; scheitert sie, bleibt nichts liegen."""
+        part = path + ".part"
+        try:
+            self._copy_without_sessions(part)
+            os.replace(part, path)
+        finally:
+            _discard_database(part)
+
+    def _copy_without_sessions(self, path):
         dest = sqlite3.connect(path)
         try:
             with self._lock:
                 self._db.backup(dest)
+            # die Kopie erbt WAL: sonst läge das Löschen in einer Nebendatei, die nicht
+            # mitkopiert wird, wenn ihr Zurückschreiben beim Schließen still scheitert
+            mode = dest.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+            if mode != "delete":
+                raise RuntimeError(f"Sicherungskopie bleibt im Modus {mode}")
+            with dest:
+                dest.execute("DELETE FROM session")
         finally:
             dest.close()
 
@@ -552,15 +578,6 @@ class Store:
                 "VALUES (?, ?, ?)",
                 [(key, ts, e) for ts, e in rows],
             )
-
-    def backup(self, path):
-        """Kopie der Datenbank (konsistent, auch während die Erfassung schreibt)."""
-        target = sqlite3.connect(path)
-        try:
-            with self._lock:
-                self._db.backup(target)
-        finally:
-            target.close()
 
     def energy_series(self, key, boundaries, hourly):
         """Zählerstand an jeder Grenze; vor der ersten Aufzeichnung None.

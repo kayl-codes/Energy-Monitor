@@ -33,6 +33,8 @@ USER_GET = frozenset(
     }
 )
 USER_POST = frozenset({"/api/ui", "/api/auth/password"})
+# Antworten, von denen Benutzerkonten nur diese Felder sehen (der Kalender braucht das Bundesland)
+USER_FIELDS = {"/api/system": ("holiday_state",)}
 
 LOGIN_NEEDED = "Anmeldung erforderlich"
 ADMIN_NEEDED = "Dafür sind Administrator-Rechte nötig"
@@ -51,6 +53,14 @@ def refusal(method, path, user):
     if path in open_to_users or user["role"] == ADMIN:
         return None
     return 403, ADMIN_NEEDED
+
+
+def visible_to(user, path, answer):
+    """Die Antwort, gekürzt auf das, was dieses Konto sehen darf."""
+    fields = USER_FIELDS.get(path)
+    if fields is None or user["role"] == ADMIN:
+        return answer
+    return {key: answer[key] for key in fields}
 
 
 def foreign_origin(headers):

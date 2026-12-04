@@ -16,6 +16,7 @@ import functools
 import hashlib
 import hmac
 import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -216,7 +217,7 @@ class Throttle:
                 if count >= limit:
                     # nur die Gegenstelle: der Name im Schlüssel kann ein Passwort sein
                     LOG.warning("Anmeldung gesperrt für Gegenstelle %s", entry[0])
-                    minutes = int((LOCK_S - (now - last)) // 60) + 1
+                    minutes = max(1, math.ceil((LOCK_S - (now - last)) / 60))
                     raise AuthError(
                         f"Zu viele Fehlversuche, bitte {minutes} min warten"
                     )

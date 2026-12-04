@@ -23,6 +23,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.
 - Anfragen, die der Browser von einer fremden Seite aus schickt, werden abgelehnt.
+- Datensicherungen enthalten keine Sitzungen: nach dem Zurückspielen ist neu anzumelden.
 
 ### Fixed
 

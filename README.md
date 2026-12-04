@@ -334,7 +334,9 @@ der Server die Uhrzeit, läuft die Sicherung beim nächsten Start. Schlägt sie 
 Push. „Jetzt sichern“ legt sofort eine an.
 
 Zurückspielen: Server beenden, die gewünschte Kopie über die Datenbankdatei legen, die Dateien
-`<db>-wal` und `<db>-shm` löschen, Server starten. Der Backup-Ordner sollte zusätzlich auf
+`<db>-wal` und `<db>-shm` löschen, Server starten. Sicherungen enthalten keine Sitzungen (nach
+dem Zurückspielen neu anmelden), aber Passwörter und Notfall-Token vom Zeitpunkt der Sicherung:
+Waren sie inzwischen geändert, weil jemand sie kannte, danach neu setzen. Der Backup-Ordner sollte zusätzlich auf
 einem anderen Datenträger gesichert werden, sonst schützt er nicht vor einem Plattenausfall.
 
 ## Verlauf aus Home Assistant übernehmen
