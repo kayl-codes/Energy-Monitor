@@ -32,6 +32,7 @@ from energie.auth import (
     Auth,
     AuthError,
     Busy,
+    HashUnavailable,
     Throttle,
     _session_key,
     _target,
@@ -90,6 +91,10 @@ class SecretTest(unittest.TestCase):
         self.assertFalse(verify_secret(lone, hash_secret(PW)))
         with self.assertRaises(ValueError):
             clean_password(lone * MIN_PASSWORD)
+        with self.assertRaises(
+            UnicodeEncodeError
+        ):  # Eingabe, nicht „Hash nicht möglich“
+            hash_secret(lone)
 
     def test_scrypt_failure_is_not_blamed_on_the_stored_hash(self):
         # etwa eine Speichergrenze von OpenSSL: kein Defekt der Prüfsumme, kein „falsches Passwort“
@@ -98,7 +103,7 @@ class SecretTest(unittest.TestCase):
         with (
             mock.patch("energie.auth.hashlib.scrypt", side_effect=failure),
             self.assertNoLogs("energie", "ERROR"),
-            self.assertRaisesRegex(RuntimeError, "nicht möglich"),
+            self.assertRaisesRegex(HashUnavailable, "nicht möglich"),
         ):
             verify_secret(PW, stored)
 
@@ -474,6 +479,18 @@ class SetupAndLoginTest(StoreCase):
             self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
         self.assertIn("Notfall-Token benutzt", "\n".join(logs.output))
         self.assertTrue(verify_secret(NEW_PW, self.store.account("Chef")["pw"]))
+
+    def test_unavailable_hashing_costs_no_attempt(self):
+        _session, token = self.admin()
+        failure = ValueError("maxmem")
+        with mock.patch("energie.auth.hashlib.scrypt", side_effect=failure):
+            for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
+                with self.assertRaises(HashUnavailable):
+                    self.auth.login("Chef", PW, HERE)
+                with self.assertRaises(HashUnavailable):
+                    self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
+        self.auth.login("Chef", PW, HERE)  # nicht gesperrt
+        self.auth.emergency_reset(token, "Chef", NEW_PW, HERE)
 
     def test_refund_takes_back_an_unchecked_attempt(self):
         throttle = Throttle(clock=lambda: 0.0)
@@ -948,6 +965,7 @@ class CommandLineTest(unittest.TestCase):
         for error, text in (
             (sqlite3.OperationalError("database is locked"), "nicht geändert.*locked"),
             (Busy("ausgelastet"), "nicht geändert.*ausgelastet"),
+            (HashUnavailable("kein scrypt"), "nicht geändert.*kein scrypt"),
         ):
             with (
                 mock.patch.object(Auth, "make_admin", side_effect=error),
@@ -1380,6 +1398,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("/api/summary", "\n".join(logs.output))
         self.assertNotIn("secret=1", "\n".join(logs.output))  # keine Abfragewerte
+        self.assertNotIn("Traceback", "\n".join(logs.output))  # eine Zeile, kein Flut
 
     def test_malformed_origin_gets_a_normal_answer(self):
         status, answer, _c = self.call(

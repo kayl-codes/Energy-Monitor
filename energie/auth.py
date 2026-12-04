@@ -50,6 +50,7 @@ SCRYPT_SLOTS = threading.BoundedSemaphore(
 )  # jede Prüfung braucht rund 16 MB
 SCRYPT_WAIT_S = 5  # so lange wartet eine Anfrage auf einen freien Platz
 BUSY = "Der Server ist gerade ausgelastet, bitte gleich noch einmal versuchen"
+UNAVAILABLE = "Die Passwortprüfung ist auf diesem Server nicht möglich"
 CHANGED = "Das Konto wurde inzwischen geändert, bitte erneut versuchen"
 
 
@@ -61,6 +62,10 @@ class Busy(AuthError):
     """Alle Prüfplätze sind belegt: nichts wurde geprüft, ein neuer Versuch ist später möglich."""
 
 
+class HashUnavailable(RuntimeError):
+    """scrypt selbst scheitert (z. B. Speichergrenze von OpenSSL): Umgebung, nichts wurde geprüft."""
+
+
 # ---------------------------------------------------------------- Hashes
 
 
@@ -69,13 +74,16 @@ def _b64(data):
 
 
 def _derive(secret, salt, n, r, p):
+    data = secret.encode(
+        "utf-8"
+    )  # vor dem try: ein Surrogat ist Eingabe, keine Umgebung
     if not SCRYPT_SLOTS.acquire(timeout=SCRYPT_WAIT_S):
         LOG.warning("Kein Prüfplatz für ein Passwort frei (nach %s s)", SCRYPT_WAIT_S)
         raise Busy(BUSY)  # nicht beliebig viele Anfragen hier aufstauen
     try:
-        return hashlib.scrypt(secret.encode("utf-8"), salt=salt, n=n, r=r, p=p)
+        return hashlib.scrypt(data, salt=salt, n=n, r=r, p=p)
     except ValueError as exc:  # Speichergrenze von OpenSSL: Umgebung, keine Eingabe
-        raise RuntimeError("Passwortprüfung nicht möglich") from exc
+        raise HashUnavailable(UNAVAILABLE) from exc
     finally:
         SCRYPT_SLOTS.release()
 
@@ -504,10 +512,10 @@ class Auth:
 
     @contextlib.contextmanager
     def _refund_if_unchecked(self, key):
-        """Eine Prüfung, die an Prüfplatz oder Datenbank scheitert, zählt nicht als Fehlversuch."""
+        """Eine Prüfung, die an Prüfplatz, Hash-Verfahren oder Datenbank scheitert, zählt nicht."""
         try:
             yield
-        except (Busy, sqlite3.Error):
+        except (Busy, HashUnavailable, sqlite3.Error):
             self.throttle.refund(key)
             raise
 
