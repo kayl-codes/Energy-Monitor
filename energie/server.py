@@ -59,7 +59,7 @@ from .mdns import DEFAULT_HOSTNAME, clean_hostname
 from .notify import DEFAULTS, Notifier, split_topic_url
 from .sources import PushReader, to_watts
 from .units import entity_hints
-from .updater import UpdateError
+from .updater import InternalUpdateError, UpdateError
 
 LOG = logging.getLogger("energie")
 
@@ -134,6 +134,13 @@ def _times(values, factors):
 
 def _all_known(values):
     return all(v is not None for v in values)
+
+
+class ServerFault(Exception):
+    """Fehler auf dem Server, nicht in der Anfrage: wird als HTTP 500 beantwortet.
+
+    Der Handler protokolliert ihn nicht; wer ihn auslöst, hat den Traceback schon geloggt.
+    """
 
 
 @dataclass
@@ -634,6 +641,8 @@ class App:
         """Jetzt auf ein neues Release prüfen und es bei Bedarf einspielen."""
         try:
             return self._updater().run(force=True)
+        except InternalUpdateError as exc:
+            raise ServerFault(str(exc)) from exc
         except UpdateError as exc:
             raise ValueError(str(exc)) from exc
 
@@ -914,6 +923,8 @@ def make_handler(app, static_dir):
                 return self._send_json({"error": str(exc)}, 400)
             except PermissionError as exc:
                 return self._send_json({"error": str(exc)}, 403)
+            except ServerFault as exc:
+                return self._send_json({"error": str(exc)}, 500)
             except sqlite3.Error as exc:
                 LOG.exception("Datenbankfehler")
                 return self._send_json({"error": f"Datenbankfehler: {exc}"}, 500)
