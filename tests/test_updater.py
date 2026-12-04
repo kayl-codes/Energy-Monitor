@@ -878,6 +878,7 @@ class WatcherTest(TempDirTest):
     def post_update_run(self):
         """`POST /api/update/run` gegen den echten Handler → (HTTP-Status, Antwort)."""
         app = mock.Mock()
+        app.auth.user_for.return_value = {"name": "Chef", "role": "admin"}
         fake = SimpleNamespace(_updater=lambda: self.watcher)
         app.run_update = functools.partial(App.run_update, fake)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, self.app))
