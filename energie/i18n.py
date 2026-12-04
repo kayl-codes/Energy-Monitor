@@ -26,6 +26,8 @@ USER_FIELDS = frozenset(
         "entity",
         "entities",  # Kennungen der Messwerte je Rolle: werden unverändert zurückgesendet
         "username",  # Benutzername eines Konnektors: wird beim Speichern zurückgesendet
+        "circuit_pattern",  # Namensmuster des ESPHome-Konnektors (Eingabe des Nutzers)
+        "phase_pattern",
         "url",
         "address",
         "hostname",

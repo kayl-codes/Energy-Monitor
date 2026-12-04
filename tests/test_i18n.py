@@ -321,6 +321,31 @@ class ServerCase(unittest.TestCase):
 class SettingTest(ServerCase):
     """Die Sprache wird gespeichert, gilt nach einem Neustart und kommt vor der Anmeldung an."""
 
+    def test_connector_inputs_come_back_unchanged_in_english(self):
+        # Texte, die der Nutzer eingibt und die einem Katalogtext gleichen, bleiben beim
+        # Lesen unverändert: Die Seite sendet sie beim Speichern zurück
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.save_connector(
+            {
+                "type": "http_json",
+                "name": "Passwort",
+                "enabled": False,
+                "config": {
+                    "url": "http://127.0.0.1:9/x",
+                    "username": "Passwort",
+                    "signals": [{"name": "p", "path": "apower", "factor": 1}],
+                },
+            }
+        )
+        app.save_system({"language": "en"})
+        # die JSON-Antwort der Route läuft durch dieselbe Übersetzung (_send_json)
+        item = i18n.translate(app.connector_list({}))["items"][0]
+        self.assertEqual(item["name"], "Passwort")
+        self.assertEqual(item["config"]["username"], "Passwort")
+
     def test_language_is_saved_and_restored(self):
         self.addCleanup(i18n.set_language, "de")
         folder = tempfile.mkdtemp()
@@ -498,18 +523,37 @@ class FrontendCatalogueTest(unittest.TestCase):
         self.assertEqual(sorted(names - set(frontend_catalogue())), [])
 
     def test_english_help_has_the_same_structure(self):
-        german, english = read("static", "help.html"), read("static", "help.en.html")
-        for tag in (
-            "<h3>",
-            "<li>",
-            "<dt>",
-            "<dd>",
-            "<details>",
-            "<summary>",
-            "<code>",
-            "<section",
-        ):
-            self.assertEqual(german.count(tag), english.count(tag), tag)
+        # Reihenfolge und Verschachtelung der Elemente, nicht nur ihre Anzahl: Die Reiter
+        # zeigen sonst Abschnitte an der falschen Stelle
+        german = help_outline(read("static", "help.html"))
+        english = help_outline(read("static", "help.en.html"))
+        self.assertGreater(len(german), 50)  # sonst fand der Parser nichts
+        self.assertEqual(german, english)
+
+
+class HelpOutline(HTMLParser):
+    """Öffnende und schließende Tags in der Reihenfolge, mit id und data-Attributen."""
+
+    def __init__(self):
+        super().__init__()
+        self.outline = []
+
+    def handle_starttag(self, tag, attrs):
+        marks = sorted(
+            (name, value)
+            for name, value in attrs
+            if name == "id" or name.startswith("data-")
+        )
+        self.outline.append((tag, tuple(marks)))
+
+    def handle_endtag(self, tag):
+        self.outline.append(("/" + tag, ()))
+
+
+def help_outline(source):
+    parser = HelpOutline()
+    parser.feed(source)
+    return parser.outline
 
 
 class TemplateTest(unittest.TestCase):
@@ -734,6 +778,7 @@ class HttpErrorTest(ServerCase):
         self.addCleanup(second.join, 10)
         self.addCleanup(release.set)
         attempting = threading.Event()
+        held_on_attempt = []
 
         class Probe:
             """Sperre, die meldet, wann der zweite Thread sie anfordert."""
@@ -743,6 +788,8 @@ class HttpErrorTest(ServerCase):
 
             def __enter__(self):
                 if threading.current_thread() is second:
+                    # das erste Speichern hält die Sperre schon: das Warten ist erzwungen
+                    held_on_attempt.append(self.lock.locked())
                     attempting.set()
                 return self.lock.__enter__()
 
@@ -758,6 +805,7 @@ class HttpErrorTest(ServerCase):
         second.start()
         # erst wenn der zweite Thread an der Sperre steht, sagt sein Warten etwas aus
         self.assertTrue(attempting.wait(10))
+        self.assertEqual(held_on_attempt, [True])
         second.join(0.5)
         # das erste Speichern steckt im Umbenennen: das zweite hat nichts gespeichert
         self.assertTrue(second.is_alive())
