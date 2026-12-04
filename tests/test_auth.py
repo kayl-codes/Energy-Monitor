@@ -2076,6 +2076,9 @@ class HttpTest(unittest.TestCase):
         # auch die erfolgreiche Antwort gibt den eingesandten Code nicht zurück
         self.assertNotIn(normalize_token(code), squashed(json.dumps(answer)))
         self.assertIsNotNone(cookie)
+        self.assertNotIn(
+            normalize_token(code), squashed(cookie)
+        )  # auch nicht im Cookie
 
     def test_setup_over_http_is_locked_per_client_and_names_it(self):
         body = self.chef()
