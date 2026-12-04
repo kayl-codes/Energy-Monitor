@@ -151,6 +151,12 @@ class StoreCase(unittest.TestCase):
     def admin(self):  # NOSONAR S5899: Hilfsmethode, die Unterklassen aufrufen
         return self.auth.setup("Chef", PW)
 
+    def assert_signed_in(self, session, name):  # NOSONAR S5899: Hilfsmethode
+        """Die gelieferte Sitzung gilt wirklich und gehört zu diesem Konto."""
+        user = self.auth.user_for(session)
+        self.assertIsNotNone(user, name)
+        self.assertEqual(user["name"], name)
+
 
 class SetupAndLoginTest(StoreCase):
     def test_setup_creates_admin_and_token_only_once(self):
@@ -198,7 +204,9 @@ class SetupAndLoginTest(StoreCase):
         ):
             self.auth.emergency_reset("A" * 100_000, "Chef", NEW_PW, HERE)
         scrypt.assert_not_called()
-        self.assertTrue(self.auth.emergency_reset(token, "Chef", NEW_PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(token, "Chef", NEW_PW, HERE), "Chef"
+        )
 
     def test_input_errors_are_reported_before_the_credentials_are_checked(self):
         _session, _token = self.admin()
@@ -273,11 +281,13 @@ class SetupAndLoginTest(StoreCase):
             self.auth.login(
                 None, None, HERE
             )  # fehlende Felder: wie ein falsches Passwort
-        self.assertTrue(self.auth.emergency_reset(token, "Chef", NEW_PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(token, "Chef", NEW_PW, HERE), "Chef"
+        )
 
     def test_login_ignores_case_of_name_but_not_of_password(self):
         self.admin()
-        self.assertTrue(self.auth.login(" chef ", PW, HERE))
+        self.assert_signed_in(self.auth.login(" chef ", PW, HERE), "Chef")
         shouted = PW.upper()
         with self.assertRaises(AuthError):
             self.auth.login("Chef", shouted, HERE)
@@ -310,9 +320,9 @@ class SetupAndLoginTest(StoreCase):
                 self.auth.login("Chef", "falsch-000", HERE)
         with self.assertRaisesRegex(AuthError, "Zu viele"):
             self.auth.login("Chef", PW, HERE)
-        self.assertTrue(self.auth.login("Chef", PW, "192.168.1.6"))
+        self.assert_signed_in(self.auth.login("Chef", PW, "192.168.1.6"), "Chef")
         self.ticks += LOCK_S + 1
-        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
 
     def test_success_and_waiting_reset_the_failure_count(self):
         self.admin()
@@ -325,11 +335,11 @@ class SetupAndLoginTest(StoreCase):
         fail(MAX_FAILURES - 1)
         self.auth.login("Chef", PW, HERE)
         fail(1)
-        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
         fail(MAX_FAILURES)
         self.ticks += LOCK_S + 1
         fail(1)
-        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
 
     def test_sessions_are_stored_only_as_hash_and_expired_ones_are_removed(self):
         session, _token = self.admin()
@@ -601,13 +611,13 @@ class AccountTest(StoreCase):
         self.auth.change_password("Chef", PW, NEW_PW, self.session, HERE)
         self.assertIsNone(self.auth.user_for(other))
         self.assertIsNotNone(self.auth.user_for(self.session))
-        self.assertTrue(self.auth.login("Chef", NEW_PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", NEW_PW, HERE), "Chef")
 
     def test_admin_reset_ends_sessions_of_that_account(self):
         guest = self.auth.login("Gast", PW, HERE)
         self.auth.reset_password("Gast", NEW_PW)
         self.assertIsNone(self.auth.user_for(guest))
-        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+        self.assert_signed_in(self.auth.login("Gast", NEW_PW, HERE), "Gast")
 
     def test_role_change_applies_to_running_sessions(self):
         guest = self.auth.login("Gast", PW, HERE)
@@ -646,7 +656,12 @@ class AccountTest(StoreCase):
         session = self.auth.emergency_reset(self.token.lower(), "Chef", NEW_PW, HERE)
         self.assertEqual(self.auth.user_for(session)["role"], ADMIN)
         self.assertIsNone(self.auth.user_for(self.session))  # alte Sitzungen enden
-        self.assertTrue(self.auth.emergency_reset(self.token, "Chef", PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(self.token, "Chef", PW, HERE), "Chef"
+        )
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
+        with self.assertRaisesRegex(AuthError, "falsch"):
+            self.auth.login("Chef", NEW_PW, HERE)
 
     def test_emergency_token_promotes_a_user_or_creates_the_account(self):
         for name in ("Gast", "Retter"):
@@ -659,7 +674,9 @@ class AccountTest(StoreCase):
         fresh = self.auth.renew_emergency_token("Chef", PW, HERE)
         with self.assertRaises(AuthError):
             self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
-        self.assertTrue(self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE), "Chef"
+        )
 
     def test_guessing_is_throttled_for_token_and_own_password_too(self):
         attempts = (
@@ -688,7 +705,7 @@ class AccountTest(StoreCase):
                     call(bad)
         self.assertIsNone(self.store.account("Neu"))
         self.assertIsNotNone(self.auth.user_for(self.session))
-        self.assertTrue(self.auth.login("Gast", PW, HERE))
+        self.assert_signed_in(self.auth.login("Gast", PW, HERE), "Gast")
 
     def test_password_stays_if_old_sessions_cannot_be_ended(self):
         self.store._write(
@@ -697,7 +714,7 @@ class AccountTest(StoreCase):
         )
         with self.assertRaises(sqlite3.Error):
             self.auth.reset_password("Chef", NEW_PW)
-        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
 
     def test_without_token_the_emergency_way_says_so(self):
         self.store._write("DELETE FROM setting WHERE key = 'auth_emergency'")
@@ -715,12 +732,14 @@ class AccountTest(StoreCase):
         with contextlib.redirect_stdout(io.StringIO()):
             reset_password(self.store, "Gast", ask=lambda _p: next(answers))
         self.assertEqual(self.store.account("Gast")["role"], ADMIN)
-        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+        self.assert_signed_in(self.auth.login("Gast", NEW_PW, HERE), "Gast")
         for pair in ((NEW_PW, PW), ("kurz", "kurz")):
             answers = iter(pair)
             with self.assertRaises(SystemExit):
                 reset_password(self.store, "Gast", ask=lambda _p, a=answers: next(a))
-        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))  # unverändert
+        self.assert_signed_in(
+            self.auth.login("Gast", NEW_PW, HERE), "Gast"
+        )  # unverändert
 
 
 class FoldTest(StoreCase):
@@ -741,7 +760,7 @@ class FoldTest(StoreCase):
         for _ in range(MAX_FAILURES):
             with self.assertRaisesRegex(AuthError, "falsch"):
                 self.auth.login("Jürgen", "falsch-000", HERE)
-        self.assertTrue(self.auth.login("JÜRGEN", PW, HERE))
+        self.assert_signed_in(self.auth.login("JÜRGEN", PW, HERE), "JÜRGEN")
 
 
 class RaceTest(StoreCase):
@@ -782,7 +801,7 @@ class RaceTest(StoreCase):
             self.assertRaisesRegex(AuthError, "inzwischen"),
         ):
             self.auth.change_password("Gast", PW, "dritter-789", guest, HERE)
-        self.assertTrue(self.auth.login("Gast", NEW_PW, HERE))
+        self.assert_signed_in(self.auth.login("Gast", NEW_PW, HERE), "Gast")
 
     def test_emergency_reset_with_a_token_renewed_meanwhile_is_refused(self):
         with (
@@ -790,7 +809,7 @@ class RaceTest(StoreCase):
             self.assertRaisesRegex(AuthError, "inzwischen"),
         ):
             self.auth.emergency_reset(self.token, "Chef", NEW_PW, HERE)
-        self.assertTrue(self.auth.login("Chef", PW, HERE))
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
 
     def test_reset_by_another_process_in_the_last_gap_is_not_overwritten_or_followed(
         self,
@@ -822,7 +841,7 @@ class RaceTest(StoreCase):
             self.assertRaisesRegex(AuthError, "inzwischen"),
         ):
             self.auth.change_password("Gast", NEW_PW, "vierter-000", guest, HERE)
-        self.assertTrue(self.auth.login("Gast", "dritter-789", HERE))
+        self.assert_signed_in(self.auth.login("Gast", "dritter-789", HERE), "Gast")
 
     def test_password_change_of_an_account_deleted_in_the_gap_is_refused(self):
         other = Auth(self.store, Throttle(), clock=lambda: self.now)
@@ -863,7 +882,9 @@ class RaceTest(StoreCase):
         fresh = self.auth.renew_emergency_token("Chef", PW, HERE)
         with self.assertRaises(AuthError):
             self.auth.emergency_reset(old_token, "Chef", NEW_PW, HERE)
-        self.assertTrue(self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(fresh, "Chef", NEW_PW, HERE), "Chef"
+        )
 
     def test_login_of_an_account_deleted_meanwhile_gets_no_session(self):
         with (
@@ -879,7 +900,9 @@ class RaceTest(StoreCase):
             self.assertRaisesRegex(AuthError, "inzwischen"),
         ):
             self.auth.renew_emergency_token("Chef", PW, HERE)
-        self.assertTrue(self.auth.emergency_reset(self.token, "Chef", PW, HERE))
+        self.assert_signed_in(
+            self.auth.emergency_reset(self.token, "Chef", PW, HERE), "Chef"
+        )
 
 
 class ConditionalWriteTest(StoreCase):
@@ -1277,6 +1300,44 @@ class HttpTest(unittest.TestCase):
     def test_update_health_check_works_with_password_protection(self):
         self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
         self.assertTrue(server_answers(self.port))
+
+    def answer_headers(self, method, path, cookie=None, body=None):
+        """(Status, Kopfzeilen der Antwort)"""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Cookie": cookie} if cookie else {},
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return resp.status, resp.headers
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.headers
+
+    def test_no_answer_may_be_framed(self):
+        cookie, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        wrong = {"name": "Chef", "password": "falsch-000"}
+        cases = (
+            ("GET", "/", None, None, 200),
+            ("GET", "/help.html", None, None, 200),
+            ("GET", "/api/health", None, None, 200),
+            ("GET", "/api/summary", None, None, 401),
+            ("GET", "/api/export.csv", cookie, None, 200),  # Download
+            ("GET", "/gibt-es-nicht", None, None, 404),
+            ("POST", "/api/auth/login", None, wrong, 403),
+            ("PUT", "/", None, None, 501),  # Fehlerseite der Standardbibliothek
+        )
+        for method, path, sent, body, expected in cases:
+            status, headers = self.answer_headers(method, path, sent, body)
+            self.assertEqual(status, expected, path)
+            self.assertEqual(headers.get_all("X-Frame-Options"), ["DENY"], path)
+            self.assertEqual(
+                headers.get_all("Content-Security-Policy"),
+                ["frame-ancestors 'none'"],
+                path,
+            )
 
     def test_setup_cookie_roles_and_logout(self):
         admin, answer = self.signed_in(

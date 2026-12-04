@@ -355,6 +355,8 @@ class Store:
             ]  # NOSONAR S2077: Tabellenname aus fester Liste
             if count <= 1:
                 raise ValueError("Der letzte Preis kann nicht gelöscht werden")
+            # Tabellenname aus der festen Liste PRICE_TABLES, der Wert ist gebunden
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query
             self._db.execute(
                 f"DELETE FROM {table} WHERE valid_from = ?", (valid_from,)
             )  # NOSONAR S2077: Tabellenname aus fester Liste

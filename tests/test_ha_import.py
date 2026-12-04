@@ -145,10 +145,15 @@ class RunImportTest(unittest.TestCase):
         self.store.add_account("Chef", "admin", "pw", start)
         self.store.add_session("s1", "Chef", start + 10**9)
         summary = run_import(self.store, self.cfg, fake, since=T0)
-        # die Sicherung davor: ohne Sitzungen und ohne die importierten Stunden
+        # die Sicherung davor: mit den eigenen Ständen, ohne Sitzungen und ohne die
+        # importierten Stunden
         (name,) = [n for n in os.listdir(self.folder) if ".vor-import-" in n]
         copy = sqlite3.connect(os.path.join(self.folder, name))
         self.addCleanup(copy.close)
+        own = copy.execute(
+            "SELECT ts FROM sample WHERE channel_key = 'c01' ORDER BY ts"
+        )
+        self.assertEqual(own.fetchall(), [(start,), (start + 60,)])
         self.assertEqual(copy.execute("SELECT COUNT(*) FROM session").fetchone(), (0,))
         self.assertEqual(
             copy.execute(

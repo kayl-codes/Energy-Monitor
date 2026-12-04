@@ -1037,6 +1037,13 @@ def make_handler(app, static_dir):
             self.end_headers()
             self.wfile.write(body)
 
+        def end_headers(self):  # gilt für jede Antwort, auch Fehlerseiten
+            # keine Einbettung in andere Seiten: SameSite schützt nicht vor einem Rahmen
+            # derselben Site (anderer Dienst auf demselben Rechner), dort ginge das Cookie mit
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
+
         def log_message(self, fmt, *args):
             LOG.debug(fmt, *args)
 

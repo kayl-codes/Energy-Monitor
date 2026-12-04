@@ -43,6 +43,9 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   Anmeldung von diesem Gerät 5 Minuten gesperrt.
 - **Schnittstelle:** Alles unter `/api/` verlangt die Anmeldung. Ausnahmen: `/api/health` (nur
   „läuft“), die Anmelde-Adressen unter `/api/auth` und `/api/ingest` mit seinem eigenen Geheimnis.
+- **Einbetten:** Die Seite lässt sich nicht in andere Seiten einbetten (iframe, etwa die
+  Webseiten-Karte eines Dashboards). So kann keine fremde Seite Klicks in einer angemeldeten
+  Sitzung unterschieben.
 - **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
   `proxy_set_header Host $http_host;`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die
   Sperre nach Fehlversuchen gilt dann für alle gemeinsam.
