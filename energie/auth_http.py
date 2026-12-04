@@ -63,13 +63,25 @@ def visible_to(user, path, answer):
     return {key: answer[key] for key in fields}
 
 
+DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def _authority(text, scheme):
+    """Rechner und Port ohne Groß-/Kleinschreibung und ohne den Standardport des Schemas."""
+    text = text.lower()
+    port = DEFAULT_PORTS.get(scheme, "")
+    return text[: -len(port)] if port and text.endswith(port) else text
+
+
 def foreign_origin(headers):
     """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
     origin = headers.get("Origin")
     if not origin:
         return False
     try:
-        return urlparse(origin).netloc != headers.get("Host", "")
+        parts = urlparse(origin)
+        host = headers.get("Host", "")
+        return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
     except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
         return True
 

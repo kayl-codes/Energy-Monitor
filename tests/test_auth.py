@@ -1370,6 +1370,39 @@ class RuleTest(unittest.TestCase):
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "http://["}))
 
+    def test_origin_and_host_may_differ_in_case_and_default_port(self):
+        def foreign(host, origin):
+            return auth_http.foreign_origin({"Host": host, "Origin": origin})
+
+        self.assertFalse(
+            foreign("EnergyMonitor.Local:8097", "http://energymonitor.local:8097")
+        )
+        self.assertFalse(
+            foreign("energymonitor.local:80", "http://energymonitor.local")
+        )
+        self.assertFalse(
+            foreign("energymonitor.local", "http://energymonitor.local:80")
+        )
+        self.assertFalse(
+            foreign("energymonitor.local:443", "https://energymonitor.local")
+        )
+        # ein anderer Port oder ein anderes Schema bleibt eine andere Herkunft
+        self.assertTrue(
+            foreign("energymonitor.local:8097", "http://energymonitor.local")
+        )
+        self.assertTrue(
+            foreign("energymonitor.local:80", "https://energymonitor.local")
+        )
+        self.assertTrue(
+            foreign("energymonitor.local:443", "http://energymonitor.local")
+        )
+        self.assertTrue(
+            foreign("energymonitor.local", "http://energymonitor.local:8097")
+        )
+        # Schema ohne Standardport, und ein Name, der nur auf „80“ endet
+        self.assertTrue(foreign("energymonitor.local:8097", "ws://boese.example"))
+        self.assertTrue(foreign("energymonitor", "http://energymonitor80"))
+
 
 class HttpTest(unittest.TestCase):
     """Echte Anfragen gegen den Handler."""
