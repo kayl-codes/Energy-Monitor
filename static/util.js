@@ -30,6 +30,10 @@ export function el(tag, text, attrs = {}) {
   return node;
 }
 
+/** Name, den der Nutzer vergeben hat (Kreis, Gruppe, Konto, Alarm): bleibt auf Englisch unübersetzt,
+ * auch wenn er zufällig einem Katalogtext gleicht („Haus“, „Batterie“). */
+export const userText = (name, tag = "span") => el(tag, name, { translate: "no" });
+
 export async function api(path, body) {
   const opts = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }

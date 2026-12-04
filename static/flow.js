@@ -234,9 +234,10 @@ export class FlowView {
   legend(data, live) {
     const box = document.createElement("div");
     box.className = "flow-legend";
-    const entries = data.groups.map((grp, i) => [grp.name, this.colors[i]]);
-    for (const [name, color] of [...entries, [REST_LABEL, REST_COLOR]]) {
+    const entries = data.groups.map((grp, i) => [grp.name, this.colors[i], true]);
+    for (const [name, color, own] of [...entries, [REST_LABEL, REST_COLOR, false]]) {
       const item = document.createElement("span");
+      if (own) item.setAttribute("translate", "no"); // Gruppenname, nicht der Text „Außerhalb der Gruppen“
       const dot = document.createElement("span");
       dot.className = "chip-dot";
       dot.style.background = color;

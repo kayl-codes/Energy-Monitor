@@ -348,6 +348,16 @@ EN = {
     ),
     "Auto-Update funktioniert nicht: {}": "Auto-update does not work: {}",
     "Neue Version antwortet nicht": "New version does not respond",
+    "Geschützte Pfade nicht bestimmbar: {}": "Protected paths cannot be determined: {}",
+    "Ein Datenpfad liegt im Ordner {} des Updaters, der beim Update geleert wird": (
+        "A data path lies in the updater folder {}, which is emptied during the update"
+    ),
+    "Ein Datenpfad liegt in '{}', das das Release mitbringt: Ordner für Datenbank oder Sicherungen außerhalb des Programms wählen": (
+        "A data path lies in '{}', which the release ships: choose a folder for the database or backups outside the program"
+    ),
+    "Update-Marke beschädigt: geschützte Pfade unlesbar": (
+        "Update marker damaged: protected paths unreadable"
+    ),
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",

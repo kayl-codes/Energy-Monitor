@@ -224,9 +224,6 @@ def main():
     if args.import_ha:
         import_ha(store, cfg, args)
         return
-    if args.reset_password:
-        reset_password(store, args.reset_password)
-        return
     connectors = ConnectorManager(store)
     collector = Collector(
         store,

@@ -394,6 +394,7 @@ export default {
   "Prüfe …": "Checking …",
   "Version {} installiert, Server startet neu …": "Version {} installed, server restarting …",
   "Keine neuere Version gefunden.": "No newer version found.",
+  "Einstellungen wurden währenddessen geändert, bitte erneut prüfen.": "Settings were changed in the meantime, please check again.",
   "Antwortet im Netz mit {}.": "Answers on the network as {}.",
   "mDNS läuft nicht (Port 5353 belegt oder keine Netzwerkkarte).": "mDNS is not running (port 5353 in use or no network adapter).",
   "Server jetzt neu starten?": "Restart the server now?",

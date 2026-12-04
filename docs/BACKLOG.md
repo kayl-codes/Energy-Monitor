@@ -47,6 +47,6 @@ Geprüft gegen den Code am 02.12.2026.
 14. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
     `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
 15. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
-    (siehe Punkt 8).
+    (siehe Punkt 9).
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
 17. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.

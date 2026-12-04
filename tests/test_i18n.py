@@ -3,8 +3,10 @@ import datetime as dt
 import glob
 import json
 import os
+import pathlib
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -90,16 +92,14 @@ def backend_texts():
 
 def is_translated_call(tree, node):
     """Steht der Text als erstes Argument von tr() oder fmt()?"""
-    for call in ast.walk(tree):
-        if (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id in {"tr", "fmt"}
-            and call.args
-            and call.args[0] is node
-        ):
-            return True
-    return False
+    return any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id in {"tr", "fmt"}
+        and call.args
+        and call.args[0] is node
+        for call in ast.walk(tree)
+    )
 
 
 def is_raised(tree, node):
@@ -339,6 +339,15 @@ class PageTexts(HTMLParser):
 
 
 T_CALL = re.compile(r"""\bt\(\s*(["'`])((?:\\.|(?!\1).)*?)\1""")
+SCRIPT_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"|`((?:\\.|[^`\\])*)`')
+# Deutsch bleibt, weil es nie als Text der Seite erscheint: Konsolenmeldungen, Namen der
+# Bundesländer (Nutzereingabe), Monatsnamen (util.js wählt sie je Sprache selbst)
+NOT_SHOWN = {
+    "Baden-Württemberg",
+    "März",
+    "Englischer Katalog nicht ladbar, die Oberfläche bleibt deutsch",
+    "Sprache lässt sich in diesem Browser nicht merken",
+}
 
 
 class FrontendCatalogueTest(unittest.TestCase):
@@ -362,6 +371,31 @@ class FrontendCatalogueTest(unittest.TestCase):
                 text = " ".join(match.group(2).replace("${", "{").split())
                 text = re.sub(r"\{[^}]*\}", "{}", text)
                 if text not in catalogue and text not in SAME_IN_ENGLISH:
+                    missing[text] = os.path.basename(path)
+        self.assertEqual(missing, {})
+
+    def test_every_german_literal_of_the_scripts_has_an_english_text(self):
+        # Texte, die per setMsg/el/Ternary ins DOM gehen, trägt kein t() ein: der Beobachter
+        # übersetzt sie nur, wenn der Katalog sie kennt
+        catalogue = frontend_catalogue()
+        missing = {}
+        for path in sorted(glob.glob(os.path.join(STATIC, "*.js"))):
+            source = re.sub(
+                r"^\s*//.*$",
+                "",
+                read("static", os.path.basename(path)),
+                flags=re.MULTILINE,
+            )
+            for match in SCRIPT_LITERAL.finditer(source):
+                text = match.group(1) if match.group(1) is not None else match.group(2)
+                text = re.sub(r"\$\{[^}]*\}", "{}", " ".join(text.split()))
+                if (
+                    len(text) > 3
+                    and GERMAN.search(text)
+                    and text not in catalogue
+                    and text not in SAME_IN_ENGLISH
+                    and text not in NOT_SHOWN
+                ):
                     missing[text] = os.path.basename(path)
         self.assertEqual(missing, {})
 
@@ -480,6 +514,68 @@ class HttpErrorTest(ServerCase):
         with self.assertRaises(ValueError):
             app.save_system({"language": ["en"]})
         self.assertEqual(i18n.language(), "en")
+
+
+class FrontendRuntimeTest(unittest.TestCase):
+    """static/i18n.js im echten Node ausführen (ohne DOM und Pakete)."""
+
+    @classmethod
+    def setUpClass(cls):
+        node = shutil.which("node")
+        if node is None:
+            if os.environ.get("CI"):  # dort ist ein Überspringen ein verstecktes Loch
+                raise AssertionError("node fehlt in der CI")
+            raise unittest.SkipTest("node fehlt (die CI führt den Test aus)")
+        result = subprocess.run(
+            [
+                node,
+                os.path.join(ROOT, "tests", "js", "i18n_page.mjs"),
+                pathlib.Path(STATIC, "i18n.js").as_uri(),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+        cls.page = json.loads(result.stdout)
+
+    def test_english_page_translates_texts_and_fills_values(self):
+        english = self.page["english"]
+        self.assertEqual(english["language"], "en")
+        self.assertEqual(english["plain"], "No newer version found.")
+        self.assertEqual(
+            english["values"], "Version 1.2.3 installed, server restarting …"
+        )
+        self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
+        self.assertEqual(english["notText"], 42)
+
+    def test_german_page_keeps_texts_but_fills_values(self):
+        german = self.page["german"]
+        self.assertEqual(german["language"], "de")
+        self.assertEqual(german["plain"], "Keine neuere Version gefunden.")
+        self.assertEqual(
+            german["values"], "Version 1.2.3 installiert, Server startet neu …"
+        )
+
+    def test_page_reloads_only_when_the_new_language_was_really_saved(self):
+        def case(returned, reloads, stored):
+            return {"returned": returned, "reloads": reloads, "stored": stored}
+
+        self.assertEqual(
+            self.page["adopt"],
+            {
+                "invalidCode": case(False, 0, None),  # Antwort ohne gültige Sprache
+                "noCode": case(False, 0, None),
+                "sameLanguage": case(False, 0, "en"),
+                "germanIsDefault": case(False, 0, None),
+                "switchToEnglish": case(True, 1, "en"),
+                "switchToGerman": case(True, 1, "de"),
+                "lockedStorage": case(False, 0, None),  # sonst Neuladen ohne Ende
+                "discardingStorage": case(False, 0, None),
+            },
+        )
 
 
 class CsvNumberTest(EnglishCase):

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Hauptansicht: lädt Zusammenfassung und Verlauf für den gewählten Zeitraum.
-import { $, el, api, fmt, locale, language, t } from "./util.js";
+import { $, el, api, fmt, locale, language, t, userText } from "./util.js";
 import { PeriodBar } from "./period.js";
 import { SeriesChart } from "./charts.js";
 import { Settings } from "./settings.js";
@@ -323,7 +323,7 @@ function renderGroups(data) {
   const max = Math.max(...data.groups.map((g) => g.kwh));
   for (const g of [...data.groups].sort((a, b) => b.kwh - a.kwh)) {
     const name = el("td");
-    name.append(el("strong", g.name), shareBar(g.kwh, max));
+    name.append(userText(g.name, "strong"), shareBar(g.kwh, max));
     const tr = el("tr");
     tr.append(
       name,
@@ -407,7 +407,7 @@ function renderCircuits(data) {
   body.replaceChildren();
   for (const c of circuits) {
     const name = el("td");
-    name.append(el("span", c.name), shareBar(c.kwh, max));
+    name.append(userText(c.name), shareBar(c.kwh, max));
     const tr = el("tr");
     tr.append(
       name,

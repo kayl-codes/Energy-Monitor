@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info |
 // Konto. Konten ohne Admin-Rechte sehen nur Export, Info und Konto.
-import { $, el, api, fmt, setMsg, parseIso, locale, t } from "./util.js";
+import { $, el, api, fmt, setMsg, parseIso, locale, t, userText } from "./util.js";
 import { adoptLanguage } from "./i18n.js";
 import { STATES } from "./holidays.js";
 import { ConnectorsTab } from "./connectors.js";
@@ -169,7 +169,7 @@ export class Settings {
     for (const g of this.data.groups) {
       const li = el("li", null, { class: "group-item" });
       const text = el("div");
-      text.append(el("strong", g.name), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted" }));
+      text.append(userText(g.name, "strong"), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted" }));
       const edit = el("button", "Bearbeiten", { type: "button" });
       edit.addEventListener("click", () => this.fillGroupForm(g));
       const del = el("button", "Löschen", { type: "button", class: "danger" });
@@ -181,7 +181,7 @@ export class Settings {
     const checked = new Set([...box.querySelectorAll("input:checked")].map((b) => b.value));
     box.replaceChildren();
     for (const c of this.circuits()) {
-      const label = el("label", null, { class: "choice" });
+      const label = el("label", null, { class: "choice", translate: "no" }); // Kreisname
       const cb = el("input", null, { type: "checkbox", name: "member", value: c.key, checked: checked.has(c.key) });
       label.append(cb, document.createTextNode(` ${c.name}`));
       box.append(label);

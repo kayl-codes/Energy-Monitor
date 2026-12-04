@@ -2,7 +2,7 @@
 // Verlaufsdiagramm: Tag als Linien (W), Monat/Jahr als Balken (kWh).
 // Höchstens 8 Reihen; jede Reihe behält ihren Farbplatz, solange sie sichtbar ist.
 /* global Chart */
-import { el, fmt, locale, MONTHS } from "./util.js";
+import { el, fmt, locale, MONTHS, userText } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 
 export const MAX_SERIES = 8;
@@ -116,7 +116,7 @@ export class SeriesChart {
         const chip = el("button", null, { type: "button", class: "chip", "aria-pressed": String(on) });
         const dot = el("span", null, { class: "chip-dot" });
         if (on) dot.style.background = `var(--s${this.visible[item.key]})`;
-        chip.append(dot, document.createTextNode(item.name));
+        chip.append(dot, userText(item.name)); // Hauptleitungen sind schon durch t() gelaufen
         chip.addEventListener("click", () => this.toggle(item.key));
         row.append(chip);
       }
@@ -226,7 +226,7 @@ export class SeriesChart {
     const datasets = this.datasets();
     const thead = el("thead");
     const head = el("tr");
-    head.append(el("th", "Zeit"), ...datasets.map((d) => el("th", d.label, { class: "num" })));
+    head.append(el("th", "Zeit"), ...datasets.map((d) => el("th", d.label, { class: "num", translate: "no" })));
     thead.append(head);
     const tbody = el("tbody");
     labels.forEach((label, i) => {

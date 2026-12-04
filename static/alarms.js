@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Alarme: Hinweis oben und im Tab-Titel bei laufenden Alarmen, Verlauf als Tabelle,
 // Browser-Benachrichtigung bei neuen Alarmen (nur über https oder localhost möglich).
-import { $, el, api, fmt, t } from "./util.js";
+import { $, el, api, fmt, t, userText } from "./util.js";
 
 const REFRESH_MS = 15_000;
 const BASE_TITLE = document.title;
@@ -27,8 +27,11 @@ function alarmRow(a) {
   const running = a.end_ts == null;
   const end = running ? "läuft" : `${fmt.dateTime(a.end_ts)} (${duration(a.end_ts - a.start_ts)})`;
   const tr = el("tr", null, { class: running ? "alarm-active" : null });
+  const who = el("td");
+  who.append(userText(a.name)); // der Name bleibt, wie er vergeben wurde
+  if (a.kind === "group") who.append(" (Gruppe)");
+  tr.append(who);
   const cells = [
-    [a.kind === "group" ? `${a.name} (Gruppe)` : a.name, null],
     [fmt.dateTime(a.start_ts), null],
     [end, running ? "alarm-state" : null],
     [fmt.w(a.threshold), "num"],
