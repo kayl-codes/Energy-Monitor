@@ -13,6 +13,8 @@ from . import lang_en
 
 DE, EN = "de", "en"
 LANGUAGES = {DE: "Deutsch", EN: "English"}
+# eigene Einstellung, nicht in "system": eine ältere Version schreibt "system" ohne Sprache neu
+SETTING_KEY = "language"
 # Felder mit Namen aus Nutzereingaben: nie übersetzen
 USER_FIELDS = frozenset(
     {

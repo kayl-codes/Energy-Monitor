@@ -226,7 +226,7 @@ def main():
         import_ha(store, cfg, args)
         return
     # vor dem Start der Messung: ein früher Alarm soll schon in der gespeicherten Sprache melden
-    i18n.set_language(store.json_setting("system", {}).get("language"))
+    i18n.set_language(store.json_setting(i18n.SETTING_KEY, None))
     connectors = ConnectorManager(store)
     collector = Collector(
         store,

@@ -323,6 +323,9 @@ class SettingTest(ServerCase):
             app.save_system({"language": "fr"})
         self.assertEqual(i18n.language(), "en")
         i18n.set_language("de")
+        # eigener Schlüssel: eine ältere Version schreibt "system" ohne Sprache neu
+        self.assertEqual(app.store.json_setting(i18n.SETTING_KEY, None), "en")
+        self.assertNotIn("language", app.store.json_setting("system", {}))
         again, port2 = self.start(folder)  # neuer Start liest die Einstellung
         self.assertEqual(again.system_config({})["language"], "en")
         self.assertEqual(self.get(port2, "/api/auth")["language"], "en")
@@ -583,8 +586,40 @@ class HttpErrorTest(ServerCase):
 
         with mock.patch.object(app.store, "set_json_setting", spy):
             app.save_system({"language": "en"})
-        self.assertEqual(seen, [True])
+        self.assertGreaterEqual(len(seen), 2)  # "system" und Sprache
+        self.assertTrue(all(seen))
         self.assertFalse(app._system_lock.locked())
+
+    def test_an_older_version_rewriting_system_keeps_the_language(self):
+        # eine Version vor der Sprachwahl schreibt "system" ohne Sprache neu (Rückfall)
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.save_system({"language": "en"})
+        app.store.set_json_setting("system", {"hostname": "alt", "holiday_state": "BY"})
+        self.assertEqual(app.store.json_setting(i18n.SETTING_KEY, None), "en")
+
+    def test_a_failing_mdns_rename_keeps_the_saved_settings(self):
+        self.addCleanup(i18n.set_language, "de")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        app, _port = self.start(folder)
+        app.mdns = mock.Mock(hostname="alt", address="192.0.2.1")
+        app.mdns.rename.side_effect = OSError("kein Netz")
+        with self.assertLogs("energie", "ERROR"):
+            result = app.save_system({"hostname": "neu", "language": "en"})
+        # gespeichert und gemeldet, der Responder läuft nur unter dem alten Namen weiter
+        self.assertEqual((result["hostname"], result["language"]), ("neu", "en"))
+        self.assertFalse(result["running"])
+        self.assertEqual(i18n.language(), "en")
+        self.assertFalse(app._system_lock.locked())
+
+    def test_a_hostname_equal_to_a_catalogue_text_is_not_translated(self):
+        self.addCleanup(i18n.set_language, "de")
+        i18n.set_language("en")
+        self.assertIn("Kreis", EN)  # sonst prüft der Test nichts
+        self.assertEqual(i18n.translate({"hostname": "Kreis"}), {"hostname": "Kreis"})
 
     def test_a_second_save_waits_for_the_whole_first_one(self):
         # sonst können zwei Speichern den Namen in der Datenbank und im Responder vertauschen
@@ -612,12 +647,35 @@ class HttpErrorTest(ServerCase):
         self.addCleanup(first.join, 10)
         self.addCleanup(second.join, 10)
         self.addCleanup(release.set)
+        attempting = threading.Event()
+
+        class Probe:
+            """Sperre, die meldet, wann der zweite Thread sie anfordert."""
+
+            def __init__(self, lock):
+                self.lock = lock
+
+            def __enter__(self):
+                if threading.current_thread() is second:
+                    attempting.set()
+                return self.lock.__enter__()
+
+            def __exit__(self, *exc):
+                return self.lock.__exit__(*exc)
+
+            def locked(self):
+                return self.lock.locked()
+
+        app._system_lock = Probe(app._system_lock)
         first.start()
         self.assertTrue(in_rename.wait(10))
         second.start()
+        # erst wenn der zweite Thread an der Sperre steht, sagt sein Warten etwas aus
+        self.assertTrue(attempting.wait(10))
         second.join(0.5)
-        # das erste Speichern steckt im Umbenennen: das zweite hat noch nichts gespeichert
+        # das erste Speichern steckt im Umbenennen: das zweite hat nichts gespeichert
         self.assertTrue(second.is_alive())
+        self.assertEqual(renamed, ["a"])
         self.assertEqual(app.store.json_setting("system", {})["hostname"], "a")
         release.set()
         first.join(10)

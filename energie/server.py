@@ -187,7 +187,7 @@ class App:
     ):
         self.store = store
         self._system_lock = threading.Lock()
-        i18n.set_language(store.json_setting("system", {}).get("language"))
+        i18n.set_language(store.json_setting(i18n.SETTING_KEY, None))
         self.auth = Auth(store)
         self.backup = backup
         self.mdns = mdns
@@ -718,11 +718,18 @@ class App:
                 raise ValueError("Unbekanntes Bundesland")
             lang = i18n.clean_language(data.get("language", i18n.language()))
             self.store.set_json_setting(
-                "system", {"hostname": name, "holiday_state": state, "language": lang}
+                "system", {"hostname": name, "holiday_state": state}
             )
+            # eigener Schlüssel: eine ältere Version schreibt "system" ohne Sprache neu und
+            # ließe die Wahl sonst verschwinden
+            self.store.set_json_setting(i18n.SETTING_KEY, lang)
             i18n.set_language(lang)
             if self.mdns is not None and self.mdns.hostname != name:
-                self.mdns.rename(name)
+                # Gespeichertes bleibt gültig; "running" in der Antwort zeigt den Rest
+                try:
+                    self.mdns.rename(name)
+                except Exception:
+                    LOG.exception("mDNS-Name konnte nicht auf %s geändert werden", name)
         return self.system_config({})
 
     def about(self, _qs):
