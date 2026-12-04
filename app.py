@@ -256,13 +256,15 @@ def main():
         store.json_setting("system", {}).get("hostname", DEFAULT_HOSTNAME)
     )
     app = App(store, collector, cfg, alarms, notifier, backup, mdns)
-    announce_setup(app.auth)
     ReportScheduler(app, notifier, store).start()
     BackupScheduler(backup).start()
     mdns.start()
     server = ThreadingHTTPServer(
         ("0.0.0.0", cfg["port"]), make_handler(app, STATIC_DIR)
     )  # NOSONAR S5332: nur lokales Netz, kein TLS vorgesehen
+    # erst nach dem Binden: ein zweiter Prozess, der am belegten Port scheitert, nennt sonst
+    # einen Code, den der laufende Server nicht kennt
+    announce_setup(app.auth)
     restarting = threading.Event()
 
     def request_restart():

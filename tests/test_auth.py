@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import inspect
 import io
+import itertools
 import json
 import logging
 import os
@@ -61,6 +62,11 @@ HERE = "192.168.1.5"
 STATIC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"
 )
+
+
+def wrong_code(code):
+    """Ein Einrichtungscode, der sicher nicht der gültige ist (der echte ist zufällig)."""
+    return f"{'B' if code[0] == 'A' else 'A'}{code[1:]}"
 
 
 def setUpModule():
@@ -201,12 +207,12 @@ class SetupAndLoginTest(StoreCase):
             self.first_admin("Zweiter")
 
     def test_setup_needs_the_code_from_the_server_log(self):
-        for wrong in (None, "", "AAAA-AAAA", "x" * 500):
+        code = self.auth.setup_code
+        for wrong in (None, "", wrong_code(code), "x" * 500):
             with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
                 self.auth.setup("Chef", PW, wrong, HERE)
         self.assertTrue(self.auth.setup_required())
         self.assertIsNone(self.store.setting("auth_emergency"))
-        code = self.auth.setup_code
         # Schreibweise, Bindestrich und Leerzeichen sind egal; das Konto entsteht
         typed = f" {code.lower().replace('-', ' ')} "
         session, _token = self.auth.setup("Chef", PW, typed, HERE)
@@ -261,23 +267,28 @@ class SetupAndLoginTest(StoreCase):
         self.assertEqual(len(codes), 5)
 
     def test_guessing_the_setup_code_is_locked_out(self):
+        wrong = wrong_code(self.auth.setup_code)
         for _ in range(
             MAX_FAILURES
         ):  # bis zur Grenze zählt jeder Versuch nur als falsch
             with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
-                self.auth.setup("Chef", PW, "AAAA-AAAA", HERE)
+                self.auth.setup("Chef", PW, wrong, HERE)
         with self.assertRaisesRegex(AuthError, "Zu viele"):  # jetzt auch der richtige
             self.auth.setup("Chef", PW, self.auth.setup_code, HERE)
         self.assertTrue(self.auth.setup_required())
         self.assert_signed_in(self.first_admin("Chef", "192.168.1.6")[0], "Chef")
 
     def test_database_error_while_reading_the_code_costs_no_attempt(self):
-        with mock.patch.object(
-            self.store, "accounts", side_effect=sqlite3.OperationalError("locked")
-        ):
+        # setup() liest zweimal: erst die Vorprüfung (vor der Sperre), dann beim Holen des
+        # Codes (nach dem Zählen des Versuchs); nur die zweite Abfrage schlägt fehl
+        reads = itertools.cycle([[], sqlite3.OperationalError("locked")])
+        with mock.patch.object(self.store, "accounts", side_effect=reads) as accounts:
             for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
                 with self.assertRaises(sqlite3.Error):
                     self.auth.setup("Chef", PW, "AAAA-AAAA", HERE)
+        # beide Abfragen je Versuch liefen: der Fehler kam nach dem Zählen, nicht schon in der
+        # Vorprüfung (dort bliebe ein fehlender Refund unsichtbar)
+        self.assertEqual(accounts.call_count, 2 * (MAX_FAILURES + 1))
         self.assert_signed_in(self.admin()[0], "Chef")
 
     def test_account_created_meanwhile_is_reported_as_done_and_costs_no_attempt(self):
@@ -1278,7 +1289,14 @@ class AnnouncementTest(StoreCase):
 class CommandLineTest(unittest.TestCase):
     def test_server_start_announces_the_setup_code(self):
         # ohne diese Zeile im Protokoll käme niemand mehr an die Ersteinrichtung
-        self.assertIn("announce_setup(app.auth)", inspect.getsource(program.main))
+        source = inspect.getsource(program.main)
+        self.assertIn("announce_setup(app.auth)", source)
+        # und erst nach dem Binden: sonst nennt ein am belegten Port scheiternder zweiter
+        # Prozess einen Code, den der laufende Server nicht kennt
+        self.assertGreater(
+            source.index("announce_setup(app.auth)"),
+            source.index("ThreadingHTTPServer("),
+        )
 
     @staticmethod
     def config():
@@ -1901,7 +1919,7 @@ class HttpTest(unittest.TestCase):
         code = self.app.auth.setup_code
         self.assertNotIn(code.encode(), json.dumps(self.call("/api/auth")[1]).encode())
         body = self.chef()
-        for sent in (None, "", "AAAA-AAAA"):
+        for sent in (None, "", wrong_code(code)):
             status, answer, cookie = self.call("/api/auth/setup", body | {"code": sent})
             self.assertEqual(status, 403, answer)
             self.assertIn("Einrichtungscode", answer["error"])
@@ -1915,9 +1933,10 @@ class HttpTest(unittest.TestCase):
 
     def test_setup_over_http_is_locked_per_client_and_names_it(self):
         body = self.chef()
+        wrong = wrong_code(body["code"])
         for _ in range(MAX_FAILURES):
             self.assertEqual(
-                self.call("/api/auth/setup", body | {"code": "AAAA-AAAA"})[0], 403
+                self.call("/api/auth/setup", body | {"code": wrong})[0], 403
             )
         status, answer, _c = self.call("/api/auth/setup", body)
         self.assertEqual(status, 403)
