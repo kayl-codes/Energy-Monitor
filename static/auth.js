@@ -1,6 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Anmeldung: Ersteinrichtung, Login und Notfall-Zugang. Ohne Anmeldung bleibt die Seite gesperrt.
-import { $, el, api, setMsg } from "./util.js";
+import { $, el, api, setMsg, t } from "./util.js";
+import { adoptLanguage } from "./i18n.js";
 
 export const ROLE_NAMES = { admin: "Administrator", user: "Benutzer" };
 const MISMATCH = "Die Passwörter stimmen nicht überein.";
@@ -8,7 +9,7 @@ const STEPS = ["gate-setup", "gate-token", "gate-login", "gate-emergency", "gate
 const TOKEN_FILE = "energy-monitor-notfall-token.txt";
 
 function downloadToken(token) {
-  const text = `Energy Monitor – Notfall-Token (${location.host})\r\n\r\n${token}\r\n`;
+  const text = `${t("Energy Monitor – Notfall-Token ({})", location.host)}\r\n\r\n${token}\r\n`;
   const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
   const link = el("a", null, { href: url, download: TOKEN_FILE });
   document.body.append(link);
@@ -103,6 +104,7 @@ export async function requireLogin() {
     setMsg($("gate-error-msg"), `Der Server antwortet nicht: ${err.message}`, true);
     return never();
   }
+  if (adoptLanguage(state.language)) return never(); // Server-Sprache weicht ab: Seite lädt neu
   if (!state.user) {
     showStep(state.setup_required ? "gate-setup" : "gate-login");
     return never();

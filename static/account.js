@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungs-Reiter „Konto“: eigenes Passwort und Abmelden; für Admins Benutzer und Notfall-Token.
-import { $, el, api, setMsg } from "./util.js";
+import { $, el, api, setMsg, t, userText } from "./util.js";
 import { ROLE_NAMES, onSubmit, repeated, tokenNodes } from "./auth.js";
 
 const USERS_URL = "/api/auth/users";
@@ -8,7 +8,7 @@ const USERS_URL = "/api/auth/users";
 export class AccountTab {
   constructor(user) {
     this.user = user;
-    $("account-who").textContent = `${user.name} · ${ROLE_NAMES[user.role]}`;
+    $("account-who").textContent = `${user.name} · ${t(ROLE_NAMES[user.role])}`; // Rolle einzeln übersetzen
     $("account-logout").addEventListener("click", () => void this.logout());
     onSubmit($("account-password"), (form) => this.changePassword(form));
     onSubmit($("account-add"), (form) => this.addUser(form));
@@ -83,16 +83,16 @@ export class AccountTab {
     $("account-users").replaceChildren(...users.map((u) => this.userItem(u)));
     const others = users.filter((u) => u.name !== this.user.name);
     $("account-reset").hidden = !others.length;
-    $("account-reset").account.replaceChildren(...others.map((u) => el("option", u.name, { value: u.name })));
+    $("account-reset").account.replaceChildren(...others.map((u) => el("option", u.name, { value: u.name, translate: "no" })));
   }
 
   userItem(account) {
     const own = account.name === this.user.name;
     const item = el("li", null, { class: "group-item" });
     const label = el("div");
-    label.append(el("strong", account.name));
+    label.append(userText(account.name, "strong"));
     if (own) label.append(el("small", "das bist du", { class: "muted" }));
-    const role = el("select", null, { "aria-label": `Berechtigung von ${account.name}` });
+    const role = el("select", null, { "aria-label": t("Berechtigung von {}", account.name) });
     role.append(...roleOptions());
     role.value = account.role;
     role.addEventListener("change", () => void this.setRole(account.name, role.value));
@@ -108,7 +108,7 @@ export class AccountTab {
   }
 
   async deleteUser(name) {
-    if (!window.confirm(`Konto „${name}“ löschen?`)) return;
+    if (!window.confirm(t("Konto „{}“ löschen?", name))) return;
     await this.change(`${USERS_URL}/delete`, { name });
   }
 

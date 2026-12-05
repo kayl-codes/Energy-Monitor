@@ -8,32 +8,55 @@ Geprüft gegen den Code am 02.12.2026.
 1. Datenbank (und Backups) mit dem Notfall-Token verschlüsseln, eigener Schritt. Vorher zu
    entscheiden: Die Python-Standardbibliothek hat kein AES (Fremdpaket oder SQLCipher), und der
    Server braucht den Schlüssel beim unbeaufsichtigten Start.
-2. Zweisprachigkeit Deutsch/Englisch (Oberfläche, Hilfe, Servermeldungen). Gewünscht.
-3. Vergleich zum Vorzeitraum in den Kacheln.
-4. Grundlast und Standby-Verbraucher je Kreis.
-5. „Als App aufs Handy“ vervollständigen: Das Web-Manifest ist da, die Installation bräuchte HTTPS
+2. Vergleich zum Vorzeitraum in den Kacheln.
+3. Grundlast und Standby-Verbraucher je Kreis.
+4. „Als App aufs Handy“ vervollständigen: Das Web-Manifest ist da, die Installation bräuchte HTTPS
    und einen Service Worker. HTTPS würde auch die Anmeldung im Heimnetz verschlüsseln.
-6. Optional: Shelly-Suche per mDNS, SMA-Wechselrichter direkt, „Zähler suchen“ beim SMA Energy
+5. Optional: Shelly-Suche per mDNS, SMA-Wechselrichter direkt, „Zähler suchen“ beim SMA Energy
    Meter.
-7. Optional, bisher nur besprochen: Lizenzschlüssel als signierte Lizenzdatei.
+6. Optional, bisher nur besprochen: Lizenzschlüssel als signierte Lizenzdatei.
+7. Zugriffssteuerung mit mehr Rollen (heute: Administrator und Benutzer):
+   - Admin: Vollzugriff wie bisher.
+   - Manager: Zugriff auf Teile der Konfiguration (Preise, Kreise, Gruppen).
+   - User: kein Zugriff auf die Konfiguration.
+   - GroupUser: wie User, aber gefiltert auf die zugewiesenen Gruppen und deren Kreise; alles
+     andere ist ausgeblendet (auch in Summen, Verlauf, Alarmen und CSV-Export).
+8. HTTPS mit selbst signiertem Zertifikat (Voraussetzung für „Als App aufs Handy“, Punkt 4):
+   - Der Server erzeugt das Zertifikat selbst und liefert die Seite auf Port 443 damit aus.
+   - Port 80 leitet auf 443 um, damit ein http-Aufruf auf der https-Seite landet.
+   - Vorher zu entscheiden: Die Python-Standardbibliothek kann kein Zertifikat erzeugen (nur
+     laden). Nötig wäre das Programm `openssl` auf dem Rechner oder ein Fremdpaket
+     (`cryptography`). Außerdem brauchen Port 80 und 443 unter Linux eine Freigabe für den
+     Dienstbenutzer, und Browser und Handy warnen bei selbst signierten Zertifikaten, bis man
+     sie einmal bestätigt oder installiert.
 
 ## Release und Betrieb
 
-8. Erstes Release (0.9.1) als erster echter Test des Auto-Updates.
-9. SonarCloud: Altbestand der ersten Fassung sichten und abbauen (Stand 02.12.2026 auf `main`:
-   1 Bug, 6 Vulnerabilities, 71 Code Smells). Die automatische Analyse läuft, auch auf Pull
-   Requests (Konfiguration in `.sonarcloud.properties`).
-10. Die Logo- und Banner-SVGs unter `docs/brand/` enthalten Text in der Schrift „Inter“; in Pfade
+9. Erstes Release (0.9.1) als erster echter Test des Auto-Updates.
+10. SonarCloud: Altbestand der ersten Fassung abbauen. Teil 1 (Backend und Tests) ist gemergt
+   (PR #8); Stand 04.12.2026 auf `main`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
+   betrifft `app.py`, `server.py`, Store, Export, Notify, Updater, die statischen JS/CSS-Dateien
+   und `test_updater.py`. PR #5 (i18n) ist seit 05.12.2026 gemergt; die Konfliktgefahr, die Teil 2
+   bis dahin zurückhielt, ist damit weg, er kann beginnen (die Zahlen oben stammen von vor dem
+   Merge und sind neu zu messen). Die automatische Analyse läuft, auch auf Pull Requests
+   (Konfiguration in `.sonarcloud.properties`).
+11. Die Logo- und Banner-SVGs unter `docs/brand/` enthalten Text in der Schrift „Inter“; in Pfade
     wandeln, damit sie ohne die Schrift gleich aussehen.
-11. Dauerbetrieb auf einem eigenen Rechner (Mini-PC oder Linux-VM). Der Dienstbenutzer braucht
+12. Dauerbetrieb auf einem eigenen Rechner (Mini-PC oder Linux-VM). Der Dienstbenutzer braucht
     Schreibrecht auf das Programmverzeichnis, sonst scheitert das Update.
-12. Optional: `docs/brand/banner.png` als Social-Preview des Repos hochladen.
+13. Optional: `docs/brand/banner.png` als Social-Preview des Repos hochladen.
 
 ## Noch nie gegen echte Hardware oder Dienste geprüft
 
-13. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
+14. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
     `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
-14. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
-    (siehe Punkt 8).
-15. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
-16. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
+15. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
+    (siehe Punkt 9).
+16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
+17. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
+
+## Kleinere Fehler
+
+18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
+    fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
+    (`BackupManager.tick` in `energie/backup.py`).

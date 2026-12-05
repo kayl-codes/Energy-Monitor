@@ -198,6 +198,7 @@ class MdnsResponder:
             self._sock = self._open(self.address)
         except OSError as exc:
             LOG.warning("mDNS nicht gestartet: %s", exc)
+            self.address = None  # die Einstellungsseite wertet das als "läuft nicht"
             return False
         self._stop.clear()
         self._thread = threading.Thread(target=self._serve, name="mdns", daemon=True)

@@ -33,6 +33,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
 | `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`) |
 | `energie/auth.py`, `auth_http.py` | Konten, Sitzungen, Notfall-Token; Rechte je Adresse |
+| `energie/i18n.py`, `lang_en.py` | Sprache, `tr()`/`fmt()`; englische Texte des Backends |
 | `energie/collector.py` | liest zyklisch, integriert Leistung zu Wh, speichert |
 | `energie/store.py` | SQLite: Zählerstände, Kanäle, Gruppen, Einstellungen |
 | `energie/periods.py`, `analysis.py`, `flows.py` | Zeiträume, Auswertung, Netz/PV/Batterie |
@@ -44,12 +45,17 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | `energie/updater.py` | Auto-Update aus GitHub-Releases mit Rückfall |
 | `energie/about.py` | `VERSION`, Name, Autor |
 | `static/` | Oberfläche; `main.js`, `settings.js` (Einstellungs-Popup), Chart.js lokal in `vendor/` |
+| `static/i18n.js`, `lang/en.js`, `help.en.html` | Sprache der Oberfläche, englische Texte, englische Hilfe |
 
 ## Regeln
 
 - Keine Fremdpakete im Backend, kein Build im Frontend, alles muss offline laufen.
 - Mindestens **Python 3.10** (CI prüft 3.10 und 3.14 unter Linux, 3.14 unter Windows). Zielsysteme: Windows und Linux-VM (systemd).
-- Oberfläche, Meldungen, Doku und Kommentare auf Deutsch (Englisch ist als zweite Sprache geplant).
+- Oberfläche, Meldungen, Doku und Kommentare im Quelltext auf Deutsch; der deutsche Text ist der
+  Schlüssel für Englisch. Jeder neue Text braucht seinen Eintrag in `energie/lang_en.py` (Backend)
+  bzw. `static/lang/en.js` (Oberfläche), neue Hilfe auch in `static/help.en.html`; `tests/test_i18n.py`
+  prüft das. Selbst gebaute Backend-Meldungen mit `fmt("…{}…", wert)`, nicht mit f-String. Texte
+  außerhalb des DOM im Frontend mit `t()`.
   Quelldateien beginnen mit der Copyright-Zeile.
 - PR-Titel, PR-Beschreibungen und GitHub-Release-Notes auf **Englisch**.
 - Neuer Konnektor: Klasse mit `@register` in eigener Datei, Import in `connectors/__init__.py`,
@@ -64,8 +70,10 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 - Keine persönlichen Daten (Namen, Heimnetz-Adressen, Pfade) ins Repo: Das Auto-Update verteilt
   jeden Eintrag im Hauptordner ohne führenden Punkt auf jede Installation, Ordner samt allem darin
   (auch versteckte Dateien in `docs/` oder `static/`). Draußen bleiben nur versteckte Einträge
-  direkt im Hauptordner und die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
-  `__pycache__`, `venv`): Die verteilt das Update nicht, es lässt die vorhandenen unverändert.
+  direkt im Hauptordner, die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
+  `__pycache__`, `venv`), die Treffer von `KEEP_PATTERNS` (Datenbanken, `backups`) und die Namen
+  der eingestellten Pfade aus `protected_names()`: Die verteilt das Update nicht, es lässt die
+  vorhandenen unverändert. Eine Release-Datei mit so einem Namen würde also nicht installiert.
   Darum liegt diese Datei unter `.claude/` und nicht im Hauptordner: Sie nennt Ports und
   Testaufbau des Entwicklers.
 
@@ -78,3 +86,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
    Updater das Release ab.
 4. Installationen mit eingeschaltetem Auto-Update holen das Release selbst. Ein Release geht also
    ohne weiteren Schritt auf laufende Server: nur auf ausdrücklichen Wunsch anlegen.
+5. Sourcery prüft in diesem privaten Repo neue Pull Requests nicht von selbst. Nach dem Öffnen eines
+   PR mit Logik (Doku-PRs ausgenommen) deshalb gleich `@sourcery-ai review` als eigenen Kommentar
+   posten, sofern noch keine Sourcery-Prüfung da ist (zählt als Auslöser 1 von 5). Danach gilt die
+   Schleife der globalen Regeln.

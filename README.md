@@ -251,10 +251,25 @@ Zeile je Eintrag) oder Verlauf (eine Zeile je Zeitabschnitt wie im Diagramm). Di
 über `/api/export.csv?period=…&anchor=…&parts=groups,energy&costs=1&price=1&mode=series`
 (mit angemeldeter Sitzung).
 
+## Sprache
+
+Die Oberfläche gibt es auf Deutsch und Englisch. Gewählt wird unter Einstellungen → System →
+„Sprache / Language“; die Wahl gilt für den ganzen Server, also für alle Geräte, für Push-
+Nachrichten, Berichte und den CSV-Export. Die Seite lädt danach einmal neu. Namen, die du selbst
+vergeben hast (Kreise, Gruppen, Konnektoren, Konten), bleiben unverändert. Der CSV-Export behält
+auch auf Englisch Semikolon und Dezimalkomma, damit Excel mit deutschen Einstellungen ihn liest.
+
+Für Entwickler: Der deutsche Text ist der Schlüssel. Englisch steht im Backend in
+`energie/lang_en.py`, in der Oberfläche in `static/lang/en.js` (Vorlagen mit `{}` für eingesetzte
+Werte), die Hilfe in `static/help.en.html`. `tests/test_i18n.py` schlägt fehl, wenn ein neuer
+Text keine englische Fassung hat. Im Code gehen Texte außerhalb des DOM (Diagrammnamen,
+`confirm`, Benachrichtigungen) durch `t()` aus `static/i18n.js`; alles im DOM übersetzt die
+Seite selbst.
+
 ## Anlage, Kalender, Neustart, Info
 
 - **Hilfe** (Knopf „?“ neben dem Zahnrad): Anleitung, Glossar und FAQ, geladen aus
-  `static/help.html`. Neue Funktionen bitte dort mit eintragen.
+  `static/help.html` (englisch `static/help.en.html`). Neue Funktionen bitte in beiden eintragen.
 - **Installierte Anlage** (Einstellungen → Quellen): PV-Leistung in kWp und Batteriekapazität in
   kWh. Die PV-Kachel zeigt dann den spezifischen Ertrag (kWh je kWp), die Batterie-Kachel die
   Kapazität und die Zyklen (entladene kWh geteilt durch Kapazität), der PV-Bericht den Ertrag je
@@ -316,8 +331,20 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   und geht nur an `api.github.com`.
 - **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
   `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
-  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, Punkt-Dateien des Repos
+  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, ebenso jede Datenbank im
+  Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`, ebenso `*.sqlite` und `*.sqlite3`),
+  der Ordner `backups/` und die in der Konfiguration eingestellten Pfade für Datenbank und
+  Sicherung. Eine Datenbank in einem Unterordner schützt nur ihr eingestellter Pfad. Liegt ein
+  Datenpfad im Ordner `.update` oder in einem Ordner, den das Release selbst mitbringt (etwa
+  `energie/`), bricht das Update mit einer Meldung ab. Punkt-Dateien des Repos
   (`.github` usw.) werden nicht installiert.
+- **Wichtig bei 0.9.1-rc1:** Diese Fassung schützt nur `data/`, `config.json` und `venv/`. Liegt
+  die Datenbank (Standard: `energie.db` neben `app.py`) woanders, verschiebt das Update **von
+  dieser Fassung aus** sie in `.update/backup/`, und es startet mit einer leeren Datenbank.
+  Vor dem Update auf die nächste Fassung die Datenbank nach `data/` legen und in `config.json`
+  `"db_path": "data/energie.db"` eintragen (Server vorher beenden, auch `-wal` und `-shm`
+  mitnehmen). Die alten Daten einer verunglückten Aktualisierung liegen noch in
+  `.update/backup/`; das nächste Update überschreibt diesen Ordner.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal

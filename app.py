@@ -18,6 +18,7 @@ import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+from energie import i18n
 from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
@@ -31,7 +32,7 @@ from energie.reports import ReportScheduler
 from energie.server import App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
-from energie.updater import UpdateWatcher, startup_guard
+from energie.updater import UpdateWatcher, protected_names, startup_guard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -87,8 +88,10 @@ def restart_process(server, mdns):
 def server_answers(port):
     """True, wenn der eigene Server auf Port `port` antwortet (Bestätigung nach Update)."""
     url = f"http://127.0.0.1:{port}/api/health"  # NOSONAR S5332: nur Loopback
+    # ohne Proxy: ein Proxy der Umgebung erreicht den Loopback nicht, der Server gälte als tot
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with opener.open(url, timeout=5) as resp:
             return resp.status == 200
     except OSError:
         return False
@@ -235,6 +238,8 @@ def main():
     if args.import_ha:
         import_ha(store, cfg, args)
         return
+    # vor dem Start der Messung: ein früher Alarm soll schon in der gespeicherten Sprache melden
+    i18n.set_language(store.json_setting(i18n.SETTING_KEY, None))
     connectors = ConnectorManager(store)
     collector = Collector(
         store,
@@ -275,7 +280,14 @@ def main():
     app.mdns_watchdog = MdnsWatchdog(mdns, request_restart)
     app.mdns_watchdog.start()
     app.updater = UpdateWatcher(
-        store, BASE_DIR, request_restart, lambda: server_answers(cfg["port"])
+        store,
+        BASE_DIR,
+        request_restart,
+        lambda: server_answers(cfg["port"]),
+        # Der Sicherungsordner ist einstellbar: gilt der Stand beim Update, nicht beim Start
+        keep=lambda: protected_names(
+            BASE_DIR, cfg["db_path"], backup.directory, config_path
+        ),
     )
     app.updater.start()
     write_pidfile()

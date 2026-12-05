@@ -1,8 +1,8 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungen → Konnektoren: Geräte und APIs als Messquellen anbinden, testen, speichern.
-import { $, el, api, setMsg } from "./util.js";
+import { $, el, api, setMsg, locale, t } from "./util.js";
 
-const NUMBER = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
+const NUMBER = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 });
 const withUnit = (value, unit) => `${NUMBER.format(value)}${unit ? ` ${unit}` : ""}`;
 const DEFAULT_INTERVAL = 5;
 const REFRESH_MS = 2000;
@@ -105,7 +105,7 @@ export class ConnectorsTab {
         ? st.error
         : st.signals.map((s) => `${s.name} ${s.value == null ? "–" : withUnit(s.value, s.unit)}`).join(" · ");
     const text = el("div");
-    text.append(el("strong", `${item.name} (${item.id})`), el("small", `${this.typeLabel(item.type)} · ${STATE_TEXT[st.state]}${detail ? ` · ${detail}` : ""}`));
+    text.append(el("strong", `${item.name} (${item.id})`), el("small", `${this.typeLabel(item.type)} · ${t(STATE_TEXT[st.state])}${detail ? ` · ${detail}` : ""}`));
     const edit = el("button", "Bearbeiten", { type: "button" });
     edit.addEventListener("click", () => this.edit(item));
     const li = el("li", null, { class: "group-item" });
@@ -279,7 +279,7 @@ export class ConnectorsTab {
   }
 
   async remove(item) {
-    if (!window.confirm(`Konnektor „${item.name}“ löschen?`)) return;
+    if (!window.confirm(t("Konnektor „{}“ löschen?", item.name))) return;
     try {
       await api("/api/connectors/delete", { id: item.id });
     } catch (err) {

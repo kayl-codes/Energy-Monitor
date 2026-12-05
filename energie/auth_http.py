@@ -7,6 +7,7 @@ Eine neue Route ist damit ohne weiteres Zutun geschützt.
 
 from urllib.parse import urlparse
 
+from . import i18n
 from .auth import ADMIN, SESSION_S, AuthError
 
 # ohne Anmeldung erreichbar (/api/ingest prüft sein eigenes Geheimnis)
@@ -81,6 +82,9 @@ def foreign_origin(headers):
     try:
         parts = urlparse(origin)
         host = headers.get("Host", "")
+        # ohne Host oder ohne Rechner im Origin („null“) gibt es nichts zu vergleichen
+        if not host or not parts.netloc:
+            return True
         return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
     except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
         return True
@@ -137,6 +141,7 @@ class AuthApi:
         return {
             "setup_required": self.auth.setup_required(),
             "user": ctx["user"],
+            "language": i18n.language(),
         }, None
 
     def setup(self, data, ctx):

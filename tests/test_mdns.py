@@ -125,6 +125,19 @@ class ResolveTest(unittest.TestCase):
         )
 
 
+class FailedStartTest(unittest.TestCase):
+    def test_a_failed_start_leaves_no_address_behind(self):
+        # sonst meldet die Einstellungsseite "läuft", obwohl kein Socket offen ist
+        responder = MdnsResponder("x")
+        with (
+            mock.patch("energie.mdns.local_address", return_value="192.0.2.1"),
+            mock.patch.object(responder, "_open", side_effect=OSError("belegt")),
+        ):
+            self.assertFalse(responder.rename("neu"))
+        self.assertEqual(responder.hostname, "neu")
+        self.assertIsNone(responder.address)
+
+
 class WatchdogTest(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.dict(os.environ)

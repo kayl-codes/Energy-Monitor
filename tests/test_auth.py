@@ -14,7 +14,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import app as program
@@ -1672,6 +1672,20 @@ class RuleTest(unittest.TestCase):
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "null"}))
         self.assertTrue(auth_http.foreign_origin(host | {"Origin": "http://["}))
 
+    def test_origin_without_host_is_foreign(self):
+        # Fehlt der Host, lässt sich die Herkunft nicht prüfen: abweisen, nicht durchlassen
+        origin = "http://energymonitor.local"
+        self.assertTrue(auth_http.foreign_origin({"Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": origin}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "  ", "Origin": origin}))
+        # ein Origin ohne Rechner („null“, „http://“) gleicht einem fehlenden Host nie
+        self.assertTrue(auth_http.foreign_origin({"Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Origin": "http://"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "null"}))
+        self.assertTrue(auth_http.foreign_origin({"Host": "", "Origin": "http://"}))
+        # ohne Origin gibt es nichts zu prüfen, auch ohne Host (Skripte, curl)
+        self.assertFalse(auth_http.foreign_origin({}))
+
     def test_origin_and_host_may_differ_in_case_and_default_port(self):
         def foreign(host, origin):
             return auth_http.foreign_origin({"Host": host, "Origin": origin})
@@ -1688,7 +1702,13 @@ class RuleTest(unittest.TestCase):
         self.assertFalse(
             foreign("energymonitor.local:443", "https://energymonitor.local")
         )
-        # ein anderer Port oder ein anderes Schema bleibt eine andere Herkunft
+        # hinter einem TLS-Proxy spricht der Server HTTP, der Browser-Origin ist HTTPS:
+        # das Schema des Origin wird nicht gegen das der Serveranfrage verglichen
+        self.assertFalse(foreign("energymonitor.local", "https://energymonitor.local"))
+        self.assertFalse(
+            foreign("energymonitor.local:8097", "https://energymonitor.local:8097")
+        )
+        # ein anderer Port bleibt eine andere Herkunft, auch der Standardport eines anderen Schemas
         self.assertTrue(
             foreign("energymonitor.local:8097", "http://energymonitor.local")
         )
@@ -1774,7 +1794,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/")[0], 200)
         self.assertEqual(self.call("/api/health")[0], 200)
         self.assertEqual(
-            self.call("/api/auth")[1], {"setup_required": True, "user": None}
+            self.call("/api/auth")[1],
+            {"setup_required": True, "user": None, "language": "de"},
         )
         for path in (
             *self.ADMIN_ONLY_GET,
@@ -1787,9 +1808,52 @@ class HttpTest(unittest.TestCase):
 
     def test_update_health_check_works_with_password_protection(self):
         self.signed_in("/api/auth/setup", self.chef())
-        loopback = {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
-        with mock.patch.dict(os.environ, loopback):  # Proxy der Umgebung umgehen
+        self.assert_health_check_reaches_server()
+
+    def assert_health_check_reaches_server(self):
+        """Die Prüfung meldet "lebt" und der Server hat ihre Anfrage wirklich bekommen."""
+        with mock.patch.object(
+            self.server, "finish_request", wraps=self.server.finish_request
+        ) as served:
             self.assertTrue(server_answers(self.port))
+        served.assert_called_once()
+
+    def test_update_health_check_ignores_a_proxy_in_the_environment(self):
+        # ein Proxy der Umgebung erreicht den Loopback nicht: ginge die Prüfung dorthin, gälte
+        # der Server als tot und der Updater rollte ohne Grund zurück
+        asked = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_error(500)
+
+            def log_message(self, *args):
+                pass
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        # no_proxy leeren: sonst führte ein no_proxy der Umgebung den Loopback am Proxy vorbei
+        # und der Test bliebe auch mit proxy-fähigem Code grün
+        env = {
+            name: f"http://127.0.0.1:{proxy.server_port}"
+            for name in ("http_proxy", "HTTP_PROXY")
+        } | {"no_proxy": "", "NO_PROXY": ""}
+        # urlopen baut seinen Standard-Opener einmal je Prozess: frisch bauen lassen, sonst
+        # hinge das Ergebnis davon ab, ob davor schon ein Test urlopen benutzt hat
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(urllib.request, "_opener", None),
+        ):
+            # Vorbedingung: die Umgebung wirkt wirklich als Proxy, sonst prüfte der Test nichts
+            self.assertEqual(
+                urllib.request.getproxies().get("http"),
+                f"http://127.0.0.1:{proxy.server_port}",
+            )
+            self.assert_health_check_reaches_server()
+        self.assertEqual(asked, [])
 
     def answer_headers(self, method, path, cookie=None, body=None):
         """(Status, Kopfzeilen der Antwort)"""

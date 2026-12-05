@@ -17,6 +17,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
   nach Fehlern anfangs schon nach etwa 5 Minuten erneut.
 - Projektunterlagen: CI, Pull-Request-Vorlage, Review-Checkliste, Roadmap, Backlog.
+- Zweisprachigkeit Deutsch/Englisch: Oberfläche, Hilfe, Meldungen des Servers, Push-Nachrichten,
+  Berichte und CSV-Export. Die Sprache gilt für den ganzen Server und wird unter
+  Einstellungen → System gewählt (Standard Deutsch). Texte stehen in `energie/lang_en.py` und
+  `static/lang/en.js`, die englische Hilfe in `static/help.en.html`.
 
 ### Changed
 
@@ -30,6 +34,19 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
+- Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
+  der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
+  Updater rollte ohne Grund zurück.
+- Auto-Update: Das Update und der Rückfall lassen die Datenbank jetzt liegen, wo immer sie im
+  Programmordner steht (Standard `energie.db` neben `app.py`, samt `-wal`, `-shm`, `*.db.*`,
+  `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur
+  `data/`; ein Update verschob die Datenbank in `.update/backup/` und der Server startete
+  leer. Gilt für Updates, die von dieser Fassung aus laufen: Wer von 0.9.1-rc1 aktualisiert,
+  legt die Datenbank vorher nach `data/` (siehe README, Abschnitt Auto-Update). Der Schutz
+  folgt auch Links im Programmordner und dem Sicherungsordner, wie er zum Zeitpunkt des Updates
+  eingestellt ist. Liegt ein Datenpfad im Ordner `.update` oder in einem Ordner, den das
+  Release selbst mitbringt (etwa `energie/`), meldet das Update einen Fehler, statt Daten zu
+  verschieben oder den Programmordner zu mischen; der Pfad gehört außerhalb des Programms.
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
 - Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;
