@@ -8,12 +8,13 @@ import math
 import os
 import platform
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse, urlsplit
 
-from . import export, periods
+from . import export, i18n, periods
 from .about import BASE_DIR, about_info
 from .alarms import DEFAULT_DELAY_S, KIND_CHANNEL, clean_delay
 from .alarms import SETTING_KEY as ALARM_SETTING_KEY
@@ -185,6 +186,8 @@ class App:
         mdns=None,
     ):
         self.store = store
+        self._system_lock = threading.Lock()
+        i18n.set_language(store.json_setting(i18n.SETTING_KEY, None))
         self.auth = Auth(store)
         self.backup = backup
         self.mdns = mdns
@@ -697,21 +700,43 @@ class App:
         return {
             "hostname": name,
             "holiday_state": stored.get("holiday_state", ""),
+            "language": i18n.language(),
+            "languages": i18n.LANGUAGES,
             "address": self.mdns.address if running else None,
             "running": running and self.mdns.hostname == name,
         }
 
     def save_system(self, data):
-        stored = self.store.json_setting("system", {})
-        name = clean_hostname(data.get("hostname", stored.get("hostname")))
-        state = str(data.get("holiday_state", stored.get("holiday_state", "")))
-        if state and state not in HOLIDAY_STATES:
-            raise ValueError("Unbekanntes Bundesland")
-        self.store.set_json_setting(
-            "system", {"hostname": name, "holiday_state": state}
-        )
-        if self.mdns is not None and self.mdns.hostname != name:
-            self.mdns.rename(name)
+        # alles unter einer Sperre (lesen, zusammenführen, speichern, Sprache, mDNS-Name):
+        # zwei Speichern laufen nacheinander, sonst gewinnt in der Datenbank ein anderer
+        # Name als im Responder. Das ist Serialisierung, keine Rückabwicklung bei Fehlern.
+        with self._system_lock:
+            stored = self.store.json_setting("system", {})
+            name = clean_hostname(data.get("hostname", stored.get("hostname")))
+            state = str(data.get("holiday_state", stored.get("holiday_state", "")))
+            if state and state not in HOLIDAY_STATES:
+                raise ValueError("Unbekanntes Bundesland")
+            lang = i18n.clean_language(data.get("language", i18n.language()))
+            # eigener Schlüssel für die Sprache: eine ältere Version schreibt "system" ohne sie
+            # neu und ließe die Wahl sonst verschwinden. Beides in einer Transaktion: scheitert
+            # das Speichern, ändern sich weder Datenbank noch Sprache noch mDNS-Name.
+            self.store.set_json_settings(
+                {
+                    "system": {"hostname": name, "holiday_state": state},
+                    i18n.SETTING_KEY: lang,
+                }
+            )
+            i18n.set_language(lang)
+            # auch ohne Namenswechsel, solange der Responder keine Adresse hat: ein früher
+            # gescheiterter Start (Netz fehlte) wird beim nächsten Speichern neu versucht
+            if self.mdns is not None and (
+                self.mdns.hostname != name or self.mdns.address is None
+            ):
+                # Gespeichertes bleibt gültig; "running" in der Antwort zeigt den Rest
+                try:
+                    self.mdns.rename(name)
+                except Exception:
+                    LOG.exception("mDNS-Name konnte nicht auf %s geändert werden", name)
         return self.system_config({})
 
     def about(self, _qs):
@@ -757,7 +782,8 @@ class App:
     def test_push(self, _data):
         try:
             self.notifier.send(
-                "Test vom Energy Monitor", "So sehen Alarme auf dem Handy aus."
+                i18n.tr("Test vom Energy Monitor"),
+                i18n.tr("So sehen Alarme auf dem Handy aus."),
             )
         except OSError as exc:
             raise ValueError(f"Senden fehlgeschlagen: {exc}") from exc
@@ -1024,7 +1050,9 @@ def make_handler(app, static_dir):
             self.wfile.write(body)
 
         def _send_json(self, payload, status=200, cookie=None):
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            body = json.dumps(i18n.translate(payload), ensure_ascii=False).encode(
+                "utf-8"
+            )
             self._respond(status, body, "application/json; charset=utf-8", cookie)
 
         def _respond(self, status, body, ctype, cookie=None):

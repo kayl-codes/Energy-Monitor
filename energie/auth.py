@@ -23,6 +23,8 @@ import sqlite3
 import threading
 import time
 
+from .i18n import fmt, tr
+
 LOG = logging.getLogger("energie")
 ADMIN, USER = "admin", "user"
 ROLES = (ADMIN, USER)
@@ -149,11 +151,11 @@ def _expect_text(value, label):
     if value is None:
         return
     if not isinstance(value, str):
-        raise TypeError(f"{label}: Text erwartet")
+        raise TypeError(fmt("{}: Text erwartet", tr(label)))
     try:
         value.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise ValueError(f"{label}: ungültige Zeichen") from exc
+        raise ValueError(fmt("{}: ungültige Zeichen", tr(label))) from exc
 
 
 def clean_name(value):

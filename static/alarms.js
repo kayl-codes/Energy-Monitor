@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Alarme: Hinweis oben und im Tab-Titel bei laufenden Alarmen, Verlauf als Tabelle,
 // Browser-Benachrichtigung bei neuen Alarmen (nur über https oder localhost möglich).
-import { $, el, api, fmt } from "./util.js";
+import { $, el, api, fmt, t, userText } from "./util.js";
 
 const REFRESH_MS = 15_000;
 const BASE_TITLE = document.title;
@@ -27,8 +27,11 @@ function alarmRow(a) {
   const running = a.end_ts == null;
   const end = running ? "läuft" : `${fmt.dateTime(a.end_ts)} (${duration(a.end_ts - a.start_ts)})`;
   const tr = el("tr", null, { class: running ? "alarm-active" : null });
+  const who = el("td");
+  // der Name bleibt, wie er vergeben wurde; t() setzt ihn unübersetzt in die Vorlage ein
+  who.append(a.kind === "group" ? t("{} (Gruppe)", a.name) : userText(a.name));
+  tr.append(who);
   const cells = [
-    [a.kind === "group" ? `${a.name} (Gruppe)` : a.name, null],
     [fmt.dateTime(a.start_ts), null],
     [end, running ? "alarm-state" : null],
     [fmt.w(a.threshold), "num"],
@@ -110,8 +113,8 @@ export class AlarmView {
     if (!canNotify() || Notification.permission !== "granted") return;
     for (const a of fresh) {
       try {
-        const note = new Notification(`Alarm: ${a.name}`, {
-          body: `${fmt.w(a.value)}, Schwelle ${fmt.w(a.threshold)}`,
+        const note = new Notification(t("Alarm: {}", a.name), {
+          body: t("{}, Schwelle {}", fmt.w(a.value), fmt.w(a.threshold)),
           tag: `alarm-${a.id}`,
         });
         note.onclick = () => {
@@ -150,7 +153,7 @@ export class AlarmView {
   }
 
   async clear() {
-    if (!window.confirm("Alle abgeschlossenen Alarme löschen? Laufende bleiben.")) return;
+    if (!window.confirm(t("Alle abgeschlossenen Alarme löschen? Laufende bleiben."))) return;
     try {
       await api("/api/alarms/clear", {});
       await this.refresh();

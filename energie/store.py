@@ -415,6 +415,15 @@ class Store:
     def set_json_setting(self, key, value):
         self.set_setting(key, json.dumps(value, ensure_ascii=False))
 
+    def set_json_settings(self, values):
+        """Mehrere Einstellungen in einer Transaktion: ganz oder gar nicht gespeichert."""
+        rows = [
+            (key, json.dumps(value, ensure_ascii=False))
+            for key, value in values.items()
+        ]
+        with self._lock, self._db:
+            self._db.executemany(UPSERT_SETTING, rows)
+
     def ui(self):
         return self.json_setting("ui", {})
 

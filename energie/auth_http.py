@@ -7,6 +7,7 @@ Eine neue Route ist damit ohne weiteres Zutun geschützt.
 
 from urllib.parse import urlparse
 
+from . import i18n
 from .auth import ADMIN, SESSION_S, AuthError
 
 # ohne Anmeldung erreichbar (/api/ingest prüft sein eigenes Geheimnis)
@@ -140,6 +141,7 @@ class AuthApi:
         return {
             "setup_required": self.auth.setup_required(),
             "user": ctx["user"],
+            "language": i18n.language(),
         }, None
 
     def setup(self, data, _ctx):

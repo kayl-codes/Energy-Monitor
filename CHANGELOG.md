@@ -16,6 +16,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Prüfintervall wählbar (1× täglich bis jede Minute, Standard stündlich);
   nach Fehlern anfangs schon nach etwa 5 Minuten erneut.
 - Projektunterlagen: CI, Pull-Request-Vorlage, Review-Checkliste, Roadmap, Backlog.
+- Zweisprachigkeit Deutsch/Englisch: Oberfläche, Hilfe, Meldungen des Servers, Push-Nachrichten,
+  Berichte und CSV-Export. Die Sprache gilt für den ganzen Server und wird unter
+  Einstellungen → System gewählt (Standard Deutsch). Texte stehen in `energie/lang_en.py` und
+  `static/lang/en.js`, die englische Hilfe in `static/help.en.html`.
 
 ### Changed
 

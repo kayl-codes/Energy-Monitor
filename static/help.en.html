@@ -1,0 +1,298 @@
+<!-- Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE. -->
+<!-- Hilfe-Inhalt, englisch: help.js lädt ihn statt help.html, wenn die Sprache Englisch ist. Inhalt und Aufbau wie help.html. -->
+<section id="help-guide" role="tabpanel" class="help">
+  <h3>How the Energy Monitor works</h3>
+  <p>A source (Home Assistant, a test generator or a device directly) delivers power readings in
+    watts every few seconds. The server continuously integrates them into kilowatt-hours (kWh) and
+    stores a meter reading every minute, plus an hourly value on the hour. The consumption of a
+    period is the meter reading at its end minus the one at its start, the cost is
+    kWh × price. Everything runs on the server, even with no page open: recording, alarms,
+    reports and backups. The web page only displays. No internet is needed, only the push
+    messages go through ntfy (your own ntfy server at home stays local as well).</p>
+
+  <h3>Connectors: where the values come from</h3>
+  <p>A <b>connector</b> is the link to a device or an interface. It fetches the data in the
+    device's own language and passes it to the monitor in a uniform form: named numbers in watts
+    (or percent for the state of charge). The monitor only deals with these numbers. Under
+    Settings → Connectors you create a connector: choose the type, enter the connection details,
+    “Test connection”, save. Its values then appear under Sources as <code>id:value</code> and are
+    assigned to a role (grid, PV, battery, state of charge) like any other input.</p>
+
+  <h3>Login and permissions</h3>
+  <p>On first use you create the <b>administrator</b> account and are shown the
+    <b>emergency token</b> once: write it down or save it as a file and keep it safe.
+    Under Settings → Account the administrator creates further accounts. <b>Users</b> see all
+    analyses, can export and change their own password, but cannot change any settings.</p>
+
+  <h3>Setting up: the order</h3>
+  <ol>
+    <li><b>Connectors</b> (Settings → Connectors), only if values do not come from Home Assistant:
+      connect and test the device.</li>
+    <li><b>Sources</b> (Settings → Sources), required: assign the inputs to the roles <i>Grid</i>,
+      <i>PV</i>, <i>Battery</i> and <i>State of charge</i>. The “Current” value in the dialog shows
+      whether the sign is right: grid positive = import, PV positive = generation, battery positive =
+      discharging. Otherwise use “Invert sign”. Also choose the <i>position of the Vue main current
+      transformers</i> (sub-distribution or grid connection) and optionally enter the installed
+      system (kWp and kWh).</li>
+    <li><b>Prices</b>, required: import price and feed-in tariff, each with “valid from”. A price
+      change is not applied retroactively. Until then the app calculates with a placeholder of
+      0.30 €/kWh.</li>
+    <li><b>Circuits</b>: give them names, check the phase, and if needed set an own price or an
+      alarm threshold (W).</li>
+    <li><b>Groups</b>: combine circuits, e.g. the three phases of a three-phase appliance.
+      Everything that is in no group appears as “Outside the groups”.</li>
+    <li>Optional: <b>Alarms</b> (delay), <b>Push</b> (phone messages, all clear, quiet hours,
+      reports), <b>System</b> (computer name, federal state for holidays, language, backup, restart).
+      The language (Deutsch or English) applies to the whole server, so to all devices, push
+      messages and reports.</li>
+  </ol>
+
+  <h3>The views</h3>
+  <ul>
+    <li><b>Overview</b>: key figures, energy flow, projection.</li>
+    <li><b>History</b>: chart of the period (day in watts, month and year in kWh). The chips
+      show and hide series, the selection is saved.</li>
+    <li><b>Groups, phases, circuits</b>: tables with kWh, cost and share.</li>
+    <li><b>Alarms</b>: log of all exceedances. The “Push” column shows with two
+      characters whether the warning and the all clear were sent (✓ sent, ✗ failed,
+      - not sent yet).</li>
+  </ul>
+
+  <h3>Choosing a period</h3>
+  <p>At the top: day, month, year or “Period” with a freely chosen from and to date. The arrows
+    jump by the length of the period, “Today” returns. <b>Live values exist only for the
+    current day</b>; every other period shows its kWh. In the calendar Saturdays and
+    Sundays are shaded and public holidays are red.</p>
+
+  <h3>Backup and restore</h3>
+  <p>All data is in a single SQLite file. Once a day the server makes a verified copy in the
+    backup folder (configurable, a network drive also works). To restore: stop the server, put the
+    copy over the database file, delete the files ending in <code>-wal</code> and
+    <code>-shm</code>, start the server. The exact instructions are in the README.</p>
+</section>
+
+<section id="help-glossary" role="tabpanel" class="help" hidden>
+  <dl class="glossary">
+    <dt>Power (W, kW)</dt>
+    <dd>How much is flowing right now, an instantaneous value. 1 kW = 1000 W.</dd>
+    <dt>Energy (kWh)</dt>
+    <dd>Power over time: 1 kW for one hour = 1 kWh. Consumption and cost are calculated in kWh.</dd>
+    <dt>Live / Period</dt>
+    <dd>“Live” shows the current watts (today only). “Period” shows the kWh of the selected period.</dd>
+    <dt>Connector</dt>
+    <dd>Link to a device or an interface (e.g. Shelly). It translates the device's data into
+      the uniform form the monitor expects.</dd>
+    <dt>Identifier / value (id:value)</dt>
+    <dd>Every connector has an identifier formed from its name (“Shelly Office” becomes
+      <code>shelly-office</code>). Its values are called <code>id:value</code>, e.g.
+      <code>shelly-office:power</code>, and are chosen in the sources.</dd>
+    <dt>Path and factor (HTTP / JSON)</dt>
+    <dd>The path says where in the device's response the number is, e.g. <code>apower</code> or
+      <code>meters[0].power</code>. The factor converts, e.g. 1000 for kW to W.</dd>
+    <dt>Circuit</dt>
+    <dd>A single measuring channel of the Emporia Vue, e.g. a fuse circuit.</dd>
+    <dt>Group</dt>
+    <dd>Several circuits that are added up (e.g. the three phases of a heat pump).</dd>
+    <dt>Main phase (L1, L2, L3)</dt>
+    <dd>The main current transformer of a phase. It measures everything on that phase.</dd>
+    <dt>Not recorded / Outside the groups</dt>
+    <dd>The part of the main phase that is in no circuit (Not recorded) or in no group
+      (Outside the groups).</dd>
+    <dt>Sub-distribution / grid connection</dt>
+    <dd>Where the Vue main current transformers sit. In the sub-distribution they only measure part of
+      the house, the rest appears as “outside the Vue”. At the grid connection they measure the whole house.</dd>
+    <dt>Grid import / export</dt>
+    <dd>Energy coming from the grid or going into it.</dd>
+    <dt>House consumption</dt>
+    <dd>Import − export + PV + discharge − charge: everything consumed in the house, wherever it came from.</dd>
+    <dt>PV yield</dt>
+    <dd>Energy generated by the photovoltaics in the period.</dd>
+    <dt>Self-consumption</dt>
+    <dd>Share of the PV yield that did not go to the grid: (PV − export) ÷ PV.</dd>
+    <dt>Self-sufficiency</dt>
+    <dd>Share of the house consumption that did not come from the grid: 1 − import ÷ house consumption.</dd>
+    <dt>kWp</dt>
+    <dd>Rated power of the PV system (kilowatt peak), found on the module data sheet.</dd>
+    <dt>kWh/kWp (specific yield)</dt>
+    <dd>PV yield ÷ kWp. Shows how much each installed kWp delivered in the period and
+      makes months and systems comparable.</dd>
+    <dt>Capacity / cycles</dt>
+    <dd>Capacity: usable kWh of the battery. One cycle is discharging the whole capacity
+      once: discharged kWh ÷ capacity.</dd>
+    <dt>Efficiency (battery)</dt>
+    <dd>Discharged ÷ charged kWh. Measured on the AC side, so including all losses
+      of inverter and battery; 80 to 90 % is typical. It only appears for periods of at least 7 days
+      and 5 kWh of charge, otherwise “–”.</dd>
+    <dt>State of charge / peak</dt>
+    <dd>Fill level of the battery in %. The daily peak is stored. Past periods
+      show it (the average if there are several days).</dd>
+    <dt>Blended price</dt>
+    <dd>Import cost ÷ house consumption. The PV share costs nothing and lowers the price per kWh.</dd>
+    <dt>Projection</dt>
+    <dd>Consumption and cost until the end of the month or year, linearly with the daily average so far.</dd>
+    <dt>Alarm / threshold</dt>
+    <dd>If the power of a circuit or group stays above the threshold for longer than the delay,
+      an alarm starts. It ends with the first value below.</dd>
+    <dt>All clear / quiet hours</dt>
+    <dd>All clear: message when an alarm ends. Quiet hours: time window without push messages.</dd>
+    <dt>ntfy</dt>
+    <dd>Service and app for push messages to your phone. The server sends to a “topic” that the app subscribes to.</dd>
+    <dt>mDNS (computer name)</dt>
+    <dd>The server announces itself on the home network as <code>&lt;name&gt;.local</code> so you do not have to remember an IP address. If the name can no longer be resolved, the server restarts itself (checked every minute, at most 3 times).</dd>
+    <dt>Auto-update</dt>
+    <dd>The server fetches new versions by itself from a GitHub release (Settings → System). How often it looks is selectable (once a day to every minute, default every hour); “Check now” asks immediately. If an update fails, it restores the old version and shows a warning at the top.</dd>
+    <dt>Release candidate</dt>
+    <dd>Pre-release (tag e.g. <code>v1.0.0-rc1</code>), only installed with the switch “Also install release candidates”.</dd>
+    <dt>PID (process no.)</dt>
+    <dd>Number under which the operating system tracks the running server. Needed to stop it specifically.</dd>
+  </dl>
+</section>
+
+<section id="help-faq" role="tabpanel" class="help" hidden>
+  <details>
+    <summary>I have forgotten my password.</summary>
+    <p>Users: the administrator sets a new one under Settings → Account. Administrator: on the login page
+      choose “Forgot password?” and enter the emergency token, name and a new password. If the token is
+      lost as well, only access to the server helps: <code>python app.py --reset-password NAME</code> with
+      the same configuration as the running server (see README).</p>
+  </details>
+  <details>
+    <summary>“Too many failed attempts” – what now?</summary>
+    <p>After five wrong entries, login from this device is blocked for 5 minutes. Wait and
+      try again. Restarting the server also lifts the block.</p>
+  </details>
+  <details>
+    <summary>How do I connect a Shelly or another device?</summary>
+    <p>Settings → Connectors → “Add connector”, type “HTTP / JSON (generic)”. For a
+      Shelly Gen2, e.g., the address <code>http://&lt;IP&gt;/rpc/Switch.GetStatus?id=0</code> and the value
+      <code>apower</code>; for Gen1 <code>http://&lt;IP&gt;/status</code> and <code>meters[0].power</code>.
+      “Test connection” shows what the device delivers. Then, under Sources, assign
+      a role to the input.</p>
+  </details>
+  <details>
+    <summary>How do I connect the SMA Energy Meter?</summary>
+    <p>Settings → Connectors → type “SMA Energy Meter / Home Manager 2.0 (Speedwire)”. Save without
+      further entries and use “Test connection”. The meter sends to everyone on the network, no
+      login is needed. Then, under Sources, assign <code>id:grid</code> as grid.
+      Import is positive, so “Invert sign” is not needed. Nothing arriving? Is the computer on the
+      same network as the meter? Windows firewall: allow inbound UDP 9522 for Python.</p>
+  </details>
+  <details>
+    <summary>How do I read the Emporia Vue 3 directly, without Home Assistant?</summary>
+    <p>In the Vue's ESPHome configuration <code>web_server:</code> must be active (then install once
+      more). Then: Settings → Connectors → category “Energy Meter” → “Emporia Vue 3
+      (ESPHome web_server)”, enter the address of the Vue (host name or IP), “Test connection” and
+      save. The sensor names must match the ESPHome configuration (default “Circuit 1 Power” and
+      “Phase L1 Power”). Then, under Sources at “Where do the circuits and main phases of the Vue come from?”,
+      choose this connector and save. Until then Home Assistant keeps delivering.</p>
+  </details>
+  <details>
+    <summary>How do I connect the sonnenBatterie?</summary>
+    <p>Settings → Connectors → category “Battery” → “sonnenBatterie (local JSON API)”, enter the IP of the
+      battery, “Test connection”, save. Further values: grid frequency, voltages, remaining energy. Then, under Sources, assign <code>id:battery</code>
+      to Battery (discharging positive, charging negative, “Invert sign” off) and
+      <code>id:soc</code> to State of charge. If the battery reports “Unauthorized”, the local
+      interface has to be enabled or an auth token entered.</p>
+  </details>
+  <details>
+    <summary>How do I get values from Home Assistant?</summary>
+    <p>In Home Assistant create a “Long-lived access token” under Profile → Security. Then
+      Settings → Connectors → category “Smart-home hub” → “Home Assistant (REST)”, enter the address
+      (e.g. <code>http://homeassistant.local:8123</code>) and token, and per value a name and
+      the entity, e.g. <code>sensor.sma_energy_meter_grid_power</code>. The values appear under Sources
+      as <code>id:name</code>. Sign and unit are taken over as HA reports them:
+      if HA reports kW, enter factor 1000; if the entity has the opposite sign, choose
+      “Invert sign” there.</p>
+  </details>
+  <details>
+    <summary>How do I connect a Deye inverter?</summary>
+    <p>The prerequisite is the WLAN logger stick in the inverter (Solarman). Settings → Connectors →
+      category “Inverter” → “Deye hybrid inverter (Solarman logger or RS485 gateway)”. Enter: the
+      IP address of the logger (from the router), the ten-digit serial number of the logger (printed on the stick
+      and shown in the Solarman app, not that of the inverter; a number with letters such as “D…”
+      belongs to a logger that probably cannot be read locally) and the model. High-voltage devices such as the
+      SUN-25K-SG01HP3 need the model “High voltage 3-phase (SG01HP3)”; they also deliver <code>pv3</code>
+      and <code>pv4</code>. The low-voltage model would show powers too small by a factor of 10 there.
+      “Test connection” shows
+      PV, battery, state of charge, grid and consumption. Then assign under Sources: <code>id:pv</code>,
+      <code>id:battery</code>, <code>id:soc</code> and <code>id:grid</code>. The logger
+      allows only one connection at a time: the Solarman app or Home Assistant in parallel can
+      disturb the query. A query interval of 10 seconds or more makes sense. After the first setup check
+      the signs: while the battery charges, <code>battery</code> must be negative, while importing from the grid
+      <code>grid</code> must be positive, otherwise choose “Invert sign” in the assignment.</p>
+    <p>Newer loggers (module “DYDA_WiBLE”, serial number with “D…”) probably do not offer Solarman locally.
+      Then an RS485-to-WLAN/LAN gateway (e.g. Elfin EW11A or USR-DR164) on the RS485 port of the
+      inverter reads the same registers. In the connector choose the gateway mode under “Connection” and enter the
+      IP address of the gateway; the serial number is not needed. In the gateway: 9600 baud, 8N1, TCP server
+      on port 502 and either the conversion Modbus RTU ↔ TCP (then “Modbus TCP”) or pass-through
+      without conversion (then “RTU over TCP”). On the inverter the RS485 interface must be set to 9600 baud
+      and the Modbus address to 1. The gateway needs its own power supply (5–36 V),
+      the RS485 port supplies none.</p>
+  </details>
+  <details>
+    <summary>The connector shows an error or “–” instead of a value.</summary>
+    <p>“No connection”: check address, port and network. “HTTP 401”: enter user and password or token.
+      “… not in the response”: the path is wrong. Open the device's response in the browser
+      and look up the path there. “not a number”: the path points to text instead of a
+      number. Values older than 15 seconds (at least three times the query interval)
+      count as missing.</p>
+  </details>
+  <details>
+    <summary>Does the Energy Monitor need internet?</summary>
+    <p>No. The web page, the charts and the database are local. Only push messages go
+      through ntfy; with ntfy.sh that is the internet, with your own ntfy server at home it is not.</p>
+  </details>
+  <details>
+    <summary>Why does the battery take in more than it gives out?</summary>
+    <p>That is normal. Every charge and discharge loses energy in the inverter and in the
+      battery, plus its own consumption. Discharged ÷ charged of 80 to 90 % over a month
+      is a usual efficiency. The turn of the month can account for at most one battery capacity,
+      no more.</p>
+  </details>
+  <details>
+    <summary>Why does the efficiency show “–”?</summary>
+    <p>It is only shown for periods of at least 7 days with at least 5 kWh of charge. For a
+      single day the state of charge at the start and end distorts the figure. After a
+      program update the server also has to be restarted once.</p>
+  </details>
+  <details>
+    <summary>Why are there live values only for today?</summary>
+    <p>Live means “now”. For every other day, month or period the energy flow shows
+      the kWh of that period.</p>
+  </details>
+  <details>
+    <summary>The sum of the circuits does not match the main phase. Is that an error?</summary>
+    <p>No. The main phase measures everything on the phase, the circuits only what a transformer
+      captures. The difference is called “Not recorded” (e.g. lighting that is on no circuit or
+      is spread across the phases).</p>
+  </details>
+  <details>
+    <summary>I did not receive a push message.</summary>
+    <p>Check: Settings → Push, is an address entered? Try “Send test”. Does the
+      alarm fall in the quiet hours? Then it arrives (depending on the setting) only afterwards. In the alarm table
+      the “Push” column shows whether the server sent it. The all clear only replaces the warning
+      if the ntfy server (2.16 or later) and the app support it. On iOS both messages arrive.</p>
+  </details>
+  <details>
+    <summary>What happens if the server or the source fails?</summary>
+    <p>Gaps longer than 60 seconds count for only 60 seconds, so that an outage is not
+      extrapolated. The data before it stays unchanged. Reports and backups that fell into the
+      outage are made up at the next start.</p>
+  </details>
+  <details>
+    <summary>Where is my data, and how do I back it up?</summary>
+    <p>In an SQLite file (for you <code>data\live.db</code>). Settings → System → Database backup
+      makes a verified copy daily. The folder should be on a different drive or
+      network drive, otherwise it does not protect against a disk failure.</p>
+  </details>
+  <details>
+    <summary>After an update functions are missing or show “undefined”.</summary>
+    <p>The web page is reloaded immediately, the server is not. It has to be restarted
+      once: Settings → System → “Restart server” (or the start script).</p>
+  </details>
+  <details>
+    <summary>May I pass the program on?</summary>
+    <p>No, “All rights reserved” applies. The licence text is under Settings → Info
+      → “Read licence text”.</p>
+  </details>
+</section>

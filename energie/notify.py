@@ -20,6 +20,8 @@ import time
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
+from .i18n import EN, fmt, language
+
 LOG = logging.getLogger("energie")
 
 SETTING_KEY = "push"
@@ -66,8 +68,9 @@ def split_topic_url(url):
 
 
 def watts_text(value):
-    """2500.4 → '2.500 W' (deutsche Tausenderpunkte)."""
-    return f"{value:,.0f} W".replace(",", ".")
+    """2500.4 → '2.500 W' (deutsche Tausenderpunkte), auf Englisch '2,500 W'."""
+    text = f"{value:,.0f} W"
+    return text if language() == EN else text.replace(",", ".")
 
 
 def duration_text(seconds):
@@ -286,8 +289,8 @@ class Notifier:
 
     def alarm(self, name, value, threshold, key=()):
         self.notify(
-            f"Alarm {name}",
-            f"{watts_text(value)}, Schwelle {watts_text(threshold)}",
+            fmt("Alarm {}", name),
+            fmt("{}, Schwelle {}", watts_text(value), watts_text(threshold)),
             priority=PRIORITY_HIGH,
             tag=TAG_WARNING,
             sequence=sequence_id(key),
@@ -300,9 +303,13 @@ class Notifier:
         if not cfg["clear"]:
             return
         self.notify(
-            f"Entwarnung {name}",
-            f"Wieder unter {watts_text(threshold)} nach {duration_text(seconds)}, "
-            f"Höchstwert {watts_text(peak)}",
+            fmt("Entwarnung {}", name),
+            fmt(
+                "Wieder unter {} nach {}, Höchstwert {}",
+                watts_text(threshold),
+                duration_text(seconds),
+                watts_text(peak),
+            ),
             priority=PRIORITY_DEFAULT,
             tag=TAG_CLEARED,
             sequence=sequence_id(key) if cfg["replace"] else None,
@@ -319,7 +326,11 @@ def digest(queue):
         for item in shown
     ]
     if count > len(shown):
-        lines.insert(0, f"… {count - len(shown)} ältere Meldungen")
-    return f"{count} Meldung{'en' if count != 1 else ''} aus der Ruhezeit", "\n".join(
-        lines
-    )
+        lines.insert(0, fmt("… {} ältere Meldungen", count - len(shown)))
+    if count == 1:
+        plural = ""
+    elif language() == EN:
+        plural = "s"
+    else:
+        plural = "en"
+    return fmt("{} Meldung{} aus der Ruhezeit", count, plural), "\n".join(lines)

@@ -10,6 +10,8 @@ import logging
 import threading
 import time
 
+from . import i18n
+from .i18n import fmt
 from .notify import PRIORITY_DEFAULT
 
 LOG = logging.getLogger("energie")
@@ -19,26 +21,13 @@ TICK_S = 30
 TAG_REPORT = "bar_chart"
 KINDS = ("day", "week", "month", "now")
 TOP_N = 3
-WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
-MONTHS = (
-    "Januar",
-    "Februar",
-    "März",
-    "April",
-    "Mai",
-    "Juni",
-    "Juli",
-    "August",
-    "September",
-    "Oktober",
-    "November",
-    "Dezember",
-)
 
 
 def de(value, digits=1):
-    """1234.5 → '1.234,5' (deutsches Zahlenformat)."""
+    """1234.5 → '1.234,5' (deutsches Zahlenformat), auf Englisch '1,234.5'."""
     text = f"{value:,.{digits}f}"
+    if i18n.language() == i18n.EN:
+        return text
     return text.replace(",", "\0").replace(".", ",").replace("\0", ".")
 
 
@@ -67,16 +56,24 @@ def query(kind, start, end):
     return {"period": kind if kind == "month" else "day", "anchor": start.isoformat()}
 
 
+def _date(day, short=False):
+    """Datum in der Sprache des Servers: deutsch 04.03.2026, englisch 4 March 2026
+    (eine Zahlenreihenfolge wäre für englische Leser zweideutig)."""
+    if i18n.language() == i18n.EN:
+        text = f"{day.day} {i18n.month_name(day.month)}"
+        return text if short else f"{text} {day.year}"
+    return f"{day:%d.%m.}" if short else f"{day:%d.%m.%Y}"
+
+
 def title(kind, start, end, clock=None):
+    weekday = i18n.weekday_name(start.weekday())
     if kind == "now":
-        return (
-            f"Aktueller Stand {WEEKDAYS[start.weekday()]} {start:%d.%m.%Y} {clock} Uhr"
-        )
+        return fmt("Aktueller Stand {} {} {} Uhr", weekday, _date(start), clock)
     if kind == "day":
-        return f"Tagesbericht {WEEKDAYS[start.weekday()]} {start:%d.%m.%Y}"
+        return fmt("Tagesbericht {} {}", weekday, _date(start))
     if kind == "week":
-        return f"Wochenbericht {start:%d.%m.}–{end:%d.%m.%Y}"
-    return f"Monatsbericht {MONTHS[start.month - 1]} {start.year}"
+        return fmt("Wochenbericht {}–{}", _date(start, short=True), _date(end))
+    return fmt("Monatsbericht {} {}", i18n.month_name(start.month), start.year)
 
 
 def _top(summary):
@@ -94,29 +91,42 @@ def lines(summary):
     out = []
     if energy and "grid" in energy["roles"]:
         kwh = energy["kwh"]
-        out.append(f"Hausverbrauch: {de(kwh['house'])} kWh")
-        out.append(
-            f"Kosten: {euro(energy['net_cost'])} "
-            f"(Netzbezug {euro(energy['import_cost'])} minus Einspeisung "
-            f"{euro(energy['export_revenue'])})"
+        out.extend(
+            [
+                fmt("Hausverbrauch: {} kWh", de(kwh["house"])),
+                fmt(
+                    "Kosten: {} (Netzbezug {} minus Einspeisung {})",
+                    euro(energy["net_cost"]),
+                    euro(energy["import_cost"]),
+                    euro(energy["export_revenue"]),
+                ),
+            ]
         )
         if "pv" in kwh:
             specific = energy.get("pv_yield")
             extra = "" if specific is None else f" ({de(specific, 2)} kWh/kWp)"
-            out.append(f"PV-Ertrag: {de(kwh['pv'])} kWh{extra}")
+            out.append(fmt("PV-Ertrag: {} kWh{}", de(kwh["pv"]), extra))
         if energy["autarky"] is not None:
-            out.append(f"Autarkie: {de(energy['autarky'] * 100, 0)} %")
+            out.append(fmt("Autarkie: {} %", de(energy["autarky"] * 100, 0)))
         out.append(
-            f"Netzbezug: {de(kwh['grid_import'])} kWh · "
-            f"Einspeisung: {de(kwh['grid_export'])} kWh"
+            fmt(
+                "Netzbezug: {} kWh · Einspeisung: {} kWh",
+                de(kwh["grid_import"]),
+                de(kwh["grid_export"]),
+            )
         )
     else:
         totals = summary["totals"]
-        out.append(f"Verbrauch (Summe der Hauptphasen): {de(totals['mains_kwh'])} kWh")
-        out.append(f"Kosten: {euro(totals['mains_cost'])}")
-    top = _top(summary)
-    if top:
-        out.append(f"Größte Verbraucher: {top}")
+        out.extend(
+            [
+                fmt(
+                    "Verbrauch (Summe der Hauptphasen): {} kWh", de(totals["mains_kwh"])
+                ),
+                fmt("Kosten: {}", euro(totals["mains_cost"])),
+            ]
+        )
+    if top := _top(summary):
+        out.append(fmt("Größte Verbraucher: {}", top))
     return out
 
 

@@ -18,6 +18,7 @@ import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+from energie import i18n
 from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
@@ -224,6 +225,8 @@ def main():
     if args.import_ha:
         import_ha(store, cfg, args)
         return
+    # vor dem Start der Messung: ein früher Alarm soll schon in der gespeicherten Sprache melden
+    i18n.set_language(store.json_setting(i18n.SETTING_KEY, None))
     connectors = ConnectorManager(store)
     collector = Collector(
         store,

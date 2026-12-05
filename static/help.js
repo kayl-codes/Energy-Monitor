@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Hilfe-Dialog (Anleitung, Glossar, FAQ): der Inhalt steht in help.html und wird beim ersten Öffnen geladen.
-import { $, el } from "./util.js";
+import { $, el, language } from "./util.js";
 
 export class HelpView {
   constructor() {
@@ -21,7 +21,7 @@ export class HelpView {
 
   async load() {
     try {
-      const res = await fetch("/help.html");
+      const res = await fetch(language() === "en" ? "/help.en.html" : "/help.html");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       // eigene, gleiche Herkunft; DOMParser führt keine Skripte aus
       const doc = new DOMParser().parseFromString(await res.text(), "text/html");

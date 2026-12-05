@@ -1,7 +1,7 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Energiefluss wie die HA-Energieverteilung: Netz, PV, Batterie und Haus als Kreise,
 // Linien mit laufenden Punkten je Fluss. Live in W oder für den Zeitraum in kWh.
-import { fmt } from "./util.js";
+import { fmt, locale } from "./util.js";
 import { loadPrefs, savePrefs } from "./prefs.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -53,7 +53,7 @@ function short(value, units) {
     unit = units[i];
   }
   const digits = unit === "W" ? 0 : fractionDigits(Math.abs(scaled));
-  return `${scaled.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${unit}`;
+  return `${scaled.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${unit}`;
 }
 
 const shortPower = (w) => short(w, ["W", "kW", "MW"]);
@@ -234,9 +234,10 @@ export class FlowView {
   legend(data, live) {
     const box = document.createElement("div");
     box.className = "flow-legend";
-    const entries = data.groups.map((grp, i) => [grp.name, this.colors[i]]);
-    for (const [name, color] of [...entries, [REST_LABEL, REST_COLOR]]) {
+    const entries = data.groups.map((grp, i) => [grp.name, this.colors[i], true]);
+    for (const [name, color, own] of [...entries, [REST_LABEL, REST_COLOR, false]]) {
       const item = document.createElement("span");
+      if (own) item.setAttribute("translate", "no"); // Gruppenname, nicht der Text „Außerhalb der Gruppen“
       const dot = document.createElement("span");
       dot.className = "chip-dot";
       dot.style.background = color;
