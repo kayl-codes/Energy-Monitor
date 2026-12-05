@@ -1568,7 +1568,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/")[0], 200)
         self.assertEqual(self.call("/api/health")[0], 200)
         self.assertEqual(
-            self.call("/api/auth")[1], {"setup_required": True, "user": None}
+            self.call("/api/auth")[1],
+            {"setup_required": True, "user": None, "language": "de"},
         )
         for path in (
             *self.ADMIN_ONLY_GET,

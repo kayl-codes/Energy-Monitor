@@ -39,9 +39,19 @@ const select = {
   },
 };
 
-const elements = new Map([["update-form", placeholder({ update_interval: select })]]);
+// Formular der Systemeinstellungen: Felder mit Wert, die Sprache wählt wie ein <select>
+const systemForm = placeholder({
+  hostname: { value: "" },
+  holiday_state: Object.create(select),
+  language: Object.create(select),
+});
+const elements = new Map([
+  ["update-form", placeholder({ update_interval: select })],
+  ["system-form", systemForm],
+]);
 
 globalThis.document = {
+  documentElement: {},
   createElement: (tag) => ({
     tag,
     textContent: null,
@@ -56,6 +66,32 @@ globalThis.document = {
   },
 };
 
+// saveSystem() schickt per fetch; der Test hält fest, was gesendet wird
+globalThis.window = { dispatchEvent: () => {} };
+globalThis.location = { port: "8097" };
+const sent = [];
+const serverState = {
+  hostname: "alt",
+  holiday_state: "BY",
+  language: "de",
+  languages: { de: "Deutsch", en: "English" },
+  address: null,
+  running: false,
+};
+let failNext = false;
+const lockState = () =>
+  [systemForm.hostname, systemForm.holiday_state, systemForm.language].map((c) => !!c.disabled);
+let lockedDuring = null;
+globalThis.fetch = async (_path, options) => {
+  lockedDuring ??= lockState();
+  sent.push(JSON.parse(options.body));
+  if (failNext) {
+    failNext = false;
+    return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
+  }
+  return { ok: true, status: 200, json: async () => serverState };
+};
+
 const { Settings } = await import(settingsUrl);
 const settings = new Settings(
   () => {},
@@ -67,10 +103,52 @@ const shown = intervals.map((interval) => {
   settings.showUpdate({ enabled: false, repo: "", interval_s: Number(interval), rc: false });
   return select.value;
 });
+
+// Systemeinstellungen speichern: nur senden, was sich gegenüber dem angezeigten Stand ändert
+const submit = (page) => page.saveSystem({ preventDefault: () => {} });
+settings.showSystem(serverState);
+systemForm.language.value = "en";
+await submit(settings);
+await submit(settings); // zeigt wieder den Stand des Servers: nichts geändert
+systemForm.hostname.value = "neu";
+systemForm.holiday_state.value = "NW";
+await submit(settings);
+const fresh = new Settings(
+  () => {},
+  () => ({}),
+  { name: "Chef", role: "admin" },
+); // ohne showSystem: kein Stand zum Vergleichen, alles wird gesendet
+systemForm.holiday_state.value = "BY"; // der Konstruktor baut die Auswahl neu auf
+await submit(fresh);
+const systemSent = sent.slice();
+
+// zweimal kurz hintereinander absenden: nur das erste geht raus, das zweite verglich sonst
+// gegen den Stand vor dem ersten
+systemForm.language.value = "en";
+const before = sent.length;
+await Promise.all([submit(settings), submit(settings)]);
+const overlap = sent.length - before;
+const lockedAfter = lockState();
+
+// ein fehlgeschlagenes Speichern gibt das Formular wieder frei: der nächste Versuch geht raus
+systemForm.language.value = "en";
+failNext = true;
+const beforeFailure = sent.length;
+await submit(settings);
+const lockedAfterFailure = lockState(); // auch nach einem Fehler wieder frei
+await submit(settings);
+const afterFailure = sent.length - beforeFailure;
+
 console.log(
   JSON.stringify({
     options: select.children.map((o) => [o.tag, o.attrs.value, o.textContent]),
     initial,
     shown,
+    system: systemSent,
+    overlap,
+    lockedDuring,
+    lockedAfter,
+    lockedAfterFailure,
+    afterFailure,
   }),
 );

@@ -11,6 +11,8 @@ import csv
 import io
 import time
 
+from .i18n import tr
+
 PARTS = ("groups", "circuits", "mains", "energy")
 MODES = ("summary", "series")
 PART_LABELS = {
@@ -36,10 +38,10 @@ def parse_options(qs):
     parts = [p for p in raw.split(",") if p] if raw is not None else list(PARTS)
     unknown = [p for p in parts if p not in PARTS]
     if unknown or not parts:
-        raise ValueError("Mindestens ein bekannter Bereich muss gewählt sein")
+        raise ValueError(tr("Mindestens ein bekannter Bereich muss gewählt sein"))
     mode = qs.get("mode", "summary")
     if mode not in MODES:
-        raise ValueError("Art muss summary oder series sein")
+        raise ValueError(tr("Art muss summary oder series sein"))
     return {
         "parts": parts,
         "mode": mode,
@@ -53,6 +55,11 @@ def number(value, kind):
     if value is None:
         return ""
     return f"{value:.{DECIMALS[kind]}f}".replace(".", ",")
+
+
+def tr_energy(part, name):
+    """Namen der Energie-Zeilen übersetzen; Namen von Gruppen und Kreisen sind Nutzereingaben."""
+    return tr(name) if part == "energy" else name
 
 
 def price_of(kwh, cost):
@@ -93,14 +100,14 @@ def entries(summary, parts):
 
 
 def summary_rows(summary, options):
-    head = ["Bereich", "Name", "kWh"]
+    head = [tr("Bereich"), tr("Name"), "kWh"]
     if options["costs"]:
-        head.append("Kosten (€)")
+        head.append(tr("Kosten (€)"))
     if options["price"]:
-        head.append("Preis (€/kWh)")
+        head.append(tr("Preis (€/kWh)"))
     rows = [head]
     for part, _key, name, kwh, cost in entries(summary, options["parts"]):
-        row = [PART_LABELS[part], name, number(kwh, "kwh")]
+        row = [tr(PART_LABELS[part]), tr_energy(part, name), number(kwh, "kwh")]
         if options["costs"]:
             row.append(number(cost, "cost"))
         if options["price"]:
@@ -111,9 +118,9 @@ def summary_rows(summary, options):
 
 def series_rows(summary, series, options):
     chosen = [e for e in entries(summary, options["parts"]) if e[1] in series["series"]]
-    head = ["Von"]
+    head = [tr("Von")]
     for part, _key, name, _kwh, _cost in chosen:
-        label = f"{PART_LABELS[part]} {name}"
+        label = f"{tr(PART_LABELS[part])} {tr_energy(part, name)}"
         head.append(f"{label} kWh")
         if options["costs"]:
             head.append(f"{label} €")

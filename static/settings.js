@@ -1,7 +1,8 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info |
 // Konto. Konten ohne Admin-Rechte sehen nur Export, Info und Konto.
-import { $, el, api, fmt, setMsg, parseIso } from "./util.js";
+import { $, el, api, fmt, setMsg, parseIso, locale, t, userText } from "./util.js";
+import { adoptLanguage } from "./i18n.js";
 import { STATES } from "./holidays.js";
 import { ConnectorsTab } from "./connectors.js";
 import { AccountTab } from "./account.js";
@@ -19,9 +20,10 @@ const UPDATE_INTERVALS = [
 const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung geladen ist
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
-const PRICE = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const PRICE = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const SIZE_MB = new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const priceText = (v) => PRICE.format(v);
-const dateText = (iso) => parseIso(iso).toLocaleDateString("de-DE");
+const dateText = (iso) => parseIso(iso).toLocaleDateString(locale());
 
 const PRICE_KINDS = [
   ["import", "Bezugspreis", "Was du je kWh aus dem Netz bezahlst."],
@@ -168,7 +170,7 @@ export class Settings {
     for (const g of this.data.groups) {
       const li = el("li", null, { class: "group-item" });
       const text = el("div");
-      text.append(el("strong", g.name), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted" }));
+      text.append(userText(g.name, "strong"), el("small", g.members.map((k) => names[k] || k).join(", "), { class: "muted", translate: "no" }));
       const edit = el("button", "Bearbeiten", { type: "button" });
       edit.addEventListener("click", () => this.fillGroupForm(g));
       const del = el("button", "Löschen", { type: "button", class: "danger" });
@@ -180,7 +182,7 @@ export class Settings {
     const checked = new Set([...box.querySelectorAll("input:checked")].map((b) => b.value));
     box.replaceChildren();
     for (const c of this.circuits()) {
-      const label = el("label", null, { class: "choice" });
+      const label = el("label", null, { class: "choice", translate: "no" }); // Kreisname
       const cb = el("input", null, { type: "checkbox", name: "member", value: c.key, checked: checked.has(c.key) });
       label.append(cb, document.createTextNode(` ${c.name}`));
       box.append(label);
@@ -193,7 +195,7 @@ export class Settings {
     form.group_name.value = group.name;
     form.group_alarm.value = group.alarm_w == null ? "" : String(group.alarm_w).replace(".", ",");
     for (const cb of form.querySelectorAll('input[name="member"]')) cb.checked = group.members.includes(cb.value);
-    setMsg($("group-msg"), `Bearbeite „${group.name}“.`);
+    setMsg($("group-msg"), t("Bearbeite „{}“.", group.name)); // der Name bleibt unübersetzt
   }
 
   resetGroupForm() {
@@ -223,7 +225,7 @@ export class Settings {
   }
 
   async deleteGroup(group) {
-    if (!window.confirm(`Gruppe „${group.name}“ löschen?`)) return;
+    if (!window.confirm(t("Gruppe „{}“ löschen?", group.name))) return;
     try {
       await api("/api/group/delete", { id: group.id });
       await this.afterSave();
@@ -279,7 +281,7 @@ export class Settings {
         channels: [{ key, name: r.name.value, phase: r.phase.value, price: r.price.value, alarm_w: r.alarm.value }],
       });
       for (const input of inputs) input.removeAttribute("aria-invalid");
-      setMsg($("channel-msg"), `„${r.name.value}“ gespeichert.`);
+      setMsg($("channel-msg"), t("„{}“ gespeichert.", r.name.value));
       await this.onSaved(); // Liste nicht neu aufbauen, sonst springt der Fokus
     } catch (err) {
       for (const input of inputs) input.setAttribute("aria-invalid", "true");
@@ -358,8 +360,8 @@ export class Settings {
   }
 
   async deletePrice(kind, p, msg) {
-    const label = p.from ? `ab ${dateText(p.from)}` : "ab Beginn";
-    if (!window.confirm(`Preis ${label} löschen?`)) return;
+    const label = p.from ? t("ab {}", dateText(p.from)) : t("ab Beginn");
+    if (!window.confirm(t("Preis {} löschen?", label))) return;
     try {
       await api("/api/price/delete", { kind, valid_from: p.valid_from });
       await this.afterSave();
@@ -433,7 +435,7 @@ export class Settings {
     const cfg = this.src.sources[role];
     const fromMains = role === "grid" && this.src.mains_position === "grid";
     const block = el("fieldset", null, { class: "role" });
-    block.append(el("legend", `${label} (${sign})`));
+    block.append(el("legend", `${t(label)} (${t(sign)})`));
     const value = this.roleValue(role);
     const socShare = value == null ? null : value / 100;
     const now = role === "soc" ? fmt.pct(socShare) : fmt.w(value);
@@ -443,7 +445,7 @@ export class Settings {
       const chips = el("div", null, { class: "entity-chips" });
       for (const ent of cfg.entities) {
         const chip = el("span", null, { class: "entity-chip" });
-        const rm = el("button", "✕", { type: "button", "aria-label": `${ent} entfernen` });
+        const rm = el("button", "✕", { type: "button", "aria-label": t("{} entfernen", ent) });
         rm.addEventListener("click", () => {
           cfg.entities = cfg.entities.filter((e) => e !== ent);
           this.buildRoles();
@@ -634,11 +636,12 @@ export class Settings {
     form.update_token.value = "";
     form.update_token.placeholder = st.token_set ? "gespeichert, leer lassen zum Behalten" : "";
     const parts = [];
-    if (st.checked) parts.push(`Letzte Prüfung: ${fmt.dateTime(st.checked)}`);
-    if (st.latest) parts.push(`neuestes Release: ${st.latest}`);
-    else if (st.checked && !st.error) parts.push("aktuell");
-    if (st.pending) parts.push("neue Version wird gerade bestätigt");
-    if (st.failed) parts.push(`${st.failed.tag} fehlgeschlagen: ${st.failed.reason}`);
+    // jedes Stück einzeln durch t(): der Beobachter übersetzt nur ganze Textknoten
+    if (st.checked) parts.push(t("Letzte Prüfung: {}", fmt.dateTime(st.checked)));
+    if (st.latest) parts.push(t("neuestes Release: {}", st.latest));
+    else if (st.checked && !st.error) parts.push(t("aktuell"));
+    if (st.pending) parts.push(t("neue Version wird gerade bestätigt"));
+    if (st.failed) parts.push(t("{} fehlgeschlagen: {}", st.failed.tag, st.failed.reason));
     $("update-status").textContent = parts.join(" · ");
     setMsg($("update-msg"), st.error || "", Boolean(st.error));
   }
@@ -676,8 +679,12 @@ export class Settings {
   }
 
   showSystem(cfg) {
+    this.system = cfg; // Stand, gegen den saveSystem die geänderten Felder erkennt
     $("system-form").hostname.value = cfg.hostname;
     $("system-form").holiday_state.value = cfg.holiday_state;
+    const lang = $("system-form").language;
+    lang.replaceChildren(...Object.entries(cfg.languages).map(([code, name]) => el("option", name, { value: code })));
+    lang.value = cfg.language;
     window.dispatchEvent(new CustomEvent("energie-system", { detail: cfg }));
     $("system-url").textContent = `${cfg.hostname}.local:${location.port || 80}`;
     const note = cfg.running
@@ -688,17 +695,40 @@ export class Settings {
 
   async saveSystem(ev) {
     ev.preventDefault();
+    if (this.savingSystem) return; // ein zweites Absenden vergliche gegen den Stand vor dem ersten
+    this.savingSystem = true;
+    const form = $("system-form");
+    const button = form.querySelector('[type="submit"]');
+    const controls = [form.hostname, form.holiday_state, form.language];
+    const fields = {
+      hostname: form.hostname.value,
+      holiday_state: form.holiday_state.value,
+      language: form.language.value,
+    };
+    // gesperrt, solange das Speichern läuft: Eingaben danach gingen mit der Antwort verloren
+    button.disabled = true;
+    for (const control of controls) control.disabled = true;
     try {
-      const form = $("system-form");
-      this.showSystem(await api("/api/system", { hostname: form.hostname.value, holiday_state: form.holiday_state.value }));
+      // nur Geändertes senden: eine ältere Seite überschreibt sonst, was ein anderes Gerät
+      // inzwischen gespeichert hat (der Server behält fehlende Felder)
+      const changed = Object.fromEntries(
+        Object.entries(fields).filter(([key, value]) => value !== this.system?.[key]),
+      );
+      const saved = await api("/api/system", changed);
+      if (adoptLanguage(saved.language)) return; // Seite lädt in der neuen Sprache neu
+      this.showSystem(saved);
     } catch (err) {
       setMsg($("system-msg"), err.message, true);
+    } finally {
+      this.savingSystem = false;
+      button.disabled = false;
+      for (const control of controls) control.disabled = false;
     }
   }
 
   // Neustart: warten, bis der Server wieder antwortet, dann die Seite neu laden
   async restartServer() {
-    if (!window.confirm("Server jetzt neu starten?")) return;
+    if (!window.confirm(t("Server jetzt neu starten?"))) return;
     setMsg($("restart-msg"), "Starte neu …");
     try {
       await api("/api/system/restart", {});
@@ -729,7 +759,7 @@ export class Settings {
     const list = $("about-list");
     try {
       const info = await api("/api/about");
-      const date = info.last_change ? parseIso(info.last_change).toLocaleDateString("de-DE") : "–";
+      const date = info.last_change ? parseIso(info.last_change).toLocaleDateString(locale()) : "–";
       const rows = [
         ["Programm", info.name],
         ["Version", info.version],
@@ -758,12 +788,12 @@ export class Settings {
     form.backup_dir.placeholder = cfg.default_directory;
     $("backup-dir").textContent = cfg.directory;
     const last = cfg.last;
-    const when = last.ts ? new Date(last.ts * 1000).toLocaleString("de-DE") : null;
+    const when = last.ts ? new Date(last.ts * 1000).toLocaleString(locale()) : null;
     let text = "Noch keine Sicherung.";
     if (when) text = last.ok ? `Letzte Sicherung: ${when}` : `Letzte Sicherung fehlgeschlagen (${when}): ${last.error}`;
     $("backup-last").textContent = text;
     $("backup-files").replaceChildren(
-      ...cfg.files.map((f) => el("li", `${f.name} · ${(f.size / 1048576).toFixed(1).replace(".", ",")} MB`)),
+      ...cfg.files.map((f) => el("li", `${f.name} · ${SIZE_MB.format(f.size / 1048576)} MB`)),
     );
   }
 

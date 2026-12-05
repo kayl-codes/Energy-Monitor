@@ -34,6 +34,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`, ETag/304) |
 | `energie/pwa.py`, `static/sw.js`, `static/pwa.js` | Web-App: Service Worker mit Dateiliste und Version aus den Dateiständen |
 | `energie/auth.py`, `auth_http.py` | Konten, Sitzungen, Notfall-Token; Rechte je Adresse |
+| `energie/i18n.py`, `lang_en.py` | Sprache, `tr()`/`fmt()`; englische Texte des Backends |
 | `energie/collector.py` | liest zyklisch, integriert Leistung zu Wh, speichert |
 | `energie/store.py` | SQLite: Zählerstände, Kanäle, Gruppen, Einstellungen |
 | `energie/periods.py`, `analysis.py`, `flows.py` | Zeiträume, Auswertung, Netz/PV/Batterie |
@@ -45,12 +46,17 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | `energie/updater.py` | Auto-Update aus GitHub-Releases mit Rückfall |
 | `energie/about.py` | `VERSION`, Name, Autor |
 | `static/` | Oberfläche; `main.js`, `settings.js` (Einstellungs-Popup), Chart.js lokal in `vendor/` |
+| `static/i18n.js`, `lang/en.js`, `help.en.html` | Sprache der Oberfläche, englische Texte, englische Hilfe |
 
 ## Regeln
 
 - Keine Fremdpakete im Backend, kein Build im Frontend, alles muss offline laufen.
 - Mindestens **Python 3.10** (CI prüft 3.10 und 3.14 unter Linux, 3.14 unter Windows). Zielsysteme: Windows und Linux-VM (systemd).
-- Oberfläche, Meldungen, Doku und Kommentare auf Deutsch (Englisch ist als zweite Sprache geplant).
+- Oberfläche, Meldungen, Doku und Kommentare im Quelltext auf Deutsch; der deutsche Text ist der
+  Schlüssel für Englisch. Jeder neue Text braucht seinen Eintrag in `energie/lang_en.py` (Backend)
+  bzw. `static/lang/en.js` (Oberfläche), neue Hilfe auch in `static/help.en.html`; `tests/test_i18n.py`
+  prüft das. Selbst gebaute Backend-Meldungen mit `fmt("…{}…", wert)`, nicht mit f-String. Texte
+  außerhalb des DOM im Frontend mit `t()`.
   Quelldateien beginnen mit der Copyright-Zeile.
 - PR-Titel, PR-Beschreibungen und GitHub-Release-Notes auf **Englisch**.
 - Neuer Konnektor: Klasse mit `@register` in eigener Datei, Import in `connectors/__init__.py`,

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Hauptansicht: lädt Zusammenfassung und Verlauf für den gewählten Zeitraum.
-import { $, el, api, fmt } from "./util.js";
+import { $, el, api, fmt, locale, language, t, userText } from "./util.js";
 import { PeriodBar } from "./period.js";
 import { SeriesChart } from "./charts.js";
 import { Settings } from "./settings.js";
@@ -76,9 +76,9 @@ function energyKeys(data) {
 
 function catalog(data) {
   return [
-    ...energyKeys(data).map((k) => ({ key: k, name: ENERGY_NAMES[k], cat: "energy" })),
+    ...energyKeys(data).map((k) => ({ key: k, name: t(ENERGY_NAMES[k]), cat: "energy" })),
     ...data.groups.map((g) => ({ key: g.key, name: g.name, cat: "group" })),
-    ...data.channels.filter((c) => c.kind === "main").map((c) => ({ key: c.key, name: c.name, cat: "main" })),
+    ...data.channels.filter((c) => c.kind === "main").map((c) => ({ key: c.key, name: t(c.name), cat: "main" })),
     ...data.channels.filter((c) => c.kind === "circuit").map((c) => ({ key: c.key, name: c.name, cat: "circuit" })),
   ];
 }
@@ -103,29 +103,29 @@ function forecastTile(data) {
 function priceSub(data) {
   const e = data.energy;
   if (e?.mixed_price != null && e.price_mode === "mixed") {
-    return `Mischpreis ${fmt.eur(e.mixed_price)}/kWh`;
+    return t("Mischpreis {}/kWh", fmt.eur(e.mixed_price));
   }
-  return data.price_changed ? "Preiswechsel im Zeitraum berücksichtigt" : `Preis ${fmt.eur(data.price_now)}/kWh`;
+  return data.price_changed ? t("Preiswechsel im Zeitraum berücksichtigt") : t("Preis {}/kWh", fmt.eur(data.price_now));
 }
 
 function energyTiles(data) {
   const e = data.energy;
-  const t = data.totals;
+  const tot = data.totals;
   const k = e.kwh;
-  const outside = k.outside_vue == null ? "" : ` · außerhalb der Vue ${fmt.kwh(k.outside_vue)}`;
-  const since = e.since ? ` · erfasst ab ${fmt.dateTime(e.since)}` : "";
+  const outside = k.outside_vue == null ? "" : t("· außerhalb der Vue {}", fmt.kwh(k.outside_vue)).replace(/^/, " ");
+  const since = e.since ? t("· erfasst ab {}", fmt.dateTime(e.since)).replace(/^/, " ") : "";
   const tiles = [
-    tile("Hausverbrauch", fmt.kwh(k.house), `Vue ${fmt.kwh(t.mains_kwh)}${outside}${since}`),
-    tile("Kosten", fmt.eur(e.net_cost), `Bezug ${fmt.eur(e.import_cost)} − Einspeisung ${fmt.eur(e.export_revenue)}`),
+    tile("Hausverbrauch", fmt.kwh(k.house), `Vue ${fmt.kwh(tot.mains_kwh)}${outside}${since}`),
+    tile("Kosten", fmt.eur(e.net_cost), t("Bezug {} − Einspeisung {}", fmt.eur(e.import_cost), fmt.eur(e.export_revenue))),
     ...forecastTile(data),
   ];
   if (data.is_now) {
     const exporting = (e.live.grid_export ?? 0) > (e.live.grid_import ?? 0);
-    const gridText = exporting ? `Einspeisung ${fmt.w(e.live.grid_export)}` : `Bezug ${fmt.w(e.live.grid_import)}`;
+    const gridText = exporting ? t("Einspeisung {}", fmt.w(e.live.grid_export)) : t("Bezug {}", fmt.w(e.live.grid_import));
     tiles.push(tile("Live", fmt.w(e.live.house), gridText));
   }
-  const share = t.mains_kwh > 0 ? t.circuits_kwh / t.mains_kwh : null;
-  tiles.push(tile("In Kreisen erfasst", fmt.kwh(t.circuits_kwh), `${fmt.pct(share)} der Vue · ${priceSub(data)}`));
+  const share = tot.mains_kwh > 0 ? tot.circuits_kwh / tot.mains_kwh : null;
+  tiles.push(tile("In Kreisen erfasst", fmt.kwh(tot.circuits_kwh), t("{} der Vue · {}", fmt.pct(share), priceSub(data))));
   return tiles;
 }
 
@@ -162,7 +162,7 @@ const socLevel = (pct) => SOC_LEVELS.find(([min]) => pct >= min)[1];
 // Akku hochkant: Füllstand nach Ladestand; live mit Zustand darunter, sonst der Tageshöchststand
 function batteryGauge(live, pct, isLive) {
   const soc = pct == null ? null : Math.min(Math.max(pct, 0), 100);
-  const box = el("div", null, { class: "battery", role: "img", "aria-label": `${isLive ? "Ladestand" : "Höchststand"} ${fmt.pct(soc == null ? null : soc / 100)}` });
+  const box = el("div", null, { class: "battery", role: "img", "aria-label": `${t(isLive ? "Ladestand" : "Höchststand")} ${fmt.pct(soc == null ? null : soc / 100)}` });
   const body = el("div", null, { class: "battery-body" });
   const fill = el("div", null, { class: "battery-fill" });
   fill.style.height = `${soc ?? 0}%`;
@@ -191,7 +191,7 @@ function peakText(peak) {
   return peak.days > 1 ? "Ø Höchststand pro Tag" : "Höchststand";
 }
 
-const NUM2 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
+const NUM2 = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 });
 
 // „9,8 kWp · 3,2 kWh/kWp“, leer ohne eingetragene Anlagengröße
 function pvPlantText(e) {
@@ -205,7 +205,7 @@ function pvPlantText(e) {
 function batteryPlantText(e) {
   const capacity = e.plant?.battery_kwh;
   if (capacity == null) return "";
-  const cycles = e.battery_cycles == null ? "" : ` · ${NUM2.format(e.battery_cycles)} Zyklen`;
+  const cycles = e.battery_cycles == null ? "" : t(" · {} Zyklen", NUM2.format(e.battery_cycles));
   return `${NUM2.format(capacity)} kWh${cycles}`;
 }
 
@@ -292,15 +292,15 @@ function renderKpis(data) {
 
 function kpiTiles(data) {
   if (data.energy?.roles.includes("grid")) return energyTiles(data);
-  const t = data.totals;
-  const share = t.mains_kwh > 0 ? t.circuits_kwh / t.mains_kwh : null;
+  const tot = data.totals;
+  const share = tot.mains_kwh > 0 ? tot.circuits_kwh / tot.mains_kwh : null;
   const tiles = [
-    tile("Verbrauch", fmt.kwh(t.mains_kwh), "Summe der Hauptphasen"),
-    tile("Kosten", fmt.eur(t.mains_cost), priceSub(data)),
+    tile("Verbrauch", fmt.kwh(tot.mains_kwh), "Summe der Hauptphasen"),
+    tile("Kosten", fmt.eur(tot.mains_cost), priceSub(data)),
     ...forecastTile(data),
-    tile("In Kreisen erfasst", fmt.kwh(t.circuits_kwh), `${fmt.pct(share)} des Verbrauchs`),
+    tile("In Kreisen erfasst", fmt.kwh(tot.circuits_kwh), t("{} des Verbrauchs", fmt.pct(share))),
   ];
-  if (data.is_now) tiles.splice(2, 0, tile("Live", fmt.w(t.live_mains_w), "aktuelle Leistung"));
+  if (data.is_now) tiles.splice(2, 0, tile("Live", fmt.w(tot.live_mains_w), "aktuelle Leistung"));
   return tiles;
 }
 
@@ -323,7 +323,7 @@ function renderGroups(data) {
   const max = Math.max(...data.groups.map((g) => g.kwh));
   for (const g of [...data.groups].sort((a, b) => b.kwh - a.kwh)) {
     const name = el("td");
-    name.append(el("strong", g.name), shareBar(g.kwh, max));
+    name.append(userText(g.name, "strong"), shareBar(g.kwh, max));
     const tr = el("tr");
     tr.append(
       name,
@@ -364,7 +364,7 @@ const sort = { col: "kwh", dir: "desc", ...loadPrefs().sort };
 
 function compareBy(col) {
   if (TEXT_COLUMNS.has(col)) {
-    return (a, b) => (a[col] || "").localeCompare(b[col] || "", "de", { numeric: true });
+    return (a, b) => (a[col] || "").localeCompare(b[col] || "", language(), { numeric: true });
   }
   return (a, b) => (a[col] ?? -Infinity) - (b[col] ?? -Infinity);
 }
@@ -407,7 +407,7 @@ function renderCircuits(data) {
   body.replaceChildren();
   for (const c of circuits) {
     const name = el("td");
-    name.append(el("span", c.name), shareBar(c.kwh, max));
+    name.append(userText(c.name), shareBar(c.kwh, max));
     const tr = el("tr");
     tr.append(
       name,
