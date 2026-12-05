@@ -79,7 +79,8 @@ def foreign_origin(headers):
     Hinter einem Proxy (z. B. `tailscale serve`) kann der Host-Kopf die Adresse des Servers
     tragen; dann zählt der Name, den der Proxy in X-Forwarded-Host mitgibt. Eine fremde Seite
     kann diesen Kopf nicht setzen: der Browser verlangt dafür eine CORS-Vorabfrage, die der
-    Server nicht beantwortet.
+    Server nicht beantwortet. Meldet der Proxy https, gilt auch nur ein https-Origin; sonst kennt
+    der Server das Schema des Browsers nicht und vergleicht nur Rechner und Port.
     """
     origin = headers.get("Origin")
     if not origin:
@@ -91,6 +92,9 @@ def foreign_origin(headers):
         parts = urlparse(origin)
         # ohne Host oder ohne Rechner im Origin („null“) gibt es nichts zu vergleichen
         if not own or not parts.netloc:
+            return True
+        # meldet der Proxy https, kann nur eine https-Seite dieselbe Herkunft sein
+        if is_https(headers) and parts.scheme != "https":
             return True
         mine = {_authority(name, parts.scheme) for name in own}
         return _authority(parts.netloc, parts.scheme) not in mine

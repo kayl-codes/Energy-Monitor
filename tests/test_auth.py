@@ -1464,6 +1464,25 @@ class RuleTest(unittest.TestCase):
             auth_http.foreign_origin(empty | {"Origin": "https://em.ts.net"})
         )
 
+    def test_http_origin_is_foreign_when_the_proxy_reports_https(self):
+        secure = {
+            "Host": "127.0.0.1:8097",
+            "X-Forwarded-Host": "em.ts.net",
+            "X-Forwarded-Proto": "https",
+        }
+        self.assertFalse(
+            auth_http.foreign_origin(secure | {"Origin": "https://em.ts.net"})
+        )
+        # dieselbe Adresse über http ist eine andere Herkunft
+        self.assertTrue(
+            auth_http.foreign_origin(secure | {"Origin": "http://em.ts.net"})
+        )
+        # ohne die Meldung des Proxys kennt der Server das Schema nicht und vergleicht es nicht
+        plain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(plain | {"Origin": "http://em.ts.net"})
+        )
+
     def test_forwarded_host_alone_is_enough(self):
         # der Proxy nennt den Namen, ein Host-Kopf fehlt
         only = {"X-Forwarded-Host": "em.ts.net"}
@@ -1890,6 +1909,24 @@ class HttpTest(unittest.TestCase):
                 (status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN), path
             )
         self.assertTrue(self.app.auth.setup_required())
+
+    def test_http_page_cannot_post_to_the_https_app(self):
+        # der Proxy meldet https; dieselbe Adresse über http ist eine fremde Seite
+        authority = f"127.0.0.1:{self.port}"
+        data = {"name": "x", "password": PW}
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"http://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
+        # die https-Seite derselben Adresse wird nicht als fremd abgewiesen
+        _status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"https://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertNotEqual(answer.get("error"), auth_http.FOREIGN_ORIGIN)
 
     def test_ingest_needs_its_secret_but_no_login(self):
         status, answer, _c = self.call(
