@@ -116,6 +116,33 @@ const load = () => import(`${i18nUrl}?case=${instance++}`);
 
 const result = {};
 
+// Jede Vorlage des Katalogs mit eingesetzten Werten durch t() schicken (der Python-Test vergleicht
+// das Ergebnis mit dem Algorithmus des Backends und mit der englischen Vorlage)
+const catalogue = (await import(new URL("lang/en.js", i18nUrl).href)).default;
+const probeValues = ["17", "x y", "3,5"];
+useStorage("normal", "en");
+const templateTranslator = await load();
+result.templates = Object.entries(catalogue)
+  .filter(([german]) => german.includes("{}"))
+  .map(([german, english]) => {
+    const values = Array.from({ length: german.split("{}").length - 1 }, (_, i) => probeValues[i % 3]);
+    let n = 0;
+    const input = german.replaceAll("{}", () => values[n++]);
+    const probe = (probeInput, probeValues) => ({
+      input: probeInput,
+      values: probeValues,
+      output: templateTranslator.t(probeInput),
+    });
+    const cases = [probe(input, values)];
+    // ein leerer Wert passt ebenfalls in die Vorlage; t() kürzt Rand und Doppelleerzeichen
+    // (gewollt), solche Fälle bleiben draußen
+    const emptied = german.replaceAll("{}", "");
+    if (emptied === emptied.trim() && !emptied.includes("  ")) {
+      cases.push(probe(emptied, values.map(() => "")));
+    }
+    return { german, english, cases };
+  });
+
 useStorage("normal", "en");
 const en = await load();
 result.english = {

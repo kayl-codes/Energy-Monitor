@@ -28,6 +28,9 @@ USER_FIELDS = frozenset(
         "import",  # Eingänge der Netzzähler (meters.import/export): Kennungen der Messwerte
         "export",
         "username",  # Benutzername eines Konnektors: wird beim Speichern zurückgesendet
+        "serial",  # Seriennummer (Deye, SMA): Textfeld des Konnektors
+        "slave",  # Modbus-Adresse (Deye)
+        "interface",  # Netzwerkschnittstelle (SMA Energy Meter)
         "circuit_pattern",  # Namensmuster des ESPHome-Konnektors (Eingabe des Nutzers)
         "phase_pattern",
         "url",

@@ -17,10 +17,11 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from energie import export, i18n, reports
+from energie import export, i18n, lang_en, reports
 from energie.collector import Collector
 from energie.config import load_config
 from energie.connectors import ConnectorManager
+from energie.connectors.base import TYPES
 from energie.flows import clean_meters
 from energie.lang_en import EN
 from energie.notify import Notifier, digest
@@ -589,6 +590,34 @@ class TemplateTest(unittest.TestCase):
         )
 
 
+class UserFieldsTest(unittest.TestCase):
+    """Felder, die der Nutzer ausfüllt, kommen unübersetzt zurück (sonst speichert die Seite Englisch)."""
+
+    def test_every_text_field_of_a_connector_is_a_user_field(self):
+        # Eine Kennung, die einem Katalogtext gleicht, käme auf Englisch zurück und würde so
+        # gespeichert. Neue Textfelder eines Konnektors gehören darum in i18n.USER_FIELDS.
+        missing = [
+            f"{name}.{field['key']}"
+            for name, cls in TYPES.items()
+            for field in cls.fields
+            if field.get("kind") == "text" and field["key"] not in i18n.USER_FIELDS
+        ]
+        self.assertEqual(missing, [])
+
+    def test_no_choice_value_of_a_connector_is_a_catalogue_text(self):
+        # Auswahlfelder (select) stehen nicht in USER_FIELDS: Ihre Werte dürfen darum nie einem
+        # Katalogtext gleichen, sonst käme ein anderer Wert zurück, als die Seite gesendet hat.
+        clashes = [
+            f"{name}.{field['key']}={option['value']}"
+            for name, cls in TYPES.items()
+            for field in cls.fields
+            if field.get("kind") == "select"
+            for option in field["options"]
+            if option["value"] in EN
+        ]
+        self.assertEqual(clashes, [])
+
+
 class PushTest(EnglishCase):
     def notifier(self):
         sent = []
@@ -941,6 +970,24 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(english["blank"], ["", "   ", " 42 "])
         self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
         self.assertEqual(english["notText"], 42)
+
+    def test_every_frontend_template_matches_like_the_backend_algorithm(self):
+        """Dieselbe Vorlage, dieselben Werte: static/i18n.js und energie/i18n.py liefern dasselbe.
+
+        Das Backend baut seine Muster in Python, die Seite in JS (Regex-Syntax, Reihenfolge,
+        leere Werte). Weicht eine Seite ab, übersetzt sie eine Vorlage anders als die andere."""
+        templates = self.page["templates"]
+        self.assertTrue(templates)  # sonst prüft der Test nichts
+        catalogue = {case["german"]: case["english"] for case in templates}
+        self.addCleanup(setattr, i18n, "_patterns", None)
+        i18n._patterns = None  # die Muster aus dem Katalog der Seite neu bauen
+        with mock.patch.object(lang_en, "EN", catalogue):
+            for template in templates:
+                for case in template["cases"]:
+                    expected = template["english"].format(*case["values"])
+                    label = (template["german"], case["input"])
+                    self.assertEqual(case["output"], expected, label)
+                    self.assertEqual(i18n._tr(case["input"], i18n.EN), expected, label)
 
     def test_german_page_keeps_texts_but_fills_values(self):
         german = self.page["german"]
