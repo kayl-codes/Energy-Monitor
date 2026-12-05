@@ -36,8 +36,10 @@ Geprüft gegen den Code am 02.12.2026.
 10. SonarCloud: Altbestand der ersten Fassung abbauen. Teil 1 (Backend und Tests) ist gemergt
    (PR #8); Stand 04.12.2026 auf `main`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
    betrifft `app.py`, `server.py`, Store, Export, Notify, Updater, die statischen JS/CSS-Dateien
-   und `test_updater.py`; er folgt, sobald PR #5 (i18n) gemergt ist, sonst gibt es Konflikte. Die
-   automatische Analyse läuft, auch auf Pull Requests (Konfiguration in `.sonarcloud.properties`).
+   und `test_updater.py`. PR #5 (i18n) ist seit 05.12.2026 gemergt; die Konfliktgefahr, die Teil 2
+   bis dahin zurückhielt, ist damit weg, er kann beginnen (die Zahlen oben stammen von vor dem
+   Merge und sind neu zu messen). Die automatische Analyse läuft, auch auf Pull Requests
+   (Konfiguration in `.sonarcloud.properties`).
 11. Die Logo- und Banner-SVGs unter `docs/brand/` enthalten Text in der Schrift „Inter“; in Pfade
     wandeln, damit sie ohne die Schrift gleich aussehen.
 12. Dauerbetrieb auf einem eigenen Rechner (Mini-PC oder Linux-VM). Der Dienstbenutzer braucht
