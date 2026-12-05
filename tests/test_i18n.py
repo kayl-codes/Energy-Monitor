@@ -580,6 +580,16 @@ class TemplateTest(unittest.TestCase):
                 i18n.tr(german.format(*args)), english.format(*args), german
             )
 
+    def test_the_most_specific_template_wins(self):
+        # Beide Vorlagen passen auf den Text; die längere (genauere) muss zuerst greifen.
+        # Der echte Katalog hat kein solches Paar, ohne den Test bliebe die Reihenfolge ungeprüft.
+        self.addCleanup(setattr, i18n, "_patterns", None)
+        i18n._patterns = None
+        catalogue = {"ab {}": "short {}", "ab {} cd {}": "long {} {}"}
+        with mock.patch.object(lang_en, "EN", catalogue):
+            self.assertEqual(i18n._tr("ab 1 cd 2", i18n.EN), "long 1 2")
+            self.assertEqual(i18n._tr("ab 1", i18n.EN), "short 1")
+
     def test_user_text_with_a_catalogue_ending_stays(self):
         self.addCleanup(i18n.set_language, "de")
         i18n.set_language("en")
@@ -593,26 +603,38 @@ class TemplateTest(unittest.TestCase):
 class UserFieldsTest(unittest.TestCase):
     """Felder, die der Nutzer ausfüllt, kommen unübersetzt zurück (sonst speichert die Seite Englisch)."""
 
+    @staticmethod
+    def fields(kind):
+        """(Konnektor, Feld) aller Felder einer Art. Nicht geprüft: Passwörter (die API gibt sie nie
+        zurück) und `signals` (ihre Unterfelder name, path, entity, unit stehen in USER_FIELDS)."""
+        return [
+            (name, field)
+            for name, cls in TYPES.items()
+            for field in cls.fields
+            if field.get("kind") == kind
+        ]
+
     def test_every_text_field_of_a_connector_is_a_user_field(self):
         # Eine Kennung, die einem Katalogtext gleicht, käme auf Englisch zurück und würde so
         # gespeichert. Neue Textfelder eines Konnektors gehören darum in i18n.USER_FIELDS.
+        fields = self.fields("text")
+        self.assertTrue(
+            fields
+        )  # sonst prüft der Test nichts (z. B. nach einer Umbenennung)
         missing = [
-            f"{name}.{field['key']}"
-            for name, cls in TYPES.items()
-            for field in cls.fields
-            if field.get("kind") == "text" and field["key"] not in i18n.USER_FIELDS
+            f"{n}.{f['key']}" for n, f in fields if f["key"] not in i18n.USER_FIELDS
         ]
         self.assertEqual(missing, [])
 
     def test_no_choice_value_of_a_connector_is_a_catalogue_text(self):
         # Auswahlfelder (select) stehen nicht in USER_FIELDS: Ihre Werte dürfen darum nie einem
         # Katalogtext gleichen, sonst käme ein anderer Wert zurück, als die Seite gesendet hat.
+        fields = self.fields("select")
+        self.assertTrue(fields)
         clashes = [
-            f"{name}.{field['key']}={option['value']}"
-            for name, cls in TYPES.items()
-            for field in cls.fields
-            if field.get("kind") == "select"
-            for option in field["options"]
+            f"{n}.{f['key']}={option['value']}"
+            for n, f in fields
+            for option in f["options"]
             if option["value"] in EN
         ]
         self.assertEqual(clashes, [])
