@@ -1306,6 +1306,15 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertEqual(self.download_calls, [NEW_TAG])
         self.watcher._skipped.clear()
 
+    def test_a_stale_restoring_state_also_clears_a_persisted_incomplete_flag(self):
+        updater.mark_failed(self.app, NEW_TAG, "Test", None, True)
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertNotIn("incomplete", failed)
+        self.assertNotIn("unvollständig", self.watcher.warning())
+
     def test_a_stale_restoring_state_clears_the_flags_of_the_failed_way_back(self):
         self.watcher._rollback_half = True
         self.watcher._rollback_error = "alt"

@@ -1310,6 +1310,7 @@ class UpdateWatcher:
             self._rollback_half = True
             return "rollback_failed"
         LOG.warning("Veraltete Tauschmarke ohne Backup entfernt")
+        self._note_restored([])  # eine „incomplete“-Fehlmarke gilt nicht mehr
         _forget_swap(state_dir)
         self._rollback_error = None
         self._rollback_half = False
