@@ -1,10 +1,14 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Einrichtung und Einstellungen teilen sich ein Popup: Die Tabs und ihre Zugänge festnageln."""
 
+import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 from html.parser import HTMLParser
+from pathlib import Path
 
 STATIC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"
@@ -115,13 +119,6 @@ class SettingsScopesTest(unittest.TestCase):
         self.assertIn((name, "settings"), self.page.tabs)
         self.assertNotIn(name, self.page.admin_tabs)
         self.assertIn(f"tab-{name}", self.page.panels)
-        # open() muss den Startreiter selbst verwenden (nicht irgendwo in der Datei),
-        # sonst landet ein Konto auf einem verborgenen Tab
-        body = re.search(
-            r'open\(scope = "settings"\) \{(.*?)\n  \}', code("settings.js"), re.DOTALL
-        )
-        self.assertIsNotNone(body)
-        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", body[1])
 
     def test_script_scopes_match_the_page(self):
         script = read("settings.js")
@@ -133,6 +130,63 @@ class SettingsScopesTest(unittest.TestCase):
         self.assertEqual(set(firsts), set(EXPECTED))
         for scope, first in firsts.items():
             self.assertEqual(first, EXPECTED[scope][0], scope)
+
+
+class OpenedDialogTest(unittest.TestCase):
+    """Führt das echte Settings.open() in Node aus (tests/js/settings_scopes.mjs)."""
+
+    @classmethod
+    def setUpClass(cls):
+        node = shutil.which("node")
+        if node is None:
+            if os.environ.get("CI"):  # dort ist ein Überspringen ein verstecktes Loch
+                raise AssertionError("node fehlt in der CI")
+            raise unittest.SkipTest("node fehlt (die CI führt den Test aus)")
+        page = SettingsPage()
+        tabs = page.tabs
+        result = subprocess.run(
+            [
+                node,
+                str(Path(__file__).resolve().parent / "js" / "settings_scopes.mjs"),
+                (Path(STATIC) / "settings.js").as_uri(),
+                json.dumps(tabs),
+                json.dumps(sorted(page.ids)),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        cls.opened = json.loads(result.stdout)
+
+    def test_each_entry_shows_only_its_own_tabs(self):
+        # open() filtert nach Einstieg, nicht nach Rolle: Admin-Tabs verbirgt für Konten das CSS
+        for key, names in (
+            ("admin/setup", EXPECTED["setup"]),
+            ("admin/settings", EXPECTED["settings"]),
+            ("user/settings", EXPECTED["settings"]),
+        ):
+            self.assertEqual(self.opened[key]["visibleTabs"], names, key)
+
+    def test_admin_starts_on_the_first_tab_of_the_entry(self):
+        for scope, names in EXPECTED.items():
+            opened = self.opened[f"admin/{scope}"]
+            self.assertEqual(opened["selected"], names[:1], scope)
+            self.assertEqual(opened["visiblePanels"], [f"tab-{names[0]}"], scope)
+
+    def test_plain_account_starts_on_a_visible_tab_open_to_it(self):
+        # ein Konto ohne Admin-Rechte erreicht nur „Einstellungen“ (Knopf der Einrichtung verborgen)
+        self.assertNotIn("user/setup", self.opened)
+        opened = self.opened["user/settings"]
+        self.assertEqual(opened["selected"], ["export"])
+        self.assertEqual(opened["visiblePanels"], ["tab-export"])
+        self.assertLessEqual(set(opened["selected"]), set(opened["visibleTabs"]))
+        self.assertNotIn("export", SettingsPage().admin_tabs)
+
+    def test_dialog_title_names_the_entry(self):
+        self.assertEqual(self.opened["admin/setup"]["title"], "Einrichtung")
+        self.assertEqual(self.opened["admin/settings"]["title"], "Einstellungen")
 
 
 if __name__ == "__main__":
