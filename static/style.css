@@ -134,6 +134,8 @@ button.warn:hover:not(:disabled) { background: color-mix(in srgb, #e08a2e 34%, v
 button.ghost { background: transparent; }
 button.danger { color: var(--danger); }
 button.icon { padding: 4px 10px; font-size: 1.1rem; line-height: 1.2; }
+button.icon svg { display: block; }
+button.icon svg circle { fill: var(--surface); }
 
 input[type="text"], input[type="password"], input[type="date"], select {
   background: var(--surface);

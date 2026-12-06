@@ -315,7 +315,7 @@ function renderGroups(data) {
   body.replaceChildren();
   if (!data.groups.length) {
     const tr = el("tr");
-    const how = user.role === "admin" ? " Über ⚙ Einstellungen → Gruppen." : "";
+    const how = user.role === "admin" ? " Über Einrichtung → Gruppen." : "";
     tr.append(el("td", `Noch keine Gruppe angelegt.${how}`, { colspan: "5", class: "muted" }));
     body.append(tr);
     return;

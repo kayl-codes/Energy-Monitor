@@ -23,6 +23,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Changed
 
+- Einstellungen aufgeteilt, damit die Tab-Leiste nicht überläuft: Neuer Knopf „Einrichtung“
+  (Schieberegler-Symbol) mit Gruppen, Kreise und Preise; „Einstellungen“ (Zahnrad) behält
+  Konnektoren, Quellen, Alarme, Push, Export, System, Info und Konto.
 - Sichtbarer Produktname ist „Energy Monitor“.
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.
