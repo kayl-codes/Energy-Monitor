@@ -45,6 +45,7 @@ EN = {
     "unerwartete Länge von Salz oder Prüfsumme": "unexpected length of salt or checksum",
     "Passwort": "Password",
     "Notfall-Token": "Emergency token",
+    "Einrichtungscode": "Setup code",
     "Berechtigung": "Permission",
     "Der Server ist gerade ausgelastet, bitte gleich noch einmal versuchen": (
         "The server is busy, please try again in a moment"

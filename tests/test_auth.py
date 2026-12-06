@@ -7,6 +7,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -64,9 +65,10 @@ STATIC = os.path.join(
 
 
 def squashed(text):
-    """Text so, wie die Einrichtung einen Code liest: Großbuchstaben ohne Leerraum und Bindestriche.
-    Ein Code, der in irgendeiner angenommenen Schreibweise im Text steht, steht auch hier."""
-    return normalize_token(text, "Text")
+    """Nur die Großbuchstaben und Ziffern des Textes, alle Trenner (Leerraum, Bindestriche, Punkte,
+    Kommas, ...) entfernt. Ein Code, der in irgendeiner Schreibweise mit Trennern im Text steht,
+    steht auch hier. Die Einrichtung selbst nimmt nur Leerraum und Bindestriche an: Das ist enger."""
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
 
 
 def wrong_code(code):
