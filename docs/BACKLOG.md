@@ -10,8 +10,9 @@ Geprüft gegen den Code am 02.12.2026.
    Server braucht den Schlüssel beim unbeaufsichtigten Start.
 2. Vergleich zum Vorzeitraum in den Kacheln.
 3. Grundlast und Standby-Verbraucher je Kreis.
-4. „Als App aufs Handy“ vervollständigen: Das Web-Manifest ist da, die Installation bräuchte HTTPS
-   und einen Service Worker. HTTPS würde auch die Anmeldung im Heimnetz verschlüsseln.
+4. HTTPS direkt im Server, ohne Tailscale: verschlüsselte die Anmeldung auch im Heimnetz und machte
+   die Web-App ohne `tailscale serve` installierbar. Offen ist das Zertifikat (ein selbst
+   signiertes muss jedes Gerät einzeln als vertrauenswürdig eintragen).
 5. Optional: Shelly-Suche per mDNS, SMA-Wechselrichter direkt, „Zähler suchen“ beim SMA Energy
    Meter.
 6. Optional, bisher nur besprochen: Lizenzschlüssel als signierte Lizenzdatei.
@@ -21,7 +22,7 @@ Geprüft gegen den Code am 02.12.2026.
    - User: kein Zugriff auf die Konfiguration.
    - GroupUser: wie User, aber gefiltert auf die zugewiesenen Gruppen und deren Kreise; alles
      andere ist ausgeblendet (auch in Summen, Verlauf, Alarmen und CSV-Export).
-8. HTTPS mit selbst signiertem Zertifikat (Voraussetzung für „Als App aufs Handy“, Punkt 4):
+8. HTTPS mit selbst signiertem Zertifikat (Voraussetzung für die Web-App ohne `tailscale serve`, Punkt 4):
    - Der Server erzeugt das Zertifikat selbst und liefert die Seite auf Port 443 damit aus.
    - Port 80 leitet auf 443 um, damit ein http-Aufruf auf der https-Seite landet.
    - Vorher zu entscheiden: Die Python-Standardbibliothek kann kein Zertifikat erzeugen (nur
@@ -53,10 +54,23 @@ Geprüft gegen den Code am 02.12.2026.
 15. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
     (siehe Punkt 9).
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
-17. **Web-Manifest:** „Zum Startbildschirm“ auf einem echten Handy nicht geprüft.
+17. **Web-App:** „Zum Home-Bildschirm“, Service Worker und Anmeldung über `tailscale serve` auf
+    einem echten iPhone nicht geprüft (nur Edge am PC über `localhost`). Dabei prüfen, ob
+    `tailscale serve` `Host` oder `X-Forwarded-Host` mitgibt (sonst lehnt der Server Eingaben ab)
+    und `X-Forwarded-Proto: https` (sonst bekommt das Sitzungs-Cookie kein `Secure`).
 
 ## Kleinere Fehler
 
 18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
     fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
     (`BackupManager.tick` in `energie/backup.py`).
+19. Update: `swap()` in `energie/updater.py` verschiebt Ordner mit `shutil.move`. Auf demselben
+    Laufwerk ist das ein Umbenennen, über Laufwerksgrenzen ein Kopieren, bei dem `static/` kurz
+    unvollständig sichtbar ist (etwa `index.html` schon da, der Rest noch nicht). Der Server prüft
+    nur `index.html` und kann dann einen halben Service Worker ausliefern. Lösung im Updater:
+    den neuen Baum unter einem Hilfsnamen im selben Laufwerk aufbauen und umbenennen. Nicht
+    geprüft, ob die Sicherung im Betrieb je auf einem anderen Laufwerk liegt.
+20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+    Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
+    die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
+    Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.

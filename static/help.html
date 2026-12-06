@@ -20,11 +20,24 @@
     (Netz, PV, Batterie, Ladestand) zugeordnet.</p>
 
   <h3>Anmeldung und Berechtigungen</h3>
-  <p>Beim ersten Aufruf legst du das <b>Administrator</b>-Konto an und bekommst einmal den
+  <p>Beim ersten Aufruf legst du das <b>Administrator</b>-Konto an. Dafür brauchst du den
+    <b>Einrichtungscode</b>, den der Server beim Start ins Protokoll schreibt (Konsole oder
+    <code>journalctl -u energie</code>; ohne Zugriff darauf legt
+    <code>python app.py --reset-password NAME</code> das Konto auf dem Server an). Danach bekommst du einmal den
     <b>Notfall-Token</b> angezeigt: aufschreiben oder als Datei speichern und sicher aufbewahren.
     Unter Einstellungen → Konto legt der Administrator weitere Konten an. <b>Benutzer</b> sehen alle
     Auswertungen, können exportieren und ihr Passwort ändern, aber nichts einstellen.
     Zum Schutz der Anmeldung lässt sich die Seite nicht in andere Seiten einbetten (iframe).</p>
+
+  <h3>Als App aufs Handy</h3>
+  <p>Über https legst du die Seite als App auf den Startbildschirm (iPhone: Safari → Teilen →
+    „Zum Home-Bildschirm“). Die App hält ihre Oberfläche auf dem Handy, beim Öffnen kommen die
+    Daten vom Server. Außerdem fragt sie beim Öffnen und beim Zurückholen aus dem Hintergrund nach,
+    ob es eine neue Oberfläche gibt (so erfährt sie von einem Update). Für https und den Zugriff
+    von unterwegs eignet sich Tailscale: auf dem
+    Server <code>tailscale serve --bg 8097</code>, auf dem Handy die Tailscale-App; die Schritte
+    stehen im README. Über http geht die Seite wie gewohnt, wird aber nicht auf dem Handy
+    gespeichert.</p>
 
   <h3>Einrichten: die Reihenfolge</h3>
   <p>Oben rechts gibt es zwei Zugänge: <b>Einrichtung</b> (Schieberegler-Symbol) für Preise,
