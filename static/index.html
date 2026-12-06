@@ -20,6 +20,8 @@
       <form id="gate-setup" class="stack" hidden>
         <h2>Ersteinrichtung</h2>
         <p class="muted small">Lege das erste Konto an. Es ist Administrator und darf alles ändern.</p>
+        <label>Einrichtungscode (steht im Protokoll des Servers)
+          <input type="text" name="code" required maxlength="32" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
         <label>Name <input type="text" name="account" required maxlength="32" autocomplete="username"></label>
         <label>Passwort (mindestens 8 Zeichen)
           <input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
