@@ -1,11 +1,11 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Prüfhelfer für tests/test_settings_scopes.py: Führt das echte Settings.open() (static/settings.js)
 // für jedes Konto und jeden Einstieg aus und meldet, welche Tabs sichtbar und welcher gewählt ist.
-// Aufruf: node settings_scopes.mjs <settings.js-URL> <JSON: [[Tab, Einstieg], …]> <JSON: alle ids der index.html>
+// Aufruf: node settings_scopes.mjs <settings.js-URL> <JSON: [[Tab, Einstieg], …]> <JSON: alle ids der index.html> <auth.js-URL>
 // Ein Konto ohne Admin-Rechte erreicht nur „Einstellungen“ (der Knopf der Einrichtung ist für es verborgen).
 // Kein DOM, keine Pakete: `document` ist nachgebaut, echt genug sind nur Tabs und Panels.
 
-const [settingsUrl, tabsJson, idsJson] = process.argv.slice(2);
+const [settingsUrl, tabsJson, idsJson, authUrl] = process.argv.slice(2);
 const tabList = JSON.parse(tabsJson);
 const pageIds = new Set(JSON.parse(idsJson));
 
@@ -47,6 +47,7 @@ dialog.showModal = () => {
 const elements = new Map([["settings", dialog], ["settings-title", title], ...panels]);
 globalThis.document = {
   documentElement: {},
+  body: { dataset: {}, classList: { remove() {} } },
   createElement: () => ({ setAttribute() {}, append() {}, addEventListener() {} }),
   getElementById(id) {
     // eine ID, die die Seite nicht hat, liefert im Browser null: dort würde der Zugriff werfen
@@ -57,7 +58,12 @@ globalThis.document = {
 };
 globalThis.window = { dispatchEvent: () => {} };
 globalThis.location = { port: "8097" };
-globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+let authState = {};
+globalThis.fetch = async (path) => ({
+  ok: true,
+  status: 200,
+  json: async () => (path === "/api/auth" ? authState : {}),
+});
 // showTab() stößt das Laden des Reiters an; was dort schiefgeht, gehört nicht zu diesem Test
 process.on("unhandledRejection", () => {});
 
@@ -83,4 +89,13 @@ for (const [role, scopes] of [["admin", ["setup", "settings"]], ["user", ["setti
     };
   }
 }
-console.log(JSON.stringify(report));
+// Die CSS-Regel body[data-role="user"] greift nur, wenn die Anmeldung die Rolle am body setzt
+const { requireLogin } = await import(authUrl);
+const roles = {};
+for (const role of ["admin", "user"]) {
+  document.body.dataset = {};
+  authState = { user: { name: "Test", role } };
+  await requireLogin();
+  roles[role] = document.body.dataset.role ?? null;
+}
+console.log(JSON.stringify({ report, roles }));

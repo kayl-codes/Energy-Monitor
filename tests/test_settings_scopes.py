@@ -151,6 +151,7 @@ class OpenedDialogTest(unittest.TestCase):
                 (Path(STATIC) / "settings.js").as_uri(),
                 json.dumps(tabs),
                 json.dumps(sorted(page.ids)),
+                (Path(STATIC) / "auth.js").as_uri(),
             ],
             capture_output=True,
             encoding="utf-8",
@@ -158,7 +159,9 @@ class OpenedDialogTest(unittest.TestCase):
             check=False,
         )
         assert result.returncode == 0, result.stderr
-        cls.opened = json.loads(result.stdout)
+        output = json.loads(result.stdout)
+        cls.opened = output["report"]
+        cls.roles = output["roles"]
 
     def test_each_entry_shows_only_its_own_tabs(self):
         # open() filtert nach Einstieg, nicht nach Rolle: Admin-Tabs verbirgt für Konten das CSS
@@ -183,6 +186,10 @@ class OpenedDialogTest(unittest.TestCase):
         self.assertEqual(opened["visiblePanels"], ["tab-export"])
         self.assertLessEqual(set(opened["selected"]), set(opened["visibleTabs"]))
         self.assertNotIn("export", SettingsPage().admin_tabs)
+
+    def test_login_puts_the_role_on_the_body_for_the_stylesheet(self):
+        # body[data-role="user"] [data-admin] verbirgt die Einrichtung nur mit dieser Rolle
+        self.assertEqual(self.roles, {"admin": "admin", "user": "user"})
 
     def test_every_entry_opens_the_dialog(self):
         for key, opened in self.opened.items():
