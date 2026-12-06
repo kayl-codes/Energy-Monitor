@@ -421,7 +421,7 @@ def _swap_path(state_dir):
 def _swap_state(state_dir):
     """Stand des letzten Tauschs: None ohne Tauschmarke, "" bei unlesbarer Marke."""
     path = _swap_path(state_dir)
-    if not os.path.exists(path):
+    if not os.path.lexists(path):  # auch ein hängender Link ist eine (kaputte) Marke
         return None
     state = (read_json(path) or {}).get(SWAP_STATE)
     return state if isinstance(state, str) else ""  # auch null, Zahl, Liste: ungültig
@@ -651,13 +651,20 @@ def swap(app_dir, tree, state_dir, keep=()):
         write_json(_swap_path(state_dir), {**plan, SWAP_STATE: SWAP_DONE})
     except Exception as exc:
         try:
-            restore(app_dir, state_dir, keep)
+            leftovers = restore(app_dir, state_dir, keep)
         except RestoreError as back:
             LOG.error("Dateitausch gescheitert (%s), Rückweg ebenfalls", exc)
             raise RestoreError(
                 f"Dateien ließen sich nicht ersetzen, der Rückweg ist unvollständig: {back.problems}",
                 back.problems,
             ) from back
+        if (
+            leftovers
+        ):  # die alte Fassung ist ganz, Reste der neuen sind trotzdem zu melden
+            names = ", ".join(leftovers[:5])
+            raise InstallError(
+                f"Dateien ließen sich nicht ersetzen: {exc}; Reste der neuen Fassung bleiben liegen: {names}"
+            ) from exc
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
 
 
@@ -877,7 +884,12 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()
         write_json(os.path.join(state_dir, MARKER_FILE), marker)
     except OSError as exc:
         # Ohne Marke gäbe es keinen Rückfall: lieber die alte Fassung wieder einsetzen
-        restore(app_dir, state_dir, keep)
+        leftovers = restore(app_dir, state_dir, keep)
+        if leftovers:
+            names = ", ".join(leftovers[:5])
+            raise InstallError(
+                f"Update-Marke nicht schreibbar: {exc}; Reste der neuen Fassung bleiben liegen: {names}"
+            ) from exc
         raise InstallError(f"Update-Marke nicht schreibbar: {exc}") from exc
     return True
 
@@ -1257,28 +1269,32 @@ class UpdateWatcher:
                 return "rollback_failed"
             self._rollback_error = None
             self._rollback_half = False
-            failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
-            reason = failed.get("reason", "")
-            if leftovers:
-                names = ", ".join(leftovers[:5])
-                text = f"Reste der neuen Fassung bleiben liegen: {names}"
-                reason = f"{reason}; {text}" if reason else text
-            if failed and (failed.get("incomplete") or leftovers):
-                # incomplete: das Programm ist wieder vollständig, die Marke sagt es auch
-                tag, repo = failed.get("tag", "?"), failed.get("repo")
-                if not _try_mark_failed(self.app_dir, tag, reason, repo):
-                    self._skipped.add(
-                        (repo, tag)
-                    )  # nicht erneut laden, bis die Marke stimmt
-            elif leftovers:
-                LOG.warning(
-                    "Rückweg beendet, %d Reste der neuen Fassung bleiben liegen",
-                    len(leftovers),
-                )
+            self._note_restored(leftovers)
             self.restart()
             return "rolled_back"
         finally:
             self._lock.release()
+
+    def _note_restored(self, leftovers):
+        """Fehlmarke nach gelungenem Rückweg nachziehen: nicht mehr „incomplete“, Reste vermerkt."""
+        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        reason = failed.get("reason", "")
+        if leftovers:
+            names = ", ".join(leftovers[:5])
+            text = f"Reste der neuen Fassung bleiben liegen: {names}"
+            reason = f"{reason}; {text}" if reason else text
+        if failed and (failed.get("incomplete") or leftovers):
+            # incomplete: das Programm ist wieder vollständig, die Marke sagt es auch
+            tag, repo = failed.get("tag", "?"), failed.get("repo")
+            if not _try_mark_failed(self.app_dir, tag, reason, repo):
+                self._skipped.add(
+                    (repo, tag)
+                )  # nicht erneut laden, bis die Marke stimmt
+        elif leftovers:
+            LOG.warning(
+                "Rückweg beendet, %d Reste der neuen Fassung bleiben liegen",
+                len(leftovers),
+            )
 
     def _stale_restore(self, state_dir):
         """Tauschmarke „restoring“ ohne (oder mit leerem) Backup: veraltet, wenn das Programm ganz ist.

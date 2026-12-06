@@ -544,6 +544,37 @@ class RollbackFailureTest(SwapTestCase):
         self.assertFalse(os.path.exists(self.path("extras")))
         self.assert_program_and_data()
 
+    def test_leftovers_of_a_failed_swap_are_named_in_the_error(self):
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == SWAP_FILE and data.get("state") == "done":
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        archive = self.archive(base.program("0.9.1", {"extras/x.txt": "X"}))
+        with (
+            mock.patch.object(updater, "write_json", write),
+            stuck(self.path("extras")),
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(
+                updater.InstallError, "Reste der neuen Fassung bleiben liegen: extras"
+            ),
+        ):
+            install(archive, self.app, NEW_TAG)
+        self.assert_program_and_data()
+
+    def test_a_dangling_link_as_swap_marker_is_an_invalid_marker_not_a_missing_one(
+        self,
+    ):
+        link = os.path.join(self.state, SWAP_FILE)
+        os.makedirs(self.state, exist_ok=True)
+        try:
+            os.symlink(os.path.join(self.state, "gibt-es-nicht"), link)
+        except (OSError, NotImplementedError):
+            self.skipTest("keine Symlinks erlaubt")
+        self.assertEqual(updater._swap_state(self.state), "")
+
     def test_new_entry_that_cannot_be_removed_is_reported_but_does_not_block_the_rollback(
         self,
     ):

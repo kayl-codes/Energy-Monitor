@@ -348,6 +348,12 @@ EN = {
     ),
     "Auto-Update funktioniert nicht: {}": "Auto-update does not work: {}",
     "Neue Version antwortet nicht": "New version does not respond",
+    "Dateien ließen sich nicht ersetzen: {}; Reste der neuen Fassung bleiben liegen: {}": (
+        "Files could not be replaced: {}; leftovers of the new version stay in place: {}"
+    ),
+    "Update-Marke nicht schreibbar: {}; Reste der neuen Fassung bleiben liegen: {}": (
+        "Update marker cannot be written: {}; leftovers of the new version stay in place: {}"
+    ),
     "{}; Reste der neuen Fassung bleiben liegen: {}": (
         "{}; leftovers of the new version stay in place: {}"
     ),
