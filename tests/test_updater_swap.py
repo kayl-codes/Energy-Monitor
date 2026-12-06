@@ -1198,6 +1198,26 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertEqual(self.restarts, [])
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
 
+    def test_an_unreadable_keep_setting_makes_the_way_back_fail_visibly(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_swap_state("restoring")
+        self.watcher.keep = mock.Mock(side_effect=OSError("gesperrt"))
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertIn("Geschützte Pfade", self.watcher.warning())
+        self.assertEqual(self.restarts, [])
+
+    def test_an_empty_backup_with_a_planned_entry_gone_is_not_called_stale(self):
+        os.makedirs(self.backup, exist_ok=True)
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": ["gibt-es-nicht"], "in": []}, fh)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher._rollback_half)
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertIn("gibt-es-nicht", self.watcher.warning())
+
     def test_data_that_is_already_in_the_program_does_not_keep_the_way_back_running(
         self,
     ):

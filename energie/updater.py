@@ -661,20 +661,23 @@ def swap(app_dir, tree, state_dir, keep=()):
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
 
 
-def _nothing_to_restore(app_dir, backup, keep):
+def _nothing_to_restore(app_dir, backup, plan, keep):
     """True, wenn `restore()` aus dem Backup nichts mehr zurückholen würde.
 
-    Das Backup fehlt oder enthält nur Hilfsnamen und Daten, die im Programmordner schon liegen.
+    Das Backup fehlt oder enthält nur Hilfsnamen und Daten, die im Programmordner schon liegen,
+    und kein geplanter alter Eintrag fehlt (sonst muss `restore()` das als Fehler melden).
     `restore()` lässt den leeren Ordner stehen; ohne diese Prüfung liefe der Rückweg bei einer
-    Tauschmarke, die sich nicht löschen ließ, bei jedem Takt mit Neustart von vorn.
+    Tauschmarke, die sich nicht löschen ließ, bei jedem Takt mit Neustart von vorn. Reste der
+    neuen Fassung, die dann noch liegen, werden hier nicht mehr entfernt (die alte ist ganz).
     """
     try:
         names = os.listdir(backup)
     except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        return False  # unlesbar: `restore()` meldet den Fehler
-    return all(
+        names = []
+    except OSError as exc:
+        LOG.warning("Backup nicht lesbar: %s", exc)
+        return False  # `restore()` meldet den Fehler
+    return not _missing_old(app_dir, plan, keep) and all(
         name.startswith(".")
         or (_kept(name, keep) and os.path.lexists(os.path.join(app_dir, name)))
         for name in names
@@ -1235,14 +1238,17 @@ class UpdateWatcher:
                 read_json(_state_path(self.app_dir, MARKER_FILE))
                 or _swap_state(state_dir) != SWAP_RESTORING
             ):
+                LOG.info("Rückweg: Der Stand hat sich geändert, nichts mehr zu tun")
                 return None
-            backup = os.path.join(state_dir, BACKUP_DIR)
-            if _nothing_to_restore(self.app_dir, backup, _keep_names(self.keep)):
-                return self._stale_restore(state_dir)
             if time.monotonic() < self._rollback_retry_at:
                 return "rollback_failed"
             try:
-                leftovers = restore(self.app_dir, state_dir, _keep_names(self.keep))
+                keep = _keep_names(self.keep)
+                backup = os.path.join(state_dir, BACKUP_DIR)
+                plan = read_json(_swap_path(state_dir)) or {}
+                if _nothing_to_restore(self.app_dir, backup, plan, keep):
+                    return self._stale_restore(state_dir)
+                leftovers = restore(self.app_dir, state_dir, keep)
             except (UpdateError, OSError) as exc:
                 LOG.exception("Rückweg des gescheiterten Updates nicht möglich")
                 self._rollback_error = str(exc)
