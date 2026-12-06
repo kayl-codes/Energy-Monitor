@@ -30,6 +30,11 @@ def read(name):
         return fh.read()
 
 
+def code(name):
+    """Quelltext ohne Kommentare (/* */ und //): Auskommentiertes gilt nicht."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", read(name), flags=re.DOTALL)
+
+
 class SettingsPage(HTMLParser):
     """Tabs, Panels und Knöpfe des Einstellungs-Dialogs."""
 
@@ -101,12 +106,10 @@ class SettingsScopesTest(unittest.TestCase):
 
     def test_admin_marker_is_hidden_by_the_stylesheet(self):
         rule = 'body[data-role="user"] [data-admin] { display: none !important; }'
-        # auskommentiert gilt die Regel nicht: Kommentare vor der Suche entfernen
-        css = re.sub(r"/\*.*?\*/", "", read("style.css"), flags=re.DOTALL)
-        self.assertIn(rule, css)
+        self.assertIn(rule, code("style.css"))
 
     def test_start_tab_of_plain_accounts_is_open_to_them(self):
-        match = re.search(r'USER_FIRST_TAB = "(\w+)"', read("settings.js"))
+        match = re.search(r'USER_FIRST_TAB = "(\w+)"', code("settings.js"))
         self.assertIsNotNone(match)
         name = match[1]
         self.assertIn((name, "settings"), self.page.tabs)
@@ -115,11 +118,10 @@ class SettingsScopesTest(unittest.TestCase):
         # open() muss den Startreiter selbst verwenden (nicht irgendwo in der Datei),
         # sonst landet ein Konto auf einem verborgenen Tab
         body = re.search(
-            r'open\(scope = "settings"\) \{(.*?)\n  \}', read("settings.js"), re.DOTALL
+            r'open\(scope = "settings"\) \{(.*?)\n  \}', code("settings.js"), re.DOTALL
         )
         self.assertIsNotNone(body)
-        code = re.sub(r"//[^\n]*", "", body[1])  # auskommentiert zählt nicht
-        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", code)
+        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", body[1])
 
     def test_script_scopes_match_the_page(self):
         script = read("settings.js")
