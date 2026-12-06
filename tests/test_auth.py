@@ -2100,24 +2100,20 @@ class HttpTest(unittest.TestCase):
 
     def test_cookie_has_no_secure_flag_over_plain_http(self):
         # sonst schickte der Browser das Cookie über http nie mit, die Anmeldung ginge verloren
-        _s, _a, cookie = self.call("/api/auth/setup", {"name": "Chef", "password": PW})
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef())
         self.assertNotIn("; Secure", cookie)
 
     def test_cookie_is_secure_behind_an_https_proxy(self):
         # tailscale serve: der Browser spricht https, der Proxy den Server http
         proxied = {"X-Forwarded-Proto": "https"}
-        _s, _a, cookie = self.call(
-            "/api/auth/setup", {"name": "Chef", "password": PW}, headers=proxied
-        )
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
         self.assertIn("; Secure", cookie)
         self.assertIn("HttpOnly", cookie)
 
     def test_deleting_the_cookie_behind_an_https_proxy_stays_secure(self):
         # ein Cookie ohne Secure kann ein Secure-Cookie nicht überschreiben (Chrome)
         proxied = {"X-Forwarded-Proto": "https"}
-        _s, _a, cookie = self.call(
-            "/api/auth/setup", {"name": "Chef", "password": PW}, headers=proxied
-        )
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
         _s, _a, cleared = self.call(
             "/api/auth/logout", {}, cookie.split(";")[0], headers=proxied
         )
