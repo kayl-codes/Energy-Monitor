@@ -67,12 +67,14 @@ SWAP_DONE = "done"
 SWAP_RESTORING = "restoring"
 SWAP_FILE = "swap.json"  # Plan und Stand des Dateitauschs, Grundlage für Rückweg und Selbstheilung
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
+APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
+
 # Namen im Programmordner, die zum Programm gehören. Das Update tauscht diese und alles, was das
 # neue Release mitbringt. Andere Einträge (ein Ordner, den jemand dort angelegt hat) bleiben
 # unberührt: Ein Eintrag, der sich nicht verschieben lässt, soll das Update nicht gefährden.
 PROGRAM_NAMES = frozenset(
     {
-        "app.py",
+        APP_FILE,
         "energie",
         "static",
         "tests",
@@ -286,7 +288,7 @@ def extract(archive, target):
 def validate(tree, tag):
     """Prüft den entpackten Stand, bevor er die laufende Fassung ersetzt."""
     about = os.path.join(tree, "energie", "about.py")
-    if not (os.path.isfile(os.path.join(tree, "app.py")) and os.path.isfile(about)):
+    if not (os.path.isfile(os.path.join(tree, APP_FILE)) and os.path.isfile(about)):
         raise InstallError("Release enthält kein Programm (app.py/energie fehlt)")
     with open(about, encoding="utf-8") as fh:
         match = VERSION_LINE.search(fh.read())
@@ -430,7 +432,7 @@ def _forget_swap(state_dir):
 
 
 def _program_intact(app_dir):
-    return os.path.isfile(os.path.join(app_dir, "app.py")) and os.path.isdir(
+    return os.path.isfile(os.path.join(app_dir, APP_FILE)) and os.path.isdir(
         os.path.join(app_dir, "energie")
     )
 

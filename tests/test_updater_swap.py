@@ -534,9 +534,9 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.healthy = False
         self.watcher.tick()
         self.watcher.tick()
-        clock = [1000.0]
+        now = 1000.0
         with (
-            mock.patch("energie.updater.time.monotonic", lambda: clock[0]),
+            mock.patch("energie.updater.time.monotonic", return_value=now),
             stuck(self.path("static")),
             self.assertLogs("energie", "ERROR"),
             mock.patch.object(updater, "rollback", wraps=updater.rollback) as spy,
@@ -552,12 +552,12 @@ class WatcherSwapFailureTest(SwapTestCase):
             "Rückfall auf die alte Version nicht möglich", self.watcher.warning()
         )
         self.healthy = True  # das halbe Programm antwortet: trotzdem nicht bestätigen
-        with mock.patch("energie.updater.time.monotonic", lambda: clock[0]):
+        with mock.patch("energie.updater.time.monotonic", return_value=now):
             self.assertEqual(self.watcher.tick(), "rollback_failed")
         self.assertTrue(self.watcher.status()["pending"])
         self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
-        clock[0] += updater.ROLLBACK_RETRY_S + 1
-        with mock.patch("energie.updater.time.monotonic", lambda: clock[0]):
+        later = now + updater.ROLLBACK_RETRY_S + 1
+        with mock.patch("energie.updater.time.monotonic", return_value=later):
             self.assertEqual(self.watcher.tick(), "rolled_back")
         self.assertNotIn("nicht möglich", self.watcher.warning())  # der Rückfall gelang
         self.assertIn("0.9.0", self.read("energie/about.py"))
