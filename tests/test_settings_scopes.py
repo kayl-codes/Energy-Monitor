@@ -184,6 +184,10 @@ class OpenedDialogTest(unittest.TestCase):
         self.assertLessEqual(set(opened["selected"]), set(opened["visibleTabs"]))
         self.assertNotIn("export", SettingsPage().admin_tabs)
 
+    def test_every_entry_opens_the_dialog(self):
+        for key, opened in self.opened.items():
+            self.assertTrue(opened["shown"], key)
+
     def test_dialog_title_names_the_entry(self):
         self.assertEqual(self.opened["admin/setup"]["title"], "Einrichtung")
         self.assertEqual(self.opened["admin/settings"]["title"], "Einstellungen")

@@ -39,7 +39,10 @@ const panels = new Map(tabList.map(([name]) => [`tab-${name}`, { hidden: true }]
 const title = { textContent: "" };
 const dialog = placeholder();
 dialog.querySelectorAll = (selector) => (selector === "[role=tab]" ? tabs : []);
-dialog.showModal = () => {};
+let shown = false;
+dialog.showModal = () => {
+  shown = true;
+};
 
 const elements = new Map([["settings", dialog], ["settings-title", title], ...panels]);
 globalThis.document = {
@@ -68,9 +71,11 @@ for (const [role, scopes] of [["admin", ["setup", "settings"]], ["user", ["setti
       tab.hidden = false;
       tab.selected = null;
     }
+    shown = false;
     const page = new Settings(() => {}, () => ({ label: "" }), { name: "Test", role });
     page.open(scope);
     report[`${role}/${scope}`] = {
+      shown,
       title: title.textContent,
       visibleTabs: tabs.filter((tab) => !tab.hidden).map((tab) => tab.dataset.tab),
       selected: tabs.filter((tab) => tab.selected).map((tab) => tab.dataset.tab),
