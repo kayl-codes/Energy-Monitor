@@ -69,3 +69,7 @@ Geprüft gegen den Code am 02.12.2026.
     Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke; der Start erkennt den
     fertigen Tausch dann ohne Marke als unterbrochen und räumt ihn auf, der Update-Versuch
     geht verloren, aber kein Programm und keine Daten.
+20. **Auto-Update: mehrere gescheiterte Releases:** `.update/failed.json` merkt nur den zuletzt
+    gescheiterten Tag. Scheitern nacheinander zwei neuere Releases, ist der ältere wieder
+    freigegeben und wird erneut geladen. Eine Liste der Tags braucht ein geändertes Format der
+    Marke, das die alte Version nach einem Rückfall weiter lesen muss (nur ergänzen).
