@@ -28,7 +28,8 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   Antwort nennt keine Tabellen oder Spalten.
   Einzige Ausnahme: der Notfall-Token wird bei der Ersteinrichtung und bei seiner Erneuerung
   genau einmal in der Antwort ausgeliefert (er wird nur als Hash gespeichert, ein späteres
-  Anzeigen ist nicht möglich).
+  Anzeigen ist nicht möglich). Zweite Ausnahme: der Einrichtungscode steht genau einmal beim
+  Start im Log (nur solange es kein Konto gibt), nie in einer Antwort.
 - Zugangsdaten gehen nicht an Weiterleitungsziele auf anderen Hosts.
 - API-Eingaben werden geprüft; Fehler kommen als `ValueError` (falscher Feldtyp: `TypeError`) mit
   lesbarem deutschem Text. Der HTTP-Handler macht daraus eine 400-Antwort. Fehler des Servers

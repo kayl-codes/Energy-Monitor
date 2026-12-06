@@ -144,6 +144,17 @@ def not_reset(exc):
     )
 
 
+def announce_setup(auth):
+    """Ohne Konto steht der Einrichtungscode im Protokoll: nur wer den Server lesen kann,
+    richtet ihn ein, nicht der erste Besucher im Netz."""
+    if code := auth.setup_code:
+        LOG.warning(
+            "Es gibt noch kein Konto. Einrichtungscode für die Ersteinrichtung "
+            "im Browser: %s (gilt bis zum nächsten Start)",
+            code,
+        )
+
+
 def reset_command(config_path, cfg, name):
     """`--reset-password`: vorhandene Datenbank prüfen, öffnen und das Passwort setzen."""
     require_database(config_path, cfg["db_path"])
@@ -256,6 +267,9 @@ def main():
     server = ThreadingHTTPServer(
         ("0.0.0.0", cfg["port"]), make_handler(app, STATIC_DIR)
     )  # NOSONAR S5332: nur lokales Netz, kein TLS vorgesehen
+    # erst nach dem Binden: ein zweiter Prozess, der am belegten Port scheitert, nennt sonst
+    # einen Code, den der laufende Server nicht kennt
+    announce_setup(app.auth)
     restarting = threading.Event()
 
     def request_restart():

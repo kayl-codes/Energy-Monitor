@@ -35,6 +35,9 @@ EMERGENCY_KEY = "auth_emergency"
 TOKEN_BYTES = 20
 TOKEN_GROUP = 4
 MAX_TOKEN = 64  # der erzeugte Token hat 32 Zeichen; Längeres kann nie passen
+# 8 Zeichen, bewusst kurz zum Abtippen; die Sperre bremst das Raten
+SETUP_CODE_BYTES = 5
+SETUP_KEY = "setup"  # Ziel der Sperre; kein Kontoname (die haben das Präfix "name:")
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
 SALT_BYTES, DIGEST_BYTES = 16, 64  # DIGEST_BYTES: Standardlänge von hashlib.scrypt
 MAX_FAILURES = 5
@@ -46,6 +49,7 @@ WRONG_LOGIN = "Name oder Passwort falsch"
 LAST_ADMIN = "Mindestens ein Admin-Konto muss bleiben"
 NO_ACCOUNT = "Konto nicht gefunden"
 SETUP_DONE = "Die Ersteinrichtung ist bereits erfolgt"
+WRONG_SETUP_CODE = "Einrichtungscode falsch (steht im Protokoll des Servers)"
 NO_TOKEN = "Es ist kein Notfall-Token eingerichtet. Passwort auf dem Server zurücksetzen (README)."
 HASH_KIND = "scrypt"
 SCRYPT_SLOT_COUNT = 4
@@ -139,9 +143,14 @@ def new_emergency_token():
     return "-".join(raw[i : i + TOKEN_GROUP] for i in range(0, len(raw), TOKEN_GROUP))
 
 
-def normalize_token(token):
+def new_setup_code():
+    raw = base64.b32encode(secrets.token_bytes(SETUP_CODE_BYTES)).decode("ascii")
+    return f"{raw[:TOKEN_GROUP]}-{raw[TOKEN_GROUP:]}"
+
+
+def normalize_token(token, label="Notfall-Token"):
     """Eingabe ohne Rücksicht auf Bindestriche, Leerzeichen und Groß-/Kleinschreibung."""
-    _expect_text(token, "Notfall-Token")
+    _expect_text(token, label)
     return re.sub(r"[\s-]", "", token or "").upper()
 
 
@@ -313,6 +322,7 @@ class Auth:
         self.throttle = throttle or Throttle()
         self.clock = clock
         self._lock = threading.Lock()  # Konten ändern: Prüfen und Schreiben zusammen
+        self._setup_code = None
         # jetzt statt bei der ersten Anmeldung (sonst verrät die Zeit ein Konto); scheitert
         # scrypt hier, startet der Server nicht, statt später jede Anmeldung abzulehnen
         _dummy_hash()
@@ -320,15 +330,56 @@ class Auth:
     def setup_required(self):
         return not self.store.accounts()
 
-    def setup(self, name, password):
-        """Erstes Admin-Konto → (Sitzung, Notfall-Token). Nur solange es kein Konto gibt."""
+    @property
+    def setup_code(self):
+        """Einrichtungscode, solange es kein Konto gibt, sonst None. Er lebt nur im Speicher und
+        ist nach jedem Start neu: wer ihn kennt, hat Zugriff auf den Server selbst (Protokoll)."""
+        with self._lock:
+            if not self.setup_required():
+                self._setup_code = None
+            elif self._setup_code is None:
+                self._setup_code = new_setup_code()
+            return self._setup_code
+
+    def _forget_setup_code(self):
+        """Es gibt ein Konto: der Code ist verbraucht. Wird die Kontentabelle später ohne
+        Neustart leer, gilt der alte, schon im Protokoll genannte Code nicht wieder."""
+        with self._lock:
+            self._setup_code = None
+
+    def setup(self, name, password, code, client):
+        """Erstes Admin-Konto → (Sitzung, Notfall-Token). Nur solange es kein Konto gibt und nur
+        mit dem Einrichtungscode aus dem Protokoll des Servers."""
         name, password = clean_name(name), clean_password(password)
+        given = normalize_token(code, "Einrichtungscode")
         if not self.setup_required():
+            self._forget_setup_code()  # auch ein anderer Prozess kann das Konto angelegt haben
             raise AuthError(SETUP_DONE)
+        tries = (client, SETUP_KEY)
+        self.throttle.attempt(tries)
+        with self._refund_if_unchecked(
+            tries
+        ):  # Datenbankfehler: nichts geprüft, nicht zählen
+            wanted = self.setup_code
+        if wanted is None:  # inzwischen eingerichtet: kein Fehlversuch
+            self.throttle.refund(tries)
+            raise AuthError(SETUP_DONE)
+        # beide Seiten als Bytes: compare_digest verträgt bei Text nur ASCII
+        if not hmac.compare_digest(
+            given.encode("utf-8"), normalize_token(wanted).encode("utf-8")
+        ):
+            if not self.setup_required():  # ein anderer Aufruf war inzwischen schneller
+                self._forget_setup_code()
+                self.throttle.refund(tries)
+                raise AuthError(SETUP_DONE)
+            LOG.warning("Falscher Einrichtungscode von %s", client)
+            raise AuthError(WRONG_SETUP_CODE)
+        self.throttle.success(tries)
         token = new_emergency_token()
         pw, token_hash = hash_secret(password), hash_secret(normalize_token(token))
         with self._lock:  # gehasht wird vorher: unter dem Lock soll nichts warten
             if not self.setup_required():
+                self._setup_code = None  # verbraucht, siehe unten
                 raise AuthError(SETUP_DONE)
             session, key, expires = self._new_session()
             if not self.store.create_first_admin(
@@ -336,7 +387,11 @@ class Auth:
                 (EMERGENCY_KEY, token_hash),
                 (key, name, expires),
             ):
-                raise AuthError(SETUP_DONE)  # ein anderer Prozess war schneller
+                self._setup_code = None  # ein anderer Prozess war schneller: verbraucht
+                raise AuthError(SETUP_DONE)
+            # verbraucht: wird die Kontentabelle später ohne Neustart leer, gilt er nicht wieder
+            # (ein neuer Code steht dann nicht im Protokoll: erst der nächste Start nennt ihn)
+            self._setup_code = None
         LOG.info("Ersteinrichtung: Admin-Konto %r angelegt", name)
         return session, token
 

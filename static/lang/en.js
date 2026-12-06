@@ -9,6 +9,7 @@ export default {
   "z. B. 9,8": "e.g. 9.8",
   "Ersteinrichtung": "First setup",
   "Lege das erste Konto an. Es ist Administrator und darf alles ändern.": "Create the first account. It is an administrator and may change everything.",
+  "Einrichtungscode (steht im Protokoll des Servers)": "Setup code (shown in the server log)",
   "Passwort (mindestens 8 Zeichen)": "Password (at least 8 characters)",
   "Passwort wiederholen": "Repeat password",
   "Konto anlegen": "Create account",

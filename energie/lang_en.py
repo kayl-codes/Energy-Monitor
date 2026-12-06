@@ -30,6 +30,9 @@ EN = {
     "Mindestens ein Admin-Konto muss bleiben": "At least one admin account must remain",
     "Konto nicht gefunden": "Account not found",
     "Die Ersteinrichtung ist bereits erfolgt": "The initial setup has already been done",
+    "Einrichtungscode falsch (steht im Protokoll des Servers)": (
+        "Wrong setup code (shown in the server log)"
+    ),
     "Es ist kein Notfall-Token eingerichtet. Passwort auf dem Server zurücksetzen (README).": (
         "No emergency token is set up. Reset the password on the server (see README)."
     ),
@@ -42,6 +45,7 @@ EN = {
     "unerwartete Länge von Salz oder Prüfsumme": "unexpected length of salt or checksum",
     "Passwort": "Password",
     "Notfall-Token": "Emergency token",
+    "Einrichtungscode": "Setup code",
     "Berechtigung": "Permission",
     "Der Server ist gerade ausgelastet, bitte gleich noch einmal versuchen": (
         "The server is busy, please try again in a moment"
