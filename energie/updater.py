@@ -663,6 +663,19 @@ def _clear_aside(app_dir, aside_dir):
         os.rmdir(aside_dir)  # nur, wenn leer
 
 
+def _sweep_discards(state_dir):
+    """Beiseitegelegte neue Fassungen früherer Rückfall-Versuche verwerfen (nur nach Erfolg)."""
+    try:
+        names = [n for n in os.listdir(state_dir) if n.startswith("discard-")]
+    except OSError:
+        return
+    for name in names:
+        try:
+            _remove(os.path.join(state_dir, name))
+        except OSError as exc:
+            LOG.warning("Rückfall: %s bleibt in .update liegen: %s", name, exc)
+
+
 def _begin_restore(state_dir, plan):
     """Tauschmarke auf „restoring“: Bleibt der Rückweg stecken, gilt das Backup nicht als bestätigt."""
     try:
@@ -701,6 +714,8 @@ def restore(app_dir, state_dir, keep=()):
             f"Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {text}",
             text,
         )
+    # alles Alte ist zurück: Reste früherer Versuche sind Ballast
+    _sweep_discards(state_dir)
     _forget_swap(state_dir)
 
 
@@ -1011,10 +1026,11 @@ class UpdateWatcher:
         return interval
 
     def _confirm_or_roll_back(self):
-        # Ein unfertiger Rückfall (auch aus dem Start) lässt das Programm halb alt, halb neu:
-        # nicht bestätigen, sondern den Rückfall wiederholen. Der Stand steht in der Tauschmarke.
+        # Ein unfertiger Rückfall lässt das Programm halb alt, halb neu: nicht bestätigen, sondern
+        # wiederholen. Gemerkt wird er im Wächter (Fehler vor der Tauschmarke) und in der
+        # Tauschmarke (überlebt den Neustart, auch ein Rückfall aus dem Start).
         state_dir = os.path.join(self.app_dir, STATE_DIR)
-        if _swap_state(state_dir) != SWAP_RESTORING:
+        if self._rollback_error is None and _swap_state(state_dir) != SWAP_RESTORING:
             if self.health():
                 self._unhealthy = 0
                 self._confirm()

@@ -436,6 +436,14 @@ class RollbackFailureTest(SwapTestCase):
         self.assert_program_and_data()
         self.assert_no_discard()
 
+    def test_successful_rollback_clears_aside_folders_of_earlier_attempts(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.put(self.state, {"discard-vorher/static/index.html": "<p>NEU</p>"})
+        for _ in range(updater.MAX_START_ATTEMPTS + 1):
+            startup_guard(self.app)
+        self.assert_program_and_data()
+        self.assert_no_discard()
+
     def test_confirmed_version_drops_the_swap_state(self):
         install(self.new_release(), self.app, NEW_TAG)
         self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
@@ -553,6 +561,27 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.assertEqual(self.watcher.tick(), "rolled_back")
         self.assertNotIn("nicht möglich", self.watcher.warning())  # der Rückfall gelang
         self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_failed_rollback_without_swap_state_is_not_confirmed_either(self):
+        """Die Tauschmarke ließ sich nicht schreiben: der Merker des Wächters hält allein."""
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            mock.patch.object(updater, "_begin_restore"),  # Marke bleibt auf „done“
+            stuck(self.path("static")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "done"
+        )
+        self.healthy = True  # das halbe Programm antwortet: trotzdem nicht bestätigen
+        self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher.status()["pending"])
         self.assertTrue(os.path.isfile(self.path("app.py")))
         self.assertEqual(self.read("energie.db"), "DATEN")
 
