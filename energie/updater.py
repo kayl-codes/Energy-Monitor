@@ -1233,7 +1233,10 @@ class UpdateWatcher:
                         (repo, tag)
                     )  # nicht erneut laden, bis die Marke stimmt
             elif leftovers:
-                LOG.warning("Rückweg beendet, Reste der neuen Fassung: %s", reason)
+                LOG.warning(
+                    "Rückweg beendet, %d Reste der neuen Fassung bleiben liegen",
+                    len(leftovers),
+                )
             self.restart()
             return "rolled_back"
         finally:
