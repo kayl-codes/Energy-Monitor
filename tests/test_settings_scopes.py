@@ -118,7 +118,8 @@ class SettingsScopesTest(unittest.TestCase):
             r'open\(scope = "settings"\) \{(.*?)\n  \}', read("settings.js"), re.DOTALL
         )
         self.assertIsNotNone(body)
-        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", body[1])
+        code = re.sub(r"//[^\n]*", "", body[1])  # auskommentiert zählt nicht
+        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", code)
 
     def test_script_scopes_match_the_page(self):
         script = read("settings.js")
