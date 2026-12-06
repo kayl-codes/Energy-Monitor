@@ -642,6 +642,27 @@ def _drop_new_only(app_dir, plan, keep):
             LOG.warning("Rückfall: %s der neuen Fassung bleibt liegen: %s", name, exc)
 
 
+def _clear_aside(app_dir, aside_dir):
+    """Beiseitegelegte neue Fassungen verwerfen, deren Platz die alte wieder einnimmt.
+
+    Fehlt der Platz (Zurückholen und Zurückstellen scheiterten), bleibt der Eintrag liegen.
+    """
+    try:
+        names = os.listdir(aside_dir)
+    except OSError:
+        return
+    for name in names:
+        if os.path.lexists(os.path.join(app_dir, name)):
+            try:
+                _remove(os.path.join(aside_dir, name))
+            except OSError as exc:
+                LOG.warning(
+                    "Rückfall: %s der neuen Fassung bleibt liegen: %s", name, exc
+                )
+    with contextlib.suppress(OSError):
+        os.rmdir(aside_dir)  # nur, wenn leer
+
+
 def _begin_restore(state_dir, plan):
     """Tauschmarke auf „restoring“: Bleibt der Rückweg stecken, gilt das Backup nicht als bestätigt."""
     try:
@@ -672,14 +693,14 @@ def restore(app_dir, state_dir, keep=()):
     except OSError as exc:
         problems.append(str(exc))
     _drop_new_only(app_dir, plan, keep)
+    if aside_dir:
+        _clear_aside(app_dir, aside_dir)
     if problems:
         text = "; ".join(problems[:5])
         raise RestoreError(
             f"Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {text}",
             text,
         )
-    if aside_dir:
-        shutil.rmtree(aside_dir, ignore_errors=True)  # nur die verworfene neue Fassung
     _forget_swap(state_dir)
 
 
@@ -990,8 +1011,10 @@ class UpdateWatcher:
         return interval
 
     def _confirm_or_roll_back(self):
-        # Nach einem gescheiterten Rückfall ist das Programm halb alt, halb neu: nicht bestätigen
-        if not self._rollback_error:
+        # Ein unfertiger Rückfall (auch aus dem Start) lässt das Programm halb alt, halb neu:
+        # nicht bestätigen, sondern den Rückfall wiederholen. Der Stand steht in der Tauschmarke.
+        state_dir = os.path.join(self.app_dir, STATE_DIR)
+        if _swap_state(state_dir) != SWAP_RESTORING:
             if self.health():
                 self._unhealthy = 0
                 self._confirm()
