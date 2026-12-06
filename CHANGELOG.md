@@ -33,6 +33,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
+- Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz (z. B. „Neues Passwort für  gespeichert.“)
+  übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
 - Auto-Update: Das Update und der Rückfall lassen die Datenbank jetzt liegen, wo immer sie im
   Programmordner steht (Standard `energie.db` neben `app.py`, samt `-wal`, `-shm`, `*.db.*`,
   `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur

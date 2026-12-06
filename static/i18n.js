@@ -74,7 +74,9 @@ function translateText(raw) {
   const direct = exact.get(key);
   if (direct !== undefined) return lead + direct + tail;
   for (const { regex, value } of patterns) {
-    const found = regex.exec(key);
+    // der Kern mit seinem Leerraum als Zweites: ein leerer Wert lässt in der Vorlage zwei Leerzeichen
+    // stehen (wie im Backend), die das Falten oben sonst entfernt
+    const found = regex.exec(key) ?? regex.exec(core);
     if (found) return lead + fill(value, found.slice(1).map(translateText)) + tail;
   }
   return raw;

@@ -134,10 +134,10 @@ result.templates = Object.entries(catalogue)
       output: templateTranslator.t(probeInput),
     });
     const cases = [probe(input, values)];
-    // ein leerer Wert passt ebenfalls in die Vorlage; t() kürzt Rand und Doppelleerzeichen
-    // (gewollt), solche Fälle bleiben draußen
+    // ein leerer Wert passt ebenfalls in die Vorlage (auch mit Doppelleerzeichen in der Mitte);
+    // t() kürzt den Rand (gewollt), solche Fälle bleiben draußen
     const emptied = german.replaceAll("{}", "");
-    if (emptied === emptied.trim() && !emptied.includes("  ")) {
+    if (emptied === emptied.trim()) {
       cases.push(probe(emptied, values.map(() => "")));
     }
     return { german, english, cases };

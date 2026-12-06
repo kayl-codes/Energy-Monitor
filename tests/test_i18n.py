@@ -626,18 +626,34 @@ class UserFieldsTest(unittest.TestCase):
         ]
         self.assertEqual(missing, [])
 
-    def test_no_choice_value_of_a_connector_is_a_catalogue_text(self):
-        # Auswahlfelder (select) stehen nicht in USER_FIELDS: Ihre Werte dürfen darum nie einem
-        # Katalogtext gleichen, sonst käme ein anderer Wert zurück, als die Seite gesendet hat.
-        fields = self.fields("select")
-        self.assertTrue(fields)
-        clashes = [
+    @staticmethod
+    def choice_clashes(fields):
+        """Auswahlwerte, die auf Englisch anders zurückkämen: Katalogtext oder gefüllte Vorlage."""
+        return [
             f"{n}.{f['key']}={option['value']}"
             for n, f in fields
             for option in f["options"]
-            if option["value"] in EN
+            if i18n._tr(option["value"], i18n.EN) != option["value"]
         ]
-        self.assertEqual(clashes, [])
+
+    def test_no_choice_value_of_a_connector_is_a_catalogue_text(self):
+        # Auswahlfelder (select) stehen nicht in USER_FIELDS: Ihre Werte dürfen darum nie einem
+        # Katalogtext gleichen, sonst käme ein anderer Wert zurück, als die Seite gesendet hat.
+        # Das Backend übersetzt auch gefüllte Vorlagen, also nicht nur die Schlüssel vergleichen.
+        fields = self.fields("select")
+        self.assertTrue(fields)
+        self.assertEqual(self.choice_clashes(fields), [])
+
+    def test_the_choice_check_sees_filled_templates_too(self):
+        # Ohne diesen Fall bliebe unbemerkt, dass die Prüfung nur exakte Schlüssel erkennt.
+        templates = [g for g, e in EN.items() if "{}" in g and e != g]
+        self.assertTrue(templates)
+        filled = max(templates, key=len).replace("{}", "17")
+        self.assertNotIn(filled, EN)
+        field = {"key": "mode", "options": [{"value": filled}, {"value": "auto"}]}
+        self.assertEqual(
+            self.choice_clashes([("demo", field)]), [f"demo.mode={filled}"]
+        )
 
 
 class PushTest(EnglishCase):
