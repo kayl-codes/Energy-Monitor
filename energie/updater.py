@@ -525,8 +525,12 @@ def _copy_across(src, dst):
     try:
         _discard(src)
     except OSError:
-        with contextlib.suppress(OSError):
+        try:
             _discard(dst)
+        except OSError:
+            LOG.warning(
+                "Ziel %s ließ sich nicht wegräumen, es liegt neben der Quelle", dst
+            )
         raise
 
 
@@ -1185,10 +1189,7 @@ class UpdateWatcher:
             return "busy"
         try:
             if not os.path.isdir(os.path.join(state_dir, BACKUP_DIR)):
-                _forget_swap(
-                    state_dir
-                )  # nichts zurückzuspielen: die Marke ist veraltet
-                return None
+                return self._stale_restore(state_dir)
             if time.monotonic() < self._rollback_retry_at:
                 return "rollback_failed"
             try:
@@ -1203,16 +1204,35 @@ class UpdateWatcher:
             self._rollback_half = False
             failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
             if failed.get("incomplete"):  # das Programm ist wieder vollständig
-                _try_mark_failed(
-                    self.app_dir,
-                    failed.get("tag", "?"),
-                    failed.get("reason", ""),
-                    failed.get("repo"),
-                )
+                tag = failed.get("tag", "?")
+                if not _try_mark_failed(
+                    self.app_dir, tag, failed.get("reason", ""), failed.get("repo")
+                ):
+                    self._skipped.add(tag)  # nicht erneut laden, bis die Marke stimmt
             self.restart()
             return "rolled_back"
         finally:
             self._lock.release()
+
+    def _stale_restore(self, state_dir):
+        """Tauschmarke „restoring“ ohne Backup: veraltet, wenn das Programm ganz ist.
+
+        Fehlt zugleich ein Teil des Programms (Backup von Hand oder durch ein Virenprogramm
+        entfernt), bleibt die Marke stehen und die Warnung zeigt es: Hier hilft nur Handarbeit.
+        """
+        if not _program_intact(self.app_dir):
+            if not self._rollback_error:
+                LOG.error(
+                    "Rückweg nicht möglich: Backup fehlt und das Programm ist unvollständig"
+                )
+            self._rollback_error = "Das Backup fehlt und das Programm ist unvollständig"
+            self._rollback_half = True
+            return "rollback_failed"
+        LOG.warning("Veraltete Tauschmarke ohne Backup entfernt")
+        _forget_swap(state_dir)
+        self._rollback_error = None
+        self._rollback_half = False
+        return None
 
     def _confirm(self):
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
@@ -1365,4 +1385,8 @@ class UpdateWatcher:
         finally:
             if os.path.isfile(archive):
                 os.remove(archive)
+        # Gelungen (auch die Selbstheilung eines früheren Rückwegs): alte Merker gelten nicht
+        # mehr, sonst rollte der nächste Takt die frische Fassung ohne Gesundheitsprüfung zurück
+        self._rollback_error = None
+        self._rollback_half = False
         self.restart()

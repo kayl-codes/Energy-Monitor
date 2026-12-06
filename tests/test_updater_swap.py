@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -565,6 +566,22 @@ class RollbackFailureTest(SwapTestCase):
         self.assertNotIn("incomplete", failed)
         self.assert_program_and_data()
 
+    def test_leftovers_are_appended_to_the_reason_and_listed_at_most_five_times(self):
+        names = [f"extra{i}" for i in range(7)]
+        install(
+            self.archive(base.program("0.9.1", {f"{n}/x.txt": "X" for n in names})),
+            self.app,
+            NEW_TAG,
+        )
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(*(self.path(n) for n in names)):
+            self.assertTrue(startup_guard(self.app))
+        reason = read_json(os.path.join(self.state, FAILED_FILE))["reason"]
+        self.assertIn("Reste der neuen Fassung bleiben liegen", reason)
+        self.assertEqual(sum(n in reason for n in names), 5)
+        self.assertGreater(len(reason.split(";")[0]), 0, "der Grund steht davor")
+
     def test_hidden_helper_entries_in_the_backup_are_not_put_back(self):
         install(self.new_release(), self.app, NEW_TAG)
         self.put(
@@ -954,7 +971,9 @@ class WatcherSwapFailureTest(SwapTestCase):
 
         def spy(app_dir, reason):
             seen.append(self.watcher._lock.locked())
-            with self.assertRaises(UpdateError):  # ein Update darf nicht dazwischen
+            with self.assertRaisesRegex(
+                UpdateError, "läuft bereits"
+            ):  # kein Update dazwischen
                 self.watcher.run()
             raise UpdateError("nur zum Test")
 
@@ -966,6 +985,142 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.assertEqual(self.watcher.tick(), "rollback_failed")
         self.assertEqual(seen, [True])
         self.assertFalse(self.watcher._lock.locked(), "Sperre nach dem Fehler frei")
+
+    def break_both_ways(self):
+        """Tausch und Rückweg scheitern: das Programm ist halb alt, halb neu, keine Update-Marke."""
+        return stuck(self.path("static"), os.path.join(self.backup, "energie"))
+
+    def test_a_failing_way_back_without_marker_waits_before_the_next_try(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
+        )
+        with mock.patch.object(updater, "restore", wraps=updater.restore) as spy:
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+            spy.assert_not_called()  # noch in der Wartezeit
+            later = time.monotonic() + updater.ROLLBACK_RETRY_S + 1
+            with mock.patch.object(updater.time, "monotonic", return_value=later):
+                self.assertEqual(self.watcher.tick(), "rolled_back")
+            spy.assert_called_once()
+        self.assert_program_and_data()
+        self.assertIsNone(self.watcher._rollback_error)
+        self.assertFalse(self.watcher._rollback_half)
+
+    def test_the_way_back_is_finished_even_with_auto_update_off(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.watcher.save(
+            {"enabled": False, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
+        )
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assert_program_and_data()
+
+    def test_the_way_back_without_marker_does_not_run_beside_another_check(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        with (
+            self.watcher._lock,
+            mock.patch.object(updater, "restore") as spy,
+        ):
+            self.assertEqual(self.watcher.tick(), "busy")
+        spy.assert_not_called()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+
+    def test_after_the_way_back_a_newer_release_is_confirmed_not_rolled_back(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+        newer = [base.release("v0.9.2")]
+        with mock.patch(
+            "energie.updater.fetch_releases", lambda *_a, **_k: (newer, "e")
+        ):
+            self.watcher._last_run = float("-inf")
+            self.watcher.tick()
+        self.assertEqual(self.download_calls[-1], "v0.9.2")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assert_program_and_data("0.9.2")
+
+    def test_a_later_successful_install_clears_the_flags_of_a_failed_way_back(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertTrue(self.watcher._rollback_half)
+        newer = [base.release("v0.9.2")]
+        with mock.patch(
+            "energie.updater.fetch_releases", lambda *_a, **_k: (newer, "e")
+        ):
+            self.watcher.run(
+                force=True
+            )  # das Hindernis ist weg: der Rückweg gelingt zuerst
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+        self.assertEqual(self.watcher.tick(), "confirmed", "gesund: kein Rückfall")
+        self.assert_program_and_data("0.9.2")
+
+    def test_a_failed_way_back_is_shown_even_if_the_failure_marker_cannot_be_written(
+        self,
+    ):
+        with (
+            self.break_both_ways(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.tick()
+            self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+            self.watcher._last_run = float("-inf")
+            self.watcher.tick()
+        self.assertTrue(
+            self.watcher.warning().startswith(
+                "Rückfall auf die alte Version nicht möglich"
+            )
+        )
+        self.assertEqual(self.download_calls, [NEW_TAG], "kein zweiter Versuch")
+
+    def test_a_failure_marker_that_cannot_be_updated_after_the_way_back_still_blocks_the_tag(
+        self,
+    ):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        with (
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertIn(NEW_TAG, self.watcher._skipped)
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG], "nicht erneut geladen")
+
+    def test_a_stale_restoring_state_clears_the_flags_of_the_failed_way_back(self):
+        self.watcher._rollback_half = True
+        self.watcher._rollback_error = "alt"
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": []}, fh)
+        self.assertIsNone(self.watcher.tick())
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+
+    def test_a_restoring_state_without_backup_and_without_program_is_not_forgotten(
+        self,
+    ):
+        shutil.rmtree(self.path("static"))
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": []}, fh)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertIn("Backup fehlt", self.watcher.warning())
+        self.assertTrue(self.watcher._rollback_half)
 
     def test_update_is_refused_while_the_last_one_is_unconfirmed(self):
         self.watcher.tick()
@@ -1081,6 +1236,30 @@ class MoveTest(unittest.TestCase):
                 updater._move(src, dst)
             self.assertEqual(os.listdir(tmp), ["quelle"], "kein volles Ziel daneben")
             self.assertTrue(os.path.isfile(os.path.join(src, "a.txt")))
+
+    def test_across_drives_a_target_that_cannot_be_discarded_is_logged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(src)
+            real_rename = os.rename
+
+            def rename(a, b):
+                if os.path.basename(a) in ("quelle", "ziel"):
+                    if os.path.basename(b) == "ziel":
+                        raise OSError(errno.EXDEV, "Invalid cross-device link")
+                    raise denied(
+                        a
+                    )  # weder Quelle noch Ziel lassen sich beiseiteschieben
+                return real_rename(a, b)
+
+            with (
+                mock.patch("os.rename", rename),
+                self.assertRaises(PermissionError),
+                self.assertLogs("energie", "WARNING") as logs,
+            ):
+                updater._move(src, dst)
+            self.assertIn("ließ sich nicht wegräumen", logs.output[0])
+            self.assertTrue(os.path.isdir(src))
 
     def test_across_drives_a_failed_copy_leaves_no_partial_target_and_keeps_the_source(
         self,

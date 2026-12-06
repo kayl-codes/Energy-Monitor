@@ -392,6 +392,9 @@ EN = {
     "Archiv ist größer als 50 MB, abgebrochen": "Archive is larger than 50 MB, aborted",
     "Unzulässiger Eintrag im Archiv: {}": "Invalid entry in the archive: {}",
     "Keine gesicherte Fassung vorhanden": "No saved version available",
+    "Das Backup fehlt und das Programm ist unvollständig": (
+        "The backup is missing and the program is incomplete"
+    ),
     "Download fehlgeschlagen: {}": "Download failed: {}",
     "Archiv unbrauchbar: {}": "Archive unusable: {}",
     "unbekanntes Verfahren": "unknown method",
