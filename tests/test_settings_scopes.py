@@ -39,6 +39,7 @@ class SettingsPage(HTMLParser):
         self.tabs = []  # (name, scope) in Reihenfolge
         self.panels = set()
         self.ids = set()
+        self.visible_buttons = set()  # ids echter <button>-Elemente ohne hidden
         self.admin_ids = set()  # Knöpfe mit data-admin
         self.admin_tabs = set()
         self.feed(read("index.html"))
@@ -48,6 +49,8 @@ class SettingsPage(HTMLParser):
         attrs = dict(attrs)
         if attrs.get("id"):
             self.ids.add(attrs["id"])
+            if tag == "button" and "hidden" not in attrs:
+                self.visible_buttons.add(attrs["id"])
             if "data-admin" in attrs:
                 self.admin_ids.add(attrs["id"])
         if tag == "dialog":
@@ -82,7 +85,7 @@ class SettingsScopesTest(unittest.TestCase):
             self.assertIn(f"tab-{name}", self.page.panels)
 
     def test_entry_buttons_exist(self):
-        self.assertLessEqual({"open-setup", "open-settings"}, self.page.ids)
+        self.assertLessEqual({"open-setup", "open-settings"}, self.page.visible_buttons)
 
     def test_accounts_without_admin_rights_see_no_setup(self):
         self.assertIn("open-setup", self.page.admin_ids)
@@ -109,10 +112,13 @@ class SettingsScopesTest(unittest.TestCase):
         self.assertIn((name, "settings"), self.page.tabs)
         self.assertNotIn(name, self.page.admin_tabs)
         self.assertIn(f"tab-{name}", self.page.panels)
-        # open() muss den Startreiter auch verwenden, sonst landet ein Konto auf einem verborgenen Tab
-        self.assertIn(
-            "this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", read("settings.js")
+        # open() muss den Startreiter selbst verwenden (nicht irgendwo in der Datei),
+        # sonst landet ein Konto auf einem verborgenen Tab
+        body = re.search(
+            r'open\(scope = "settings"\) \{(.*?)\n  \}', read("settings.js"), re.DOTALL
         )
+        self.assertIsNotNone(body)
+        self.assertIn("this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", body[1])
 
     def test_script_scopes_match_the_page(self):
         script = read("settings.js")
