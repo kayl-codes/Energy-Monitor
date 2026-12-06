@@ -82,13 +82,13 @@ class SettingsScopesTest(unittest.TestCase):
             self.assertIn(f"tab-{name}", self.page.panels)
 
     def test_entry_buttons_exist(self):
-        self.assertTrue({"open-setup", "open-settings"} <= self.page.ids)
+        self.assertLessEqual({"open-setup", "open-settings"}, self.page.ids)
 
     def test_accounts_without_admin_rights_see_no_setup(self):
         self.assertIn("open-setup", self.page.admin_ids)
         self.assertNotIn("open-settings", self.page.admin_ids)
         setup = EXPECTED["setup"]
-        self.assertTrue(set(setup) <= self.page.admin_tabs)
+        self.assertLessEqual(set(setup), self.page.admin_tabs)
         open_to_all = {
             n
             for n, s in self.page.tabs
@@ -98,7 +98,9 @@ class SettingsScopesTest(unittest.TestCase):
 
     def test_admin_marker_is_hidden_by_the_stylesheet(self):
         rule = 'body[data-role="user"] [data-admin] { display: none !important; }'
-        self.assertIn(rule, read("style.css"))
+        # auskommentiert gilt die Regel nicht: Kommentare vor der Suche entfernen
+        css = re.sub(r"/\*.*?\*/", "", read("style.css"), flags=re.DOTALL)
+        self.assertIn(rule, css)
 
     def test_start_tab_of_plain_accounts_is_open_to_them(self):
         match = re.search(r'USER_FIRST_TAB = "(\w+)"', read("settings.js"))
@@ -107,6 +109,10 @@ class SettingsScopesTest(unittest.TestCase):
         self.assertIn((name, "settings"), self.page.tabs)
         self.assertNotIn(name, self.page.admin_tabs)
         self.assertIn(f"tab-{name}", self.page.panels)
+        # open() muss den Startreiter auch verwenden, sonst landet ein Konto auf einem verborgenen Tab
+        self.assertIn(
+            "this.showTab(this.isAdmin ? first : USER_FIRST_TAB)", read("settings.js")
+        )
 
     def test_script_scopes_match_the_page(self):
         script = read("settings.js")
