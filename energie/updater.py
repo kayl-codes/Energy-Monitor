@@ -423,7 +423,8 @@ def _swap_state(state_dir):
     path = _swap_path(state_dir)
     if not os.path.exists(path):
         return None
-    return (read_json(path) or {}).get(SWAP_STATE, "")
+    state = (read_json(path) or {}).get(SWAP_STATE)
+    return state if isinstance(state, str) else ""  # auch null, Zahl, Liste: ungültig
 
 
 def _forget_swap(state_dir):
@@ -451,6 +452,9 @@ def _plain_names(value):
         for n in value
         if isinstance(n, str)
         and n not in ("", os.curdir, os.pardir)
+        and not n.startswith(
+            "."
+        )  # `_managed` plant keine versteckten Namen, nie `.update`
         and os.path.basename(n) == n
         and "/" not in n
         and "\\" not in n
@@ -655,6 +659,26 @@ def swap(app_dir, tree, state_dir, keep=()):
                 back.problems,
             ) from back
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
+
+
+def _nothing_to_restore(app_dir, backup, keep):
+    """True, wenn `restore()` aus dem Backup nichts mehr zurückholen würde.
+
+    Das Backup fehlt oder enthält nur Hilfsnamen und Daten, die im Programmordner schon liegen.
+    `restore()` lässt den leeren Ordner stehen; ohne diese Prüfung liefe der Rückweg bei einer
+    Tauschmarke, die sich nicht löschen ließ, bei jedem Takt mit Neustart von vorn.
+    """
+    try:
+        names = os.listdir(backup)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False  # unlesbar: `restore()` meldet den Fehler
+    return all(
+        name.startswith(".")
+        or (_kept(name, keep) and os.path.lexists(os.path.join(app_dir, name)))
+        for name in names
+    )
 
 
 def _undo_aside(aside, target):
@@ -1205,7 +1229,15 @@ class UpdateWatcher:
         if not self._lock.acquire(blocking=False):
             return "busy"
         try:
-            if not os.path.isdir(os.path.join(state_dir, BACKUP_DIR)):
+            # Ein anderer Lauf (manuelles Update) kann den Rückweg inzwischen erledigt und eine
+            # neue Fassung eingespielt haben: Dann gehört das Backup nicht mehr zu diesem Rückweg.
+            if (
+                read_json(_state_path(self.app_dir, MARKER_FILE))
+                or _swap_state(state_dir) != SWAP_RESTORING
+            ):
+                return None
+            backup = os.path.join(state_dir, BACKUP_DIR)
+            if _nothing_to_restore(self.app_dir, backup, _keep_names(self.keep)):
                 return self._stale_restore(state_dir)
             if time.monotonic() < self._rollback_retry_at:
                 return "rollback_failed"
@@ -1243,7 +1275,7 @@ class UpdateWatcher:
             self._lock.release()
 
     def _stale_restore(self, state_dir):
-        """Tauschmarke „restoring“ ohne Backup: veraltet, wenn das Programm ganz ist.
+        """Tauschmarke „restoring“ ohne (oder mit leerem) Backup: veraltet, wenn das Programm ganz ist.
 
         Fehlt zugleich ein Teil des Programms (Backup von Hand oder durch ein Virenprogramm
         entfernt), bleibt die Marke stehen und die Warnung zeigt es: Hier hilft nur Handarbeit.

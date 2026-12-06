@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -613,6 +612,21 @@ class RollbackFailureTest(SwapTestCase):
             ["gibt-es-nicht: fehlt im Backup und im Programm"],
         )
 
+    def test_hidden_names_are_never_part_of_a_plan(self):
+        os.makedirs(self.state, exist_ok=True)
+        self.assertEqual(updater._plain_names([".update", "x", ".git"]), ["x"])
+        plan = {"in": [".update", "extras"], "out": []}
+        self.assertEqual(updater._drop_new_only(self.app, plan, ()), [])
+        self.assertTrue(os.path.isdir(self.state), "`.update` bleibt")
+
+    def test_a_marker_with_a_null_state_is_present_but_invalid(self):
+        os.makedirs(self.state, exist_ok=True)
+        self.assertIsNone(updater._swap_state(self.state))
+        for content in ('{"state": null}', '{"state": 3}', "kaputt"):
+            with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+                fh.write(content)
+            self.assertEqual(updater._swap_state(self.state), "", content)
+
     def test_hidden_helper_entries_in_the_backup_are_not_put_back(self):
         install(self.new_release(), self.app, NEW_TAG)
         self.put(
@@ -1022,18 +1036,25 @@ class WatcherSwapFailureTest(SwapTestCase):
         return stuck(self.path("static"), os.path.join(self.backup, "energie"))
 
     def test_a_failing_way_back_without_marker_waits_before_the_next_try(self):
-        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+        clock = mock.Mock(return_value=1000.0)  # vom Test geführte Uhr, fester Start
+        with (
+            mock.patch.object(updater.time, "monotonic", clock),
+            self.break_both_ways(),
+            self.assertLogs("energie", "ERROR"),
+        ):
             self.watcher.tick()
             self.assertEqual(self.watcher.tick(), "rollback_failed")
         self.assertEqual(
             read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
         )
-        with mock.patch.object(updater, "restore", wraps=updater.restore) as spy:
+        with (
+            mock.patch.object(updater.time, "monotonic", clock),
+            mock.patch.object(updater, "restore", wraps=updater.restore) as spy,
+        ):
             self.assertEqual(self.watcher.tick(), "rollback_failed")
             spy.assert_not_called()  # noch in der Wartezeit
-            later = time.monotonic() + updater.ROLLBACK_RETRY_S + 1
-            with mock.patch.object(updater.time, "monotonic", return_value=later):
-                self.assertEqual(self.watcher.tick(), "rolled_back")
+            clock.return_value = 1000.0 + updater.ROLLBACK_RETRY_S + 1
+            self.assertEqual(self.watcher.tick(), "rolled_back")
             spy.assert_called_once()
         self.assert_program_and_data()
         self.assertIsNone(self.watcher._rollback_error)
@@ -1058,6 +1079,8 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.assertEqual(self.watcher.tick(), "busy")
         spy.assert_not_called()
         self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assert_program_and_data()
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
 
     def test_after_the_way_back_a_newer_release_is_confirmed_not_rolled_back(self):
         with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
@@ -1155,11 +1178,53 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
         with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
             json.dump({"state": "restoring", "out": [], "in": ["extras"]}, fh)
-        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.backup, {"alt.txt": "alt"})  # etwas, das noch zurückzuholen ist
         with stuck(self.path("extras")), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "rolled_back")
         reason = read_json(os.path.join(self.state, FAILED_FILE))["reason"]
         self.assertEqual(reason, "Reste der neuen Fassung bleiben liegen: extras")
+
+    def put_swap_state(self, state):
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": state, "out": [], "in": []}, fh)
+
+    def test_an_emptied_backup_beside_a_leftover_restoring_marker_is_stale(self):
+        """`restore()` lässt den leeren Backup-Ordner stehen; ist die Marke geblieben, ist sie veraltet."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.restarts, [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_data_that_is_already_in_the_program_does_not_keep_the_way_back_running(
+        self,
+    ):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"config.json": "{}"})
+        self.put(self.backup, {"config.json": "{}", ".part-x": "Hilfe"})
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.restarts, [])
+
+    def test_the_way_back_is_not_resumed_when_another_run_has_finished_it(self):
+        """Der Takt sah „restoring“; bis zur Sperre hat ein Update fertig eingespielt."""
+        self.watcher.tick()  # Update eingespielt: Tauschmarke „done“, Update-Marke da
+        self.assertTrue(self.watcher.status()["pending"])
+        restarts = len(self.restarts)
+        with mock.patch.object(updater, "restore") as spy:
+            self.assertIsNone(self.watcher._finish_restore(self.state))
+        spy.assert_not_called()
+        self.assertEqual(len(self.restarts), restarts, "kein weiterer Neustart")
+        self.assertIn("0.9.1", self.read("energie/about.py"), "die neue Fassung bleibt")
+
+    def test_the_way_back_is_not_resumed_once_the_marker_is_no_longer_restoring(self):
+        self.put_swap_state("done")
+        with mock.patch.object(updater, "restore") as spy:
+            self.assertIsNone(self.watcher._finish_restore(self.state))
+        spy.assert_not_called()
 
     def test_a_skipped_tag_does_not_block_the_same_tag_in_another_repo(self):
         self.watcher._skipped.add(("andere/Repo", NEW_TAG))
@@ -1208,12 +1273,18 @@ class MoveTest(unittest.TestCase):
     """Verschieben ist Umbenennen: Es gelingt ganz oder ändert nichts, nie eine Teilkopie."""
 
     def test_a_failed_rename_does_not_fall_back_to_copying(self):
-        with (
-            mock.patch("os.rename", side_effect=denied("x")),
-            mock.patch("shutil.move", side_effect=AssertionError("kopiert")),
-            self.assertRaises(PermissionError),
-        ):
-            updater._move("a", "b")
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+            os.makedirs(src)
+            with (
+                mock.patch("os.rename", side_effect=denied(src)) as rename,
+                mock.patch("shutil.move", side_effect=AssertionError("kopiert")),
+                self.assertRaises(PermissionError),
+            ):
+                updater._move(src, dst)
+            rename.assert_called_once_with(src, dst)
+            self.assertTrue(os.path.isdir(src))
+            self.assertFalse(os.path.lexists(dst))
 
     def across_drives(self):
         """`os.rename` meldet zwischen den Ordnern „anderes Laufwerk“, innerhalb eines gelingt es."""
@@ -1311,6 +1382,8 @@ class MoveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
             os.makedirs(src)
+            with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+                fh.write("A")
             real_rename = os.rename
 
             def rename(a, b):
@@ -1330,6 +1403,8 @@ class MoveTest(unittest.TestCase):
                 updater._move(src, dst)
             self.assertIn("ließ sich nicht wegräumen", logs.output[0])
             self.assertTrue(os.path.isdir(src))
+            with open(os.path.join(dst, "a.txt"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "A", "das Ziel bleibt als ganze Kopie")
 
     def test_across_drives_a_failed_copy_leaves_no_partial_target_and_keeps_the_source(
         self,
