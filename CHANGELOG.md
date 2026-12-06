@@ -65,6 +65,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
   letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
 - Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
+- Auto-Update: Muss der Tausch über Laufwerksgrenzen kopieren (der Ordner `.update` ist ein
+  Link), baut er jeden neuen Eintrag erst unter einem versteckten Namen neben dem Ziel auf und
+  benennt ihn danach um. `static/` ist so nie halb gefüllt sichtbar; ein abgebrochener Versuch
+  hinterlässt höchstens einen versteckten Rest, den der nächste Tausch ersetzt.
+- Web-App: Der Service Worker liest die Dateiliste nach dem Berechnen der Version noch einmal. Tauscht
+  das Update die Oberfläche genau dazwischen, baut der Server Liste und Version neu, statt eine alte
+  Liste mit der Version des neuen Stands auszuliefern.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
   mit Traceback im Log.

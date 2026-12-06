@@ -17,6 +17,8 @@ VERSION_MARK = '"__VERSION__"'
 PRECACHE_MARK = "[/* __PRECACHE__ */]"
 # Icons holt der Service Worker erst, wenn sie gebraucht werden (zusammen ~300 KB)
 LAZY_EXTENSIONS = (".png",)
+# So oft wird Liste und Version neu gebaut, wenn sich der Ordner dabei ändert (Tausch im Update)
+HASH_TRIES = 3
 
 
 def _raise(exc):
@@ -63,13 +65,27 @@ def precache_urls(files):
     ]
 
 
+def _listed_and_hashed(static_dir, extensions):
+    """(Dateiliste, Version); die Liste gilt erst, wenn sie nach dem Hashen noch dieselbe ist.
+
+    Tauscht das Update den Ordner dazwischen, passte die Liste zum alten und der Inhalt zum neuen
+    Stand: der Worker lüde dann nicht alle neuen Dateien vor. Darum einmal neu lesen.
+    """
+    for _attempt in range(HASH_TRIES):
+        files = static_files(static_dir, extensions)
+        version = shell_version(files)
+        if static_files(static_dir, extensions) == files:
+            return files, version
+    raise FileNotFoundError(f"{static_dir}: Dateiliste ändert sich noch")
+
+
 def service_worker(static_dir, extensions):
     """Inhalt von /sw.js mit eingesetzter Version und Dateiliste."""
-    files = static_files(static_dir, extensions)
+    files, version = _listed_and_hashed(static_dir, extensions)
     with open(os.path.join(static_dir, SW_FILE), encoding="utf-8") as fh:
         source = fh.read()
     if VERSION_MARK not in source or PRECACHE_MARK not in source:
         raise ValueError(f"{SW_FILE}: Platzhalter für Version oder Dateiliste fehlt")
-    source = source.replace(VERSION_MARK, json.dumps(shell_version(files)))
+    source = source.replace(VERSION_MARK, json.dumps(version))
     source = source.replace(PRECACHE_MARK, json.dumps(precache_urls(files)))
     return source.encode("utf-8")

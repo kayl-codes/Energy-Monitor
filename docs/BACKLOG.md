@@ -64,13 +64,7 @@ Geprüft gegen den Code am 02.12.2026.
 18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
     fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
     (`BackupManager.tick` in `energie/backup.py`).
-19. Update: `swap()` in `energie/updater.py` verschiebt Ordner mit `shutil.move`. Auf demselben
-    Laufwerk ist das ein Umbenennen, über Laufwerksgrenzen ein Kopieren, bei dem `static/` kurz
-    unvollständig sichtbar ist (etwa `index.html` schon da, der Rest noch nicht). Der Server prüft
-    nur `index.html` und kann dann einen halben Service Worker ausliefern. Lösung im Updater:
-    den neuen Baum unter einem Hilfsnamen im selben Laufwerk aufbauen und umbenennen. Nicht
-    geprüft, ob die Sicherung im Betrieb je auf einem anderen Laufwerk liegt.
-20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+19. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.

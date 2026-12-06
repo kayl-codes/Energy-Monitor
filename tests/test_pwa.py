@@ -100,6 +100,44 @@ class ShellTest(unittest.TestCase):
         os.remove(os.path.join(self.dir, "extra.css"))
         self.assertEqual(icon, pwa.shell_version(self.files()))
 
+    def test_list_is_read_again_when_the_folder_changes_while_hashing(self):
+        # Tausch durch das Update zwischen Aufzählen und Hashen: die Liste des alten Stands darf
+        # nicht mit der Version des neuen im Worker landen
+        real_version = pwa.shell_version
+        calls = []
+
+        def swapped_after_hashing(files):
+            calls.append([url for url, _path in files])
+            version = real_version(files)
+            if len(calls) == 1:
+                write(self.dir, "neu.js", "export {};")
+            return version
+
+        with mock.patch("energie.pwa.shell_version", side_effect=swapped_after_hashing):
+            body = pwa.service_worker(self.dir, CONTENT_TYPES)
+        version, precache = worker_values(body)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("/neu.js", calls[0])
+        self.assertIn("/neu.js", calls[1])
+        self.assertIn("/neu.js", precache)
+        self.assertEqual(version, real_version(self.files()))
+
+    def test_a_folder_that_keeps_changing_is_an_error_not_a_mixed_worker(self):
+        real_version = pwa.shell_version
+        changes = []
+
+        def always_changes(files):
+            version = real_version(files)
+            changes.append(write(self.dir, f"neu{len(changes)}.js", ""))
+            return version
+
+        with (
+            mock.patch("energie.pwa.shell_version", side_effect=always_changes),
+            self.assertRaises(FileNotFoundError),
+        ):
+            pwa.service_worker(self.dir, CONTENT_TYPES)
+        self.assertEqual(len(changes), pwa.HASH_TRIES)
+
     def test_version_follows_the_address_of_a_file(self):
         before = pwa.shell_version(self.files())
         os.rename(

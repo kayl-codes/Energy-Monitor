@@ -389,10 +389,47 @@ def swap(app_dir, tree, state_dir, keep=()):
         for name in sorted(_managed(app_dir, keep)):
             shutil.move(os.path.join(app_dir, name), os.path.join(backup, name))
         for name in sorted(_managed(tree, keep)):
-            shutil.move(os.path.join(tree, name), os.path.join(app_dir, name))
+            _place(os.path.join(tree, name), os.path.join(app_dir, name))
     except OSError as exc:
         restore(app_dir, state_dir, keep)
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
+
+
+def _discard(path):
+    """Eintrag samt Inhalt entfernen, falls vorhanden; ein Rest, der bleibt, ist nur Platz."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _place(src, dst):
+    """`src` an `dst` stellen, sodass er dort nie halb gefüllt sichtbar ist.
+
+    Auf demselben Laufwerk ist das ein Umbenennen. Über Laufwerksgrenzen (der Ordner des
+    Updaters ist ein Link) würde `shutil.move` direkt nach `dst` kopieren, und `static/` wäre
+    dort kurz unvollständig: `index.html` schon da, der Rest noch nicht. Darum erst unter einem
+    versteckten Namen neben `dst` aufbauen (den `_managed` nie anfasst) und dann umbenennen.
+    """
+    try:
+        os.rename(src, dst)
+        return
+    except OSError:
+        if os.path.lexists(dst) or not os.path.lexists(src):
+            raise
+    staged = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.neu")
+    _discard(staged)  # Rest eines abgebrochenen Versuchs
+    try:
+        if os.path.isdir(src) and not os.path.islink(src):
+            shutil.copytree(src, staged, symlinks=True)
+        else:
+            shutil.copy2(src, staged, follow_symlinks=False)
+        os.rename(staged, dst)
+    except OSError:
+        _discard(staged)
+        raise
+    # `src` bleibt liegen: install() räumt den ganzen Arbeitsordner danach weg
 
 
 def restore(app_dir, state_dir, keep=()):
