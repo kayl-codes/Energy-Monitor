@@ -371,7 +371,6 @@ EN = {
     "Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {}": (
         "Rollback incomplete, the old version is still in .update/backup: {}"
     ),
-    "Altes Backup lässt sich nicht entfernen: {}": "Old backup cannot be removed: {}",
     "Update-Marke nicht schreibbar: {}": "Update marker cannot be written: {}",
     "Die zuletzt eingespielte Version ist noch nicht bestätigt, ihre Vorgängerfassung bleibt gesichert": (
         "The version installed last is not confirmed yet, its predecessor stays backed up"

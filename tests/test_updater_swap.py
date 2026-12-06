@@ -5,6 +5,7 @@ der Rückweg ebenfalls, und der nächste Versuch löschte die einzige Kopie des 
 """
 
 import contextlib
+import errno
 import os
 import shutil
 import sys
@@ -37,8 +38,8 @@ def denied(path):
 
 @contextlib.contextmanager
 def stuck(*paths):
-    """`shutil.move` und `rmtree` scheitern an diesen Pfaden, wie bei einem Ordner von root."""
-    real_move, real_rmtree = shutil.move, shutil.rmtree
+    """`_move` und `rmtree` scheitern an diesen Pfaden, wie bei einem Ordner von root."""
+    real_move, real_rmtree = updater._move, shutil.rmtree
     blocked = {os.path.normpath(p) for p in paths}
 
     def move(src, dst, *args, **kwargs):
@@ -52,7 +53,7 @@ def stuck(*paths):
         return real_rmtree(path, *args, **kwargs)
 
     with (
-        mock.patch("shutil.move", move),
+        mock.patch("energie.updater._move", move),
         mock.patch("shutil.rmtree", rmtree),
     ):
         yield
@@ -154,7 +155,7 @@ class FailedSwapTest(SwapTestCase):
 
     def test_new_top_level_file_is_removed_again_when_the_move_in_fails(self):
         new = base.program("0.9.1", {"neu.txt": "N"})
-        real_move = shutil.move
+        real_move = updater._move
         failed = []
 
         def failing_move(src, dst, *args, **kwargs):
@@ -165,7 +166,7 @@ class FailedSwapTest(SwapTestCase):
             return real_move(src, dst, *args, **kwargs)
 
         with (
-            mock.patch("shutil.move", failing_move),
+            mock.patch("energie.updater._move", failing_move),
             self.assertRaises(InstallError),
         ):
             install(self.archive(new), self.app, NEW_TAG)
@@ -238,6 +239,58 @@ class FailedSwapTest(SwapTestCase):
         install(self.new_release("0.9.2"), self.app, "v0.9.2")
         self.assertIn("0.9.1", self.read(".update/backup/energie/about.py"))
 
+    def test_new_version_goes_back_into_place_if_the_old_one_cannot_be_returned(self):
+        """Der Rückweg legt die neue Fassung erst beiseite: Scheitert er, fehlt nichts."""
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == MARKER_FILE:
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        with (
+            mock.patch("energie.updater.write_json", write),
+            stuck(os.path.join(self.backup, "static")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read("static/index.html"), "<p>0.9.1</p>")  # nicht weg
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        self.assertEqual(self.read("energie.db"), "DATEN")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
+        )
+        # Ein Folgeversuch hält das Backup nicht für das einer bestätigten Version
+        # (Programm ist vollständig), löscht es nicht und holt es zurück, bevor er tauscht.
+        with (
+            stuck(os.path.join(self.backup, "static")),
+            self.assertRaises(InstallError),
+        ):
+            install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+
+    def test_unreadable_swap_state_counts_as_interrupted(self):
+        install(self.new_release("0.9.1"), self.app, NEW_TAG)
+        os.remove(os.path.join(self.state, MARKER_FILE))  # bestätigt
+        self.put(self.state, {SWAP_FILE: "{kaputt"})
+        install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        # erst auf die alte Fassung zurück (Heilung), dann getauscht: Backup ist 0.9.0
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+
+    def test_error_while_setting_the_old_backup_aside_is_an_install_error(self):
+        self.put(self.state, {"backup/energie.db": "ALTE DATEN"})
+        with (
+            mock.patch("energie.updater._set_aside", side_effect=OSError("gesperrt")),
+            self.assertRaises(InstallError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read(".update/backup/energie.db"), "ALTE DATEN")
+        self.assert_program_and_data()
+
     @unittest.skipIf(os.name == "nt" or RUNS_AS_ROOT, "braucht Linux-Rechte ohne root")
     def test_preflight_stops_before_anything_is_moved(self):
         """Ein Ordner ohne Schreibrecht lässt sich nicht verschieben, wie der Ordner von root."""
@@ -262,7 +315,9 @@ class FailedSwapTest(SwapTestCase):
 
         with (
             mock.patch("os.access", access),
-            mock.patch("shutil.move", side_effect=AssertionError("verschoben")),
+            mock.patch(
+                "energie.updater._move", side_effect=AssertionError("verschoben")
+            ),
             self.assertRaises(InstallError) as caught,
         ):
             install(self.new_release(), self.app, NEW_TAG)
@@ -289,12 +344,17 @@ class RollbackFailureTest(SwapTestCase):
             )  # Rückfall nicht möglich, läuft weiter
         self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
         self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertTrue(
+            failed["incomplete"], "die Oberfläche warnt vor dem halben Stand"
+        )
         self.assertTrue(
             startup_guard(self.app)
         )  # Hindernis weg: jetzt klappt der Rückfall
         self.assert_program_and_data()
         failed = read_json(os.path.join(self.state, FAILED_FILE))
         self.assertEqual(failed["tag"], NEW_TAG)
+        self.assertNotIn("incomplete", failed)
 
     def test_confirmed_version_drops_the_swap_state(self):
         install(self.new_release(), self.app, NEW_TAG)
@@ -353,6 +413,18 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertTrue(os.path.isfile(self.path("app.py")))
         self.assertEqual(self.read("energie.db"), "DATEN")
 
+    def test_failing_failure_marker_does_not_hide_the_reason(self):
+        with (
+            self.failing_swap(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+        ):
+            self.watcher.tick()
+        error = self.watcher.status()["error"]
+        self.assertIn("Dateien ließen sich nicht ersetzen", error)
+        self.assertNotIn("Interner Fehler", error)
+
     def test_incomplete_program_after_a_failed_restore_is_called_by_name(self):
         with (
             stuck(
@@ -389,9 +461,15 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertEqual(len(self.restarts), restarts)
         self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
         self.assertIn("Rückfall", self.watcher.warning())
+        self.healthy = True  # das halbe Programm antwortet: trotzdem nicht bestätigen
+        with mock.patch("energie.updater.time.monotonic", lambda: clock[0]):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher.status()["pending"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
         clock[0] += updater.ROLLBACK_RETRY_S + 1
         with mock.patch("energie.updater.time.monotonic", lambda: clock[0]):
             self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertNotIn("nicht möglich", self.watcher.warning())  # der Rückfall gelang
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertTrue(os.path.isfile(self.path("app.py")))
         self.assertEqual(self.read("energie.db"), "DATEN")
@@ -406,6 +484,27 @@ class WatcherSwapFailureTest(SwapTestCase):
 
     def new_unconfirmed_archive(self):
         return self.archive(base.program("0.9.2"))
+
+
+class MoveTest(unittest.TestCase):
+    """Verschieben ist Umbenennen: Es gelingt ganz oder ändert nichts, nie eine Teilkopie."""
+
+    def test_a_failed_rename_does_not_fall_back_to_copying(self):
+        with (
+            mock.patch("os.rename", side_effect=denied("x")),
+            mock.patch("shutil.move", side_effect=AssertionError("kopiert")),
+            self.assertRaises(PermissionError),
+        ):
+            updater._move("a", "b")
+
+    def test_across_drives_it_copies(self):
+        exdev = OSError(errno.EXDEV, "Invalid cross-device link")
+        with (
+            mock.patch("os.rename", side_effect=exdev),
+            mock.patch("shutil.move") as copy,
+        ):
+            updater._move("a", "b")
+        copy.assert_called_once_with("a", "b")
 
 
 if __name__ == "__main__":

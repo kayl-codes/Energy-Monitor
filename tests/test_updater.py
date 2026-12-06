@@ -222,7 +222,7 @@ class InstallTest(TempDirTest):
         self.assertFalse(os.path.exists(os.path.join(self.app, ".gitignore")))
 
     def test_failed_swap_restores_everything(self):
-        real_move = shutil.move
+        real_move = updater._move
         calls = []
 
         def flaky(src, dst):
@@ -232,7 +232,7 @@ class InstallTest(TempDirTest):
             return real_move(src, dst)
 
         with (
-            mock.patch("energie.updater.shutil.move", flaky),
+            mock.patch("energie.updater._move", flaky),
             self.assertRaises(InstallError),
         ):
             install(self.archive(program("0.9.1")), self.app, NEW_TAG)
@@ -410,7 +410,7 @@ class DataSafetyTest(TempDirTest):
 
     def test_failed_swap_restores_without_touching_configured_data(self):
         self.put(self.app, {"strom": "EIGENE DB"})
-        real_move = shutil.move
+        real_move = updater._move
         calls = []
 
         def failing_move(src, dst):
@@ -422,7 +422,7 @@ class DataSafetyTest(TempDirTest):
         archive = self.archive(program("0.9.1"))
         keep = frozenset({"strom"})
         with (
-            mock.patch("energie.updater.shutil.move", failing_move),
+            mock.patch("energie.updater._move", failing_move),
             self.assertRaises(InstallError),
         ):
             install(archive, self.app, NEW_TAG, keep=keep)
@@ -433,7 +433,7 @@ class DataSafetyTest(TempDirTest):
     def test_failed_swap_while_the_new_files_move_in_restores_the_old_ones(self):
         """Der Fehler kommt erst im zweiten Teil: Neues liegt schon halb im Programmordner."""
         self.put(self.app, {"strom": "EIGENE DB"})
-        real_move = shutil.move
+        real_move = updater._move
         failed = []
 
         def failing_move(src, dst):
@@ -446,7 +446,7 @@ class DataSafetyTest(TempDirTest):
         new = program("0.9.1", {"app.py": "# neu\n", "energie/new_only.py": "x"})
         archive = self.archive(new)
         with (
-            mock.patch("energie.updater.shutil.move", failing_move),
+            mock.patch("energie.updater._move", failing_move),
             self.assertRaises(InstallError),
         ):
             install(archive, self.app, NEW_TAG, keep={"strom"})
