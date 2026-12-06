@@ -238,7 +238,7 @@ class SetupAndLoginTest(StoreCase):
         self.admin()
         for _ in range(MAX_PER_CLIENT + 1):
             with self.assertRaisesRegex(AuthError, "bereits"):
-                self.auth.setup("Zweiter", PW, "AAAA-AAAA", HERE)
+                self.auth.setup("Zweiter", PW, "AAAA-AAAA-AAAA-AAAA", HERE)
         self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
 
     def test_log_never_shows_the_code(self):
@@ -265,19 +265,19 @@ class SetupAndLoginTest(StoreCase):
         # Auth() holt selbst Zufall (Salz des Blindhashs): die Server vor dem Patch anlegen.
         first, second = Auth(self.store, Throttle()), Auth(self.store, Throttle())
         with mock.patch(
-            "energie.auth.secrets.token_bytes", return_value=bytes([1, 2, 3, 4, 5])
+            "energie.auth.secrets.token_bytes", return_value=bytes(range(1, 11))
         ) as source:
-            self.assertEqual(first.setup_code, "AEBA-GBAF")
+            self.assertEqual(first.setup_code, "AEBA-GBAF-AYDQ-QCIK")
         source.assert_called_once_with(SETUP_CODE_BYTES)
         with mock.patch(
             "energie.auth.secrets.token_bytes",
-            return_value=bytes([250, 251, 252, 253, 254]),
+            return_value=bytes(range(246, 256)),
         ):
-            self.assertEqual(second.setup_code, "7L57-Z7P6")
+            self.assertEqual(second.setup_code, "6337-R6P2-7P6P-37X7")
 
-    def test_setup_code_is_short_random_and_gone_after_setup(self):
+    def test_setup_code_is_long_random_and_gone_after_setup(self):
         code = self.auth.setup_code
-        self.assertRegex(code, r"^[A-Z2-7]{4}-[A-Z2-7]{4}$")
+        self.assertRegex(code, r"^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$")
         self.assertEqual(self.auth.setup_code, code)  # bleibt, bis es ein Konto gibt
         self.assertNotEqual(code, new_setup_code())
         self.admin()
@@ -356,7 +356,7 @@ class SetupAndLoginTest(StoreCase):
         with mock.patch.object(self.store, "accounts", side_effect=reads) as accounts:
             for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
                 with self.assertRaises(sqlite3.Error):
-                    self.auth.setup("Chef", PW, "AAAA-AAAA", HERE)
+                    self.auth.setup("Chef", PW, "AAAA-AAAA-AAAA-AAAA", HERE)
         # beide Abfragen je Versuch liefen: der Fehler kam nach dem Zählen, nicht schon in der
         # Vorprüfung (dort bliebe ein fehlender Refund unsichtbar)
         self.assertEqual(accounts.call_count, 2 * (MAX_FAILURES + 1))
@@ -2165,7 +2165,8 @@ class HttpTest(unittest.TestCase):
     def test_finished_setup_answers_done_over_http(self):
         self.signed_in("/api/auth/setup", self.chef())
         status, answer, _c = self.call(
-            "/api/auth/setup", {"name": "Zweiter", "password": PW, "code": "AAAA-AAAA"}
+            "/api/auth/setup",
+            {"name": "Zweiter", "password": PW, "code": "AAAA-AAAA-AAAA-AAAA"},
         )
         self.assertEqual(status, 403)
         self.assertIn("bereits", answer["error"])
