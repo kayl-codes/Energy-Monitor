@@ -35,8 +35,10 @@ EMERGENCY_KEY = "auth_emergency"
 TOKEN_BYTES = 20
 TOKEN_GROUP = 4
 MAX_TOKEN = 64  # der erzeugte Token hat 32 Zeichen; Längeres kann nie passen
-# 8 Zeichen, bewusst kurz zum Abtippen; die Sperre bremst das Raten
-SETUP_CODE_BYTES = 5
+# 16 Zeichen (80 Bit): Auch viele Gegenstellen zusammen kommen nicht durch Raten ans Ziel, ohne
+# dass eine einzelne die Einrichtungsseite für alle sperren kann. Wird einmal aus dem Protokoll
+# kopiert; die Sperre je Gegenstelle bremst zusätzlich.
+SETUP_CODE_BYTES = 10
 SETUP_KEY = "setup"  # Ziel der Sperre; kein Kontoname (die haben das Präfix "name:")
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
 SALT_BYTES, DIGEST_BYTES = 16, 64  # DIGEST_BYTES: Standardlänge von hashlib.scrypt
@@ -145,7 +147,7 @@ def new_emergency_token():
 
 def new_setup_code():
     raw = base64.b32encode(secrets.token_bytes(SETUP_CODE_BYTES)).decode("ascii")
-    return f"{raw[:TOKEN_GROUP]}-{raw[TOKEN_GROUP:]}"
+    return "-".join(raw[i : i + TOKEN_GROUP] for i in range(0, len(raw), TOKEN_GROUP))
 
 
 def normalize_token(token, label="Notfall-Token"):

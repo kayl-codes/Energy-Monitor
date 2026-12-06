@@ -25,7 +25,7 @@ Protokoll des Servers (siehe „Ersteinrichtung“ unter „Anmeldung und Benutz
 Ohne Anmeldung zeigt die Seite keine Daten.
 
 - **Ersteinrichtung:** Solange es kein Konto gibt, schreibt der Server beim Start einen
-  **Einrichtungscode** (Form `ABCD-EFGH`) ins Protokoll: in der Konsole, bei der Linux-VM mit
+  **Einrichtungscode** (Form `ABCD-EFGH-IJKL-MNOP`, 16 Zeichen: einmal aus dem Protokoll kopieren) ins Protokoll: in der Konsole, bei der Linux-VM mit
   `journalctl -u energie`. Ohne ihn legt die Seite kein Konto an, damit nicht der erste Besucher im
   Netz zum Administrator wird. Er gilt bis zum nächsten Start und ist nach der Einrichtung
   wertlos. Nach der Installation (oder nach dem Update auf die erste Version mit Anmeldung) also
