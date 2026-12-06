@@ -1435,6 +1435,9 @@ class RuleTest(unittest.TestCase):
         # Schema ohne Standardport, und ein Name, der nur auf „80“ endet
         self.assertTrue(foreign("energymonitor.local:8097", "ws://boese.example"))
         self.assertTrue(foreign("energymonitor", "http://energymonitor80"))
+        # dasselbe für https und in beide Richtungen: nur „:443“ mit Doppelpunkt ist ein Port
+        self.assertTrue(foreign("energymonitor", "https://energymonitor443"))
+        self.assertTrue(foreign("energymonitor443", "https://energymonitor"))
 
     def test_origin_behind_a_proxy_counts_the_forwarded_host(self):
         # tailscale serve: Host kann die Adresse des Servers sein, der Name kommt mitgegeben

@@ -54,7 +54,7 @@ class ServiceWorkerTest(unittest.TestCase):
             {
                 "rejected": True,
                 "message": "Netz weg",
-                "order": [f"delete {CURRENT}"],
+                "order": [f"delete {CURRENT}", f"done {CURRENT}"],
                 "skipWaiting": 0,
                 # der schon geschriebene Teil ist mit dem Speicher verschwunden
                 "stored": [],
@@ -80,17 +80,25 @@ class ServiceWorkerTest(unittest.TestCase):
         )
 
     def test_activation_deletes_every_old_cache_and_claims_after_that(self):
-        # beide alten Speicher lassen sich nicht löschen: Warnung je Speicher, Aktivierung gelingt
+        # beide alten Speicher lassen sich nicht löschen: Warnung je Speicher, Aktivierung gelingt;
+        # das Löschen ist erst später fertig (done), und erst danach übernimmt der Worker die Seiten
+        result = self.run_case("activate_with_undeletable_old_caches")
+        order = result.pop("order")
         self.assertEqual(
-            self.run_case("activate_with_undeletable_old_caches"),
+            result,
             {
                 "rejected": False,
-                "order": [f"delete {OLD[0]}", f"delete {OLD[1]}", "claim"],
                 "warned": [
                     f"Web-App: alter Speicher bleibt {name} Error: nicht löschbar"
                     for name in OLD
                 ],
             },
+        )
+        # gleichzeitig oder nacheinander gelöscht ist gleich, nur „claim“ muss zuletzt kommen
+        self.assertEqual(order[-1], "claim")
+        self.assertCountEqual(
+            order[:-1],
+            [f"{step} {name}" for step in ("delete", "done") for name in OLD],
         )
 
     def test_activation_succeeds_when_the_caches_cannot_be_listed(self):

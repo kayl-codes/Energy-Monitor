@@ -85,6 +85,9 @@ function build(opts) {
     },
     delete: async (name) => {
       log.order.push(`delete ${name}`);
+      // wie im Browser erst später fertig: ein Worker, der nicht darauf wartet, meldet sich zu früh
+      await new Promise((resolve) => setTimeout(resolve));
+      log.order.push(`done ${name}`);
       if ((opts.deleteFails ?? []).includes(name)) throw new Error("nicht löschbar");
       return stores.delete(name);
     },
