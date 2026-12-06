@@ -160,7 +160,8 @@ class InstallTest(TempDirTest):
         self.assertIn("0.9.1", self.read("energie/about.py"))
         self.assertEqual(self.read("data/energie.db"), "DB")
         self.assertEqual(self.read("config.json"), "{}")
-        self.assertFalse(os.path.exists(os.path.join(self.app, "old_only.py")))
+        # kein Programmname und nicht im Release: bleibt liegen (siehe PROGRAM_NAMES)
+        self.assertEqual(self.read("old_only.py"), "x")
         marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
         self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
         self.assertFalse(

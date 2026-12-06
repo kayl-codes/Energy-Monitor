@@ -338,11 +338,24 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   Vor dem Update auf die nächste Fassung die Datenbank nach `data/` legen und in `config.json`
   `"db_path": "data/energie.db"` eintragen (Server vorher beenden, auch `-wal` und `-shm`
   mitnehmen). Die alten Daten einer verunglückten Aktualisierung liegen noch in
-  `.update/backup/`; das nächste Update überschreibt diesen Ordner.
+  `.update/backup/`; das nächste Update legt diesen Ordner als `.update/backup-rest-<Zeit>` beiseite,
+  statt ihn zu löschen.
+- **Getauscht** wird, was das Release mitbringt, plus die bekannten Programmnamen (`app.py`,
+  `energie/`, `static/`, `docs/` …). Andere Einträge im Programmordner, etwa ein dort
+  angelegter Ordner, bleiben liegen. Vor dem ersten Verschieben prüft das Update die Rechte
+  (ein Ordner, in den der Dienstbenutzer nicht schreiben darf, lässt sich nicht verschieben);
+  scheitert das, bricht es ab, bevor etwas verändert wurde. Ein Backup eines früheren Tauschs
+  überschreibt das Update nie: Ein Rest eines gescheiterten Tauschs wird zuerst
+  zurückgespielt, gelingt das nicht, bleibt das Backup liegen und das Update bricht ab. Plan und
+  Stand des Tauschs stehen in `.update/swap.json`.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
-  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht.
+  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht. Das gilt auch,
+  wenn schon der Dateitausch scheitert. Ist dabei sogar der Rückweg nicht vollständig gelungen,
+  steht in der Warnung „Programm unvollständig“, und die Reste der alten Fassung liegen in
+  `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
+  wiederholt.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
   `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
   stürzt die neue Version vor dem ersten Start ab, bleibt er aus. Der Importtest vor dem Tausch

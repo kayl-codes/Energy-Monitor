@@ -60,3 +60,9 @@ Geprüft gegen den Code am 02.12.2026.
 18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
     fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
     (`BackupManager.tick` in `energie/backup.py`).
+19. **Auto-Update: Abbruch mitten im Dateitausch** (Stromausfall, Prozess beendet): Der Tausch
+    ist wiederholbar und `.update/swap.json` hält den Stand, aber `app.py` liegt dann womöglich
+    schon im Backup, und beim Start läuft kein Code, der es zurückholt. Ideen: `app.py` als
+    letzten Eintrag aus dem Programmordner nehmen und als ersten zurückbringen, oder ein
+    kleiner Starter, der vor dem Import einen unfertigen Tausch zurückspielt. Zuerst prüfen,
+    ob der Aufwand für den Fall gerechtfertigt ist.

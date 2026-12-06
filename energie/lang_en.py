@@ -362,6 +362,24 @@ EN = {
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",
     "Dateien ließen sich nicht ersetzen: {}": "Files could not be replaced: {}",
+    "Dateien ließen sich nicht ersetzen, der Rückweg ist unvollständig: {}": (
+        "Files could not be replaced and the way back is incomplete: {}"
+    ),
+    "Dateien lassen sich nicht verschieben (Rechte?), nichts wurde verändert: {}": (
+        "Files cannot be moved (permissions?), nothing was changed: {}"
+    ),
+    "Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {}": (
+        "Rollback incomplete, the old version is still in .update/backup: {}"
+    ),
+    "Altes Backup lässt sich nicht entfernen: {}": "Old backup cannot be removed: {}",
+    "Update-Marke nicht schreibbar: {}": "Update marker cannot be written: {}",
+    "Die zuletzt eingespielte Version ist noch nicht bestätigt, ihre Vorgängerfassung bleibt gesichert": (
+        "The version installed last is not confirmed yet, its predecessor stays backed up"
+    ),
+    "Rückfall auf die alte Version nicht möglich: {}": "Rollback to the old version not possible: {}",
+    "Update auf {} fehlgeschlagen, das Programm ist unvollständig: die alte Fassung liegt in .update/backup ({}).": (
+        "Update to {} failed, the program is incomplete: the old version is in .update/backup ({})."
+    ),
     "Ungültiges Prüfintervall": "Invalid check interval",
     "Für das Auto-Update werden Repo und Zugriffstoken gebraucht": (
         "Auto-update needs a repo and an access token"
