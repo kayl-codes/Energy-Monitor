@@ -17,14 +17,20 @@ python app.py
 Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
 (Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite).
 
-Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf wird das Admin-Konto angelegt.
+Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf legst du das Admin-Konto an; dafür brauchst du den Einrichtungscode aus dem
+Protokoll des Servers (siehe „Ersteinrichtung“ unter „Anmeldung und Benutzer“).
 
 ## Anmeldung und Benutzer
 
 Ohne Anmeldung zeigt die Seite keine Daten.
 
-- **Ersteinrichtung:** Wer die Seite zuerst aufruft, legt das Admin-Konto an. Nach der Installation
-  (oder nach dem Update auf die erste Version mit Anmeldung) also gleich selbst aufrufen.
+- **Ersteinrichtung:** Solange es kein Konto gibt, schreibt der Server beim Start einen
+  **Einrichtungscode** (Form `ABCD-EFGH-IJKL-MNOP`, 16 Zeichen: einmal aus dem Protokoll kopieren) ins Protokoll: in der Konsole, bei der Linux-VM mit
+  `journalctl -u energie`. Ohne ihn legt die Seite kein Konto an, damit nicht der erste Besucher im
+  Netz zum Administrator wird. Er gilt bis zum nächsten Start und ist nach der Einrichtung
+  wertlos. Nach der Installation (oder nach dem Update auf die erste Version mit Anmeldung) also
+  gleich Seite und Protokoll aufrufen. Ohne Zugriff auf das Protokoll legt
+  `python app.py --reset-password NAME` das erste Admin-Konto direkt auf dem Server an.
 - **Berechtigungsstufen:** *Administrator* darf alles. *Benutzer* sieht Übersicht, Verlauf, Gruppen,
   Phasen, Kreise und Alarme, kann exportieren, die Auswahl der Diagrammreihen speichern (gilt für
   alle) und das eigene Passwort ändern. Konten verwaltet der Administrator unter
@@ -47,11 +53,51 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   Webseiten-Karte eines Dashboards). So kann keine fremde Seite Klicks in einer angemeldeten
   Sitzung unterschieben.
 - **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
-  `proxy_set_header Host $http_host;`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die
-  Sperre nach Fehlversuchen gilt dann für alle gemeinsam.
+  `proxy_set_header Host $http_host;`) oder ihn als `X-Forwarded-Host` mitgeben (das tut
+  `tailscale serve`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die Sperre nach
+  Fehlversuchen gilt dann für alle gemeinsam.
 - **Grenzen:** Die Seite spricht http. Passwörter laufen im Heimnetz unverschlüsselt, und die
   Datenbank selbst ist nicht verschlüsselt: Wer Zugriff auf die Datei oder ein Backup hat, kann sie
   lesen. Nicht ins Internet freigeben.
+
+## Als App aufs Handy
+
+Die Seite lässt sich auf dem Handy als App auf den Startbildschirm legen. Die App zeigt nur an,
+auf dem Handy läuft nichts vom Server. Ein Service Worker (`static/sw.js`) hält die Oberfläche auf
+dem Gerät, beim Öffnen gehen nur noch die Daten (`/api/…`), der Lizenztext und `sw.js` selbst
+übers Netz. Die App fragt beim Öffnen und beim Zurückholen aus dem Hintergrund nach, ob `sw.js`
+neu ist (so erfährt sie von einem Update). Die Icons (PNG) holt das Handy bei der Installation;
+die Seite selbst zeigt keines davon an und braucht sie offline nicht.
+Nach einem Update des Servers holt die App die neue Oberfläche von selbst und lädt einmal neu.
+
+Browser erlauben das nur über https (oder `localhost`). Über `http://<Rechner>:8097` funktioniert
+die Seite wie bisher, bleibt aber nicht auf dem Gerät. Auch dort fragt der Browser je Datei nur
+noch nach, ob sie sich geändert hat (ETag), und lädt sie nur dann neu.
+
+**https und unterwegs mit Tailscale** (der Server bleibt dabei aus dem Internet unerreichbar):
+
+1. [Tailscale](https://tailscale.com) auf dem Server-Rechner installieren und anmelden. In der
+   Tailscale-Verwaltung unter *DNS* „MagicDNS“ und „HTTPS Certificates“ einschalten.
+2. Auf dem Server `tailscale serve --bg 8097` ausführen (Linux mit `sudo`). Die App ist dann unter
+   `https://<rechner>.<tailnet>.ts.net` erreichbar, `tailscale serve status` zeigt die Adresse. Die
+   Einstellung bleibt über Neustarts erhalten.
+3. Auf dem Handy die Tailscale-App installieren, mit demselben Konto anmelden, VPN einschalten.
+4. Die `ts.net`-Adresse öffnen und anmelden. iPhone: Safari → Teilen → „Zum Home-Bildschirm“.
+   Android: Chrome → Menü → „App installieren“.
+
+- **Eine Adresse für alles:** Die `ts.net`-Adresse geht zu Hause und unterwegs, solange Tailscale
+  auf dem Handy an ist; zu Hause läuft die Verbindung direkt durchs WLAN. Eine App von der
+  http-Adresse wäre eine zweite, getrennte App.
+- **Anmeldung:** Die App auf dem Startbildschirm hat eigene Cookies, also einmal darin anmelden
+  (Sitzung 30 Tage). Über `tailscale serve` kommen alle Anfragen von `127.0.0.1`, die Sperre nach
+  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam. Meldet der Proxy
+  `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure` und geht nie über
+  http mit. Ob `tailscale serve` diesen Kopf setzt, ist noch nicht auf echter Hardware geprüft;
+  ohne ihn bleibt das Cookie wie bisher ohne `Secure`.
+- **Zertifikat:** Es stammt von Let's Encrypt, der Name `<rechner>.<tailnet>.ts.net` steht damit in
+  den öffentlichen Zertifikats-Logs.
+- **Ohne Verbindung** öffnet die App trotzdem und meldet „Der Server antwortet nicht“.
+- **Push-Meldungen** kommen weiter über ntfy (siehe Alarme).
 
 ## Quellen
 
@@ -414,6 +460,7 @@ des Batterie-Ladestands übernommen.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
   funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`
+  (die Tests zum Service Worker brauchen Node und werden ohne `node` übersprungen)
 - Aufbau und Regeln für Entwickler: `.claude/CLAUDE.md` (nur im Repository, nicht in Installationen),
   [docs/BACKLOG.md](docs/BACKLOG.md) (offene Punkte), [docs/ROADMAP.md](docs/ROADMAP.md) (Stand und Entscheidungen),
   [CHANGELOG.md](CHANGELOG.md).

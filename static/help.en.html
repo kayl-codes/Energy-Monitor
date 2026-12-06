@@ -19,10 +19,22 @@
     assigned to a role (grid, PV, battery, state of charge) like any other input.</p>
 
   <h3>Login and permissions</h3>
-  <p>On first use you create the <b>administrator</b> account and are shown the
+  <p>On first use you create the <b>administrator</b> account. This needs the
+    <b>setup code</b> that the server writes to its log at start (console or
+    <code>journalctl -u energie</code>; without access to it,
+    <code>python app.py --reset-password NAME</code> creates the account on the server). After that you are shown the
     <b>emergency token</b> once: write it down or save it as a file and keep it safe.
     Under Settings → Account the administrator creates further accounts. <b>Users</b> see all
     analyses, can export and change their own password, but cannot change any settings.</p>
+
+  <h3>Install as an app on the phone</h3>
+  <p>Over https you can put the page on the home screen as an app (iPhone: Safari → Share →
+    “Add to Home Screen”). The app keeps its interface on the phone; when you open it, the data
+    comes from the server. It also checks when you open it and when you bring it back from the
+    background whether there is a new interface (that is how it learns of an update). Tailscale
+    suits https and access on the road: on the server
+    <code>tailscale serve --bg 8097</code>, on the phone the Tailscale app; the steps are in the
+    README. Over http the page works as usual but is not stored on the phone.</p>
 
   <h3>Setting up: the order</h3>
   <ol>
