@@ -392,6 +392,11 @@ EN = {
     "Archiv ist größer als 50 MB, abgebrochen": "Archive is larger than 50 MB, aborted",
     "Unzulässiger Eintrag im Archiv: {}": "Invalid entry in the archive: {}",
     "Keine gesicherte Fassung vorhanden": "No saved version available",
+    "Rückfall nicht möglich, die alte Fassung ist nicht mehr vollständig, von Hand wiederherstellen: {}": (
+        "Rollback not possible, the old version is no longer complete, restore it by hand: {}"
+    ),
+    "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
+    "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
     "Das Backup fehlt und das Programm ist unvollständig": (
         "The backup is missing and the program is incomplete"
     ),

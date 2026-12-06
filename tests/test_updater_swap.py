@@ -582,6 +582,37 @@ class RollbackFailureTest(SwapTestCase):
         self.assertEqual(sum(n in reason for n in names), 5)
         self.assertGreater(len(reason.split(";")[0]), 0, "der Grund steht davor")
 
+    def test_an_old_entry_that_is_nowhere_any_more_makes_the_restore_fail(self):
+        install(
+            self.archive(base.program("0.9.1", {"extras/x.txt": "X"})),
+            self.app,
+            NEW_TAG,
+        )
+        shutil.rmtree(os.path.join(self.backup, "static"))  # Backup beschädigt
+        shutil.rmtree(self.path("static"))
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with self.assertRaisesRegex(
+            updater.RestoreError, "von Hand wiederherstellen: static"
+        ):
+            updater.rollback(self.app, "Test")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
+        )
+        self.assertTrue(os.path.isdir(self.backup), "das Backup bleibt")
+        self.assertTrue(
+            os.path.isdir(self.path("extras")), "neue Einträge bleiben, solange es hakt"
+        )
+
+    def test_an_old_entry_that_was_never_moved_is_not_reported_missing(self):
+        """Tausch abgebrochen, bevor der Eintrag verschoben wurde: er liegt noch im Programm."""
+        plan = {"out": ["static", "energie"], "in": []}
+        self.assertEqual(updater._missing_old(self.app, plan, ()), [])
+        self.assertEqual(
+            updater._missing_old(self.app, {"out": ["gibt-es-nicht"]}, ()),
+            ["gibt-es-nicht: fehlt im Backup und im Programm"],
+        )
+
     def test_hidden_helper_entries_in_the_backup_are_not_put_back(self):
         install(self.new_release(), self.app, NEW_TAG)
         self.put(
@@ -1089,10 +1120,53 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.assertLogs("energie", "ERROR"),
         ):
             self.assertEqual(self.watcher.tick(), "rolled_back")
-        self.assertIn(NEW_TAG, self.watcher._skipped)
+        self.assertIn(("kayl-codes/Energy-Monitor", NEW_TAG), self.watcher._skipped)
         self.watcher._last_run = float("-inf")
         self.watcher.tick()
         self.assertEqual(self.download_calls, [NEW_TAG], "nicht erneut geladen")
+
+    def test_leftovers_of_the_way_back_without_marker_are_added_to_the_reason(self):
+        self.put(self.app, {"extras/x.txt": "X"})
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        swap = read_json(os.path.join(self.state, SWAP_FILE))
+        swap["in"] = [*swap.get("in", []), "extras"]
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump(swap, fh)
+        with stuck(self.path("extras")), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertIn(
+            "Reste der neuen Fassung bleiben liegen: extras", failed["reason"]
+        )
+        self.assertNotIn("incomplete", failed)
+
+    def test_a_skipped_tag_ignores_the_case_of_the_repo_name(self):
+        self.watcher._skipped.add(("KAYL-codes/energy-MONITOR", NEW_TAG))
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [])
+        self.watcher._skipped.clear()
+
+    def test_leftovers_go_into_an_existing_failure_marker_without_a_leading_separator(
+        self,
+    ):
+        self.put(self.app, {"extras/x.txt": "X"})
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": ["extras"]}, fh)
+        os.makedirs(self.backup, exist_ok=True)
+        with stuck(self.path("extras")), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        reason = read_json(os.path.join(self.state, FAILED_FILE))["reason"]
+        self.assertEqual(reason, "Reste der neuen Fassung bleiben liegen: extras")
+
+    def test_a_skipped_tag_does_not_block_the_same_tag_in_another_repo(self):
+        self.watcher._skipped.add(("andere/Repo", NEW_TAG))
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG])
+        self.watcher._skipped.clear()
 
     def test_a_stale_restoring_state_clears_the_flags_of_the_failed_way_back(self):
         self.watcher._rollback_half = True

@@ -718,6 +718,15 @@ def _drop_new_only(app_dir, plan, keep):
     return leftovers
 
 
+def _missing_old(app_dir, plan, keep):
+    """Geplante alte Einträge, die weder im Programm liegen noch im Backup waren."""
+    return [
+        f"{name}: fehlt im Backup und im Programm"
+        for name in sorted(_plain_names(plan.get("out")))
+        if not _kept(name, keep) and not os.path.lexists(os.path.join(app_dir, name))
+    ]
+
+
 def _clear_aside(app_dir, aside_dir):
     """Beiseitegelegte neue Fassungen verwerfen, deren Platz die alte wieder einnimmt.
 
@@ -783,10 +792,18 @@ def restore(app_dir, state_dir, keep=()):
                 _put_back(app_dir, backup, aside_dir, name, keep, problems)
     except OSError as exc:
         problems.append(str(exc))
+    # ein Eintrag, der nirgends mehr liegt, ist kein gelungener Rückfall
+    missing = [] if problems else _missing_old(app_dir, plan, keep)
     # Solange die alte Fassung nicht ganz zurück ist, braucht das Programm die neuen Einträge
-    leftovers = [] if problems else _drop_new_only(app_dir, plan, keep)
+    leftovers = [] if problems or missing else _drop_new_only(app_dir, plan, keep)
     if aside_dir:
         _clear_aside(app_dir, aside_dir)
+    if missing:
+        text = "; ".join(missing[:5])
+        raise RestoreError(
+            f"Rückfall nicht möglich, die alte Fassung ist nicht mehr vollständig, von Hand wiederherstellen: {text}",
+            text,
+        )
     if problems:
         text = "; ".join(problems[:5])
         raise RestoreError(
@@ -888,15 +905,17 @@ def _try_mark_failed(app_dir, tag, reason, repo=None, incomplete=False):
     return True
 
 
+def _same_repo(marked, repo):
+    """Gilt eine Sperre für dieses Repo? Ohne Repo in der Sperre gilt sie für jedes."""
+    return marked is None or marked.casefold() == repo.casefold()
+
+
 def skipped_tag(failed, repo):
     """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes).
 
     GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung.
     """
-    marked = failed.get("repo")
-    if marked is None or marked.casefold() == repo.casefold():
-        return failed.get("tag")
-    return None
+    return failed.get("tag") if _same_repo(failed.get("repo"), repo) else None
 
 
 def _marker_keep(marker):
@@ -985,9 +1004,7 @@ class UpdateWatcher:
         self._rollback_half = (
             False  # Rückfall unvollständig: das Programm ist halb alt, halb neu
         )
-        self._skipped = (
-            set()
-        )  # gescheiterte Tags, deren Fehlmarke sich nicht schreiben ließ
+        self._skipped = set()  # (Repo, Tag) gescheiterter Releases, deren Fehlmarke sich nicht schreiben ließ
         self._rollback_retry_at = float(
             "-inf"
         )  # monotone Zeit, vor der kein Rückfall folgt
@@ -1193,7 +1210,7 @@ class UpdateWatcher:
             if time.monotonic() < self._rollback_retry_at:
                 return "rollback_failed"
             try:
-                restore(self.app_dir, state_dir, _keep_names(self.keep))
+                leftovers = restore(self.app_dir, state_dir, _keep_names(self.keep))
             except (UpdateError, OSError) as exc:
                 LOG.exception("Rückweg des gescheiterten Updates nicht möglich")
                 self._rollback_error = str(exc)
@@ -1203,12 +1220,20 @@ class UpdateWatcher:
             self._rollback_error = None
             self._rollback_half = False
             failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
-            if failed.get("incomplete"):  # das Programm ist wieder vollständig
-                tag = failed.get("tag", "?")
-                if not _try_mark_failed(
-                    self.app_dir, tag, failed.get("reason", ""), failed.get("repo")
-                ):
-                    self._skipped.add(tag)  # nicht erneut laden, bis die Marke stimmt
+            reason = failed.get("reason", "")
+            if leftovers:
+                names = ", ".join(leftovers[:5])
+                text = f"Reste der neuen Fassung bleiben liegen: {names}"
+                reason = f"{reason}; {text}" if reason else text
+            if failed and (failed.get("incomplete") or leftovers):
+                # incomplete: das Programm ist wieder vollständig, die Marke sagt es auch
+                tag, repo = failed.get("tag", "?"), failed.get("repo")
+                if not _try_mark_failed(self.app_dir, tag, reason, repo):
+                    self._skipped.add(
+                        (repo, tag)
+                    )  # nicht erneut laden, bis die Marke stimmt
+            elif leftovers:
+                LOG.warning("Rückweg beendet, Reste der neuen Fassung: %s", reason)
             self.restart()
             return "rolled_back"
         finally:
@@ -1334,7 +1359,8 @@ class UpdateWatcher:
             self._releases,
             VERSION,
             cfg.get("rc"),
-            skip=self._skipped | {skipped_tag(failed, repo)},
+            skip={t for r, t in self._skipped if _same_repo(r, repo)}
+            | {skipped_tag(failed, repo)},
         )
         self.state["latest"] = release["tag_name"] if release else None
         # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
@@ -1375,7 +1401,7 @@ class UpdateWatcher:
             if (
                 not marked
             ):  # nicht im nächsten Takt dasselbe Release laden: bis zum Neustart merken
-                self._skipped.add(tag)
+                self._skipped.add((repo, tag))
             if isinstance(
                 exc, RestoreError
             ):  # kein Rückfallpfad über die Marke: Warnung zeigen
