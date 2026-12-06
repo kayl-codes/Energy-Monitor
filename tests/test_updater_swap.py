@@ -558,7 +558,29 @@ class RollbackFailureTest(SwapTestCase):
             stuck(self.path("extras")),
             self.assertLogs("energie", "WARNING"),
             self.assertRaisesRegex(
-                updater.InstallError, "Reste der neuen Fassung bleiben liegen: extras"
+                updater.InstallError,
+                "Dateien ließen sich nicht ersetzen: .*; Reste der neuen Fassung bleiben liegen: extras",
+            ),
+        ):
+            install(archive, self.app, NEW_TAG)
+        self.assert_program_and_data()
+
+    def test_leftovers_are_named_when_the_update_marker_cannot_be_written(self):
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == MARKER_FILE:
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        archive = self.archive(base.program("0.9.1", {"extras/x.txt": "X"}))
+        with (
+            mock.patch.object(updater, "write_json", write),
+            stuck(self.path("extras")),
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(
+                updater.InstallError,
+                "Update-Marke nicht schreibbar: .*; Reste der neuen Fassung bleiben liegen: extras",
             ),
         ):
             install(archive, self.app, NEW_TAG)

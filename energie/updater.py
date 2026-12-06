@@ -658,9 +658,8 @@ def swap(app_dir, tree, state_dir, keep=()):
                 f"Dateien ließen sich nicht ersetzen, der Rückweg ist unvollständig: {back.problems}",
                 back.problems,
             ) from back
-        if (
-            leftovers
-        ):  # die alte Fassung ist ganz, Reste der neuen sind trotzdem zu melden
+        # die alte Fassung ist ganz, Reste der neuen sind trotzdem zu melden
+        if leftovers:
             names = ", ".join(leftovers[:5])
             raise InstallError(
                 f"Dateien ließen sich nicht ersetzen: {exc}; Reste der neuen Fassung bleiben liegen: {names}"
