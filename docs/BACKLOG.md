@@ -65,4 +65,7 @@ Geprüft gegen den Code am 02.12.2026.
     schon im Backup, und beim Start läuft kein Code, der es zurückholt. Ideen: `app.py` als
     letzten Eintrag aus dem Programmordner nehmen und als ersten zurückbringen, oder ein
     kleiner Starter, der vor dem Import einen unfertigen Tausch zurückspielt. Zuerst prüfen,
-    ob der Aufwand für den Fall gerechtfertigt ist.
+    ob der Aufwand für den Fall gerechtfertigt ist. Gleiche Klasse: Absturz zwischen dem
+    Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke; der Start erkennt den
+    fertigen Tausch dann ohne Marke als unterbrochen und räumt ihn auf, der Update-Versuch
+    geht verloren, aber kein Programm und keine Daten.

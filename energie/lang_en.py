@@ -348,6 +348,9 @@ EN = {
     ),
     "Auto-Update funktioniert nicht: {}": "Auto-update does not work: {}",
     "Neue Version antwortet nicht": "New version does not respond",
+    "{}; Reste der neuen Fassung bleiben liegen: {}": (
+        "{}; leftovers of the new version stay in place: {}"
+    ),
     "Geschützte Pfade nicht bestimmbar: {}": "Protected paths cannot be determined: {}",
     "Ein Datenpfad liegt im Ordner {} des Updaters, der beim Update geleert wird": (
         "A data path lies in the updater folder {}, which is emptied during the update"

@@ -157,14 +157,18 @@ def version_key(tag):
 
 
 def pick_release(releases, current, allow_rc, skip=None):
-    """Neuestes passendes Release, das neuer als `current` ist; sonst None."""
+    """Neuestes passendes Release, das neuer als `current` ist; sonst None.
+
+    `skip`: ein gesperrter Tag oder eine Menge davon.
+    """
+    skipped = {skip} if isinstance(skip, str) else set(skip or ())
     best, best_key = None, version_key(current)
     if best_key is None:
         return None
     for release in releases or []:
         tag = release.get("tag_name")
         key = version_key(tag)
-        if key is None or release.get("draft") or tag == skip:
+        if key is None or release.get("draft") or tag in skipped:
             continue
         if (release.get("prerelease") or key[3] == 0) and not allow_rc:
             continue
@@ -432,8 +436,9 @@ def _forget_swap(state_dir):
 
 
 def _program_intact(app_dir):
-    return os.path.isfile(os.path.join(app_dir, APP_FILE)) and os.path.isdir(
-        os.path.join(app_dir, "energie")
+    """Startdatei, Programmpaket und Oberfläche sind da (ohne eines davon startet nichts brauchbar)."""
+    return os.path.isfile(os.path.join(app_dir, APP_FILE)) and all(
+        os.path.isdir(os.path.join(app_dir, name)) for name in ("energie", "static")
     )
 
 
@@ -449,6 +454,8 @@ def _plain_names(value):
         and os.path.basename(n) == n
         and "/" not in n
         and "\\" not in n
+        and "\0" not in n
+        and not os.path.splitdrive(n)[0]
     ]
 
 
@@ -472,7 +479,55 @@ def _move(src, dst):
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
-        shutil.move(src, dst)
+        _copy_across(src, dst)
+
+
+def _hidden_sibling(path, kind):
+    """Versteckter Name neben `path`: Einträge mit Punkt tauscht und sichert das Update nie."""
+    head, tail = os.path.split(path)
+    return os.path.join(head, f".{kind}-{time.time_ns()}-{tail}")
+
+
+def _remove_quietly(path):
+    """Hilfsdatei wegräumen; was bleibt, steht im Log (es trägt einen versteckten Namen)."""
+    if not os.path.lexists(path):
+        return
+    try:
+        _remove(path)
+    except OSError as exc:
+        LOG.warning("Hilfseintrag %s bleibt liegen: %s", path, exc)
+
+
+def _discard(path):
+    """Eintrag atomar aus dem Weg räumen: umbenennen, den Rest nur noch versuchen zu löschen."""
+    gone = _hidden_sibling(path, "gone")
+    os.rename(path, gone)
+    _remove_quietly(gone)
+
+
+def _copy_across(src, dst):
+    """Über eine Laufwerksgrenze: erst ganz neben das Ziel kopieren, dann umbenennen.
+
+    Scheitert das Kopieren, bleibt am Ziel nichts Halbes zurück und die Quelle unberührt.
+    Danach wird die Quelle atomar weggeräumt; geht das nicht, wird das Ziel wieder frei
+    gemacht, die Quelle bleibt ganz (nie eine halb gelöschte Quelle neben einem vollen Ziel).
+    """
+    part = _hidden_sibling(dst, "part")
+    try:
+        if os.path.isdir(src) and not os.path.islink(src):
+            shutil.copytree(src, part, symlinks=True)
+        else:
+            shutil.copy2(src, part, follow_symlinks=False)
+        os.rename(part, dst)
+    except BaseException:
+        _remove_quietly(part)
+        raise
+    try:
+        _discard(src)
+    except OSError:
+        with contextlib.suppress(OSError):
+            _discard(dst)
+        raise
 
 
 def _set_aside(backup):
@@ -487,31 +542,34 @@ def _settle_backup(app_dir, state_dir, keep):
 
     Ein Rest eines unterbrochenen oder gescheiterten Tauschs (Tauschmarke nicht „done“, auch eine
     unlesbare, oder das Programm fehlt) wird zurückgespielt, das ist die Selbstheilung. Schlägt
-    das fehl, bricht das Update ab (`RestoreError`), das Backup bleibt. Nur das Backup einer
-    bestätigten Version, bei der das Programm vollständig ist, wird ersetzt.
+    das fehl, bricht das Update ab (`RestoreError`), das Backup bleibt. Auch ein fertiger Tausch
+    ohne Update-Marke gilt als unterbrochen: Der Prozess endete zwischen Tausch und Marke, die
+    neue Fassung wurde nie bestätigt (`_confirm` löscht die Tauschmarke vor der Update-Marke).
+
+    True, wenn nur noch die Vorgängerfassung einer bestätigten Version im Backup liegt: Der
+    Aufrufer löscht sie erst, wenn die Vorprüfung des neuen Tauschs bestanden ist.
     """
     backup = os.path.join(state_dir, BACKUP_DIR)
     if not (os.path.isdir(backup) and os.listdir(backup)):
-        return
+        return False
     state = _swap_state(state_dir)
-    interrupted = state is not None and state != SWAP_DONE
+    has_marker = os.path.isfile(os.path.join(state_dir, MARKER_FILE))
+    interrupted = state is not None and (state != SWAP_DONE or not has_marker)
     if interrupted or not _program_intact(app_dir):
         LOG.warning("Rest eines gescheiterten Dateitauschs gefunden, spiele ihn zurück")
         restore(app_dir, state_dir, keep)
         if os.listdir(backup):  # Daten, die schon neu angelegt waren: nicht löschen
             _set_aside(backup)
-        return
-    if os.path.isfile(os.path.join(state_dir, MARKER_FILE)):
+        return False
+    if has_marker:
         raise UpdateError(
             "Die zuletzt eingespielte Version ist noch nicht bestätigt, "
             "ihre Vorgängerfassung bleibt gesichert"
         )
     if any(_kept(name, keep) for name in os.listdir(backup)):
         _set_aside(backup)  # Datenbank im Backup (Rest von 0.9.1-rc1): nie löschen
-        return
-    # Die Vorgängerfassung einer bestätigten Version, das Programm ist vollständig. Schlägt das
-    # Löschen fehl, bricht das Update ab; ein halb gelöschtes Backup ist hier unkritisch.
-    shutil.rmtree(backup)
+        return False
+    return True
 
 
 def _blocked_dir(path):
@@ -551,10 +609,14 @@ def _prepare_swap(app_dir, tree, state_dir, keep):
     """Backup klären, Plan machen, Rechte prüfen; verändert noch nichts am Programm."""
     backup = os.path.join(state_dir, BACKUP_DIR)
     try:
-        _settle_backup(app_dir, state_dir, keep)
+        replaceable = _settle_backup(app_dir, state_dir, keep)
         names_in = sorted(_managed(tree, keep))
         names_out = sorted((set(names_in) | PROGRAM_NAMES) & _managed(app_dir, keep))
         _preflight(app_dir, names_out)
+        if replaceable:
+            # Erst jetzt, nach bestandener Vorprüfung: scheitert sie, bleibt das Backup stehen.
+            # Schlägt das Löschen fehl, bricht das Update ab; ein halbes Backup ist unkritisch.
+            shutil.rmtree(backup)
         os.makedirs(backup, exist_ok=True)
     except OSError as exc:
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc
@@ -627,12 +689,18 @@ def _put_back(app_dir, backup, aside_dir, name, keep, problems):
         _move(os.path.join(backup, name), target)
     except OSError as exc:
         problems.append(f"{name}: {exc}")
-        if aside:
+        if aside and not os.path.lexists(target):
             _undo_aside(aside, target)
 
 
 def _drop_new_only(app_dir, plan, keep):
-    """Dateien entfernen, die erst die neue Fassung mitbrachte (es gab sie vorher nicht)."""
+    """Dateien entfernen, die erst die neue Fassung mitbrachte (es gab sie vorher nicht).
+
+    Gibt die Namen zurück, die sich nicht entfernen ließen. Die alte Fassung ist dann trotzdem
+    vollständig; ein Rest nur der neuen Fassung hält den Rückfall nicht auf (sonst bliebe er
+    für immer „unvollständig“), er wird gemeldet.
+    """
+    leftovers = []
     added = set(_plain_names(plan.get("in"))) - set(_plain_names(plan.get("out")))
     for name in sorted(added):
         target = os.path.join(app_dir, name)
@@ -642,6 +710,8 @@ def _drop_new_only(app_dir, plan, keep):
             _remove(target)
         except OSError as exc:
             LOG.warning("Rückfall: %s der neuen Fassung bleibt liegen: %s", name, exc)
+            leftovers.append(name)
+    return leftovers
 
 
 def _clear_aside(app_dir, aside_dir):
@@ -692,7 +762,8 @@ def restore(app_dir, state_dir, keep=()):
     Arbeitet Eintrag für Eintrag. Ein Eintrag der neuen Fassung wird erst beiseitegelegt und nur
     verworfen, wenn die alte aus dem Backup an ihrem Platz liegt; das Backup wird nie gelöscht.
     Was nicht gelingt, sammelt sich und kommt am Ende als `RestoreError`: Das Backup und die
-    Tauschmarke (Stand „restoring“) bleiben, ein späterer Versuch macht weiter.
+    Tauschmarke (Stand „restoring“) bleiben, ein späterer Versuch macht weiter. Gibt die Namen
+    zurück, die von der neuen Fassung liegen blieben (die alte ist dann vollständig zurück).
     """
     backup = os.path.join(state_dir, BACKUP_DIR)
     if not os.path.isdir(backup):
@@ -704,10 +775,12 @@ def restore(app_dir, state_dir, keep=()):
     try:
         aside_dir = tempfile.mkdtemp(prefix="discard-", dir=state_dir)
         for name in sorted(os.listdir(backup)):
-            _put_back(app_dir, backup, aside_dir, name, keep, problems)
+            if not name.startswith("."):  # Hilfseinträge von `_copy_across`
+                _put_back(app_dir, backup, aside_dir, name, keep, problems)
     except OSError as exc:
         problems.append(str(exc))
-    _drop_new_only(app_dir, plan, keep)
+    # Solange die alte Fassung nicht ganz zurück ist, braucht das Programm die neuen Einträge
+    leftovers = [] if problems else _drop_new_only(app_dir, plan, keep)
     if aside_dir:
         _clear_aside(app_dir, aside_dir)
     if problems:
@@ -719,6 +792,7 @@ def restore(app_dir, state_dir, keep=()):
     # alles Alte ist zurück: Reste früherer Versuche sind Ballast
     _sweep_discards(state_dir)
     _forget_swap(state_dir)
+    return leftovers
 
 
 def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()):
@@ -798,11 +872,16 @@ def mark_failed(app_dir, tag, reason, repo=None, incomplete=False):
 
 
 def _try_mark_failed(app_dir, tag, reason, repo=None, incomplete=False):
-    """`mark_failed` ohne Ausnahme: Der Aufrufer hat einen wichtigeren Fehler zu melden."""
+    """`mark_failed` ohne Ausnahme: Der Aufrufer hat einen wichtigeren Fehler zu melden.
+
+    True, wenn die Marke geschrieben wurde.
+    """
     try:
         mark_failed(app_dir, tag, reason, repo, incomplete)
     except OSError:
         LOG.exception("Fehlmarke ließ sich nicht schreiben")
+        return False
+    return True
 
 
 def skipped_tag(failed, repo):
@@ -835,7 +914,10 @@ def _marker_keep(marker):
 def rollback(app_dir, reason):
     """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
     marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
-    restore(app_dir, os.path.join(app_dir, STATE_DIR), _marker_keep(marker))
+    leftovers = restore(app_dir, os.path.join(app_dir, STATE_DIR), _marker_keep(marker))
+    if leftovers:
+        names = ", ".join(leftovers[:5])
+        reason = f"{reason}; Reste der neuen Fassung bleiben liegen: {names}"
     # Ab hier ist die alte Fassung wieder da: Fehler hier dürfen den Rückfall nicht abbrechen
     _try_mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
     try:
@@ -895,7 +977,13 @@ class UpdateWatcher:
         self._last_run = float("-inf")  # monotone Zeit der letzten Release-Abfrage
         self._errors = 0
         self._unhealthy = 0
-        self._rollback_error = None
+        self._rollback_error = None  # Text für die Warnung
+        self._rollback_half = (
+            False  # Rückfall unvollständig: das Programm ist halb alt, halb neu
+        )
+        self._skipped = (
+            set()
+        )  # gescheiterte Tags, deren Fehlmarke sich nicht schreiben ließ
         self._rollback_retry_at = float(
             "-inf"
         )  # monotone Zeit, vor der kein Rückfall folgt
@@ -1013,6 +1101,9 @@ class UpdateWatcher:
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
         if read_json(_state_path(self.app_dir, MARKER_FILE)):
             return self._confirm_or_roll_back()
+        state_dir = os.path.join(self.app_dir, STATE_DIR)
+        if _swap_state(state_dir) == SWAP_RESTORING:
+            return self._finish_restore(state_dir)
         revision, cfg = self._snapshot()
         if not cfg.get("enabled"):
             return None
@@ -1028,11 +1119,33 @@ class UpdateWatcher:
         return interval
 
     def _confirm_or_roll_back(self):
+        """Neue Fassung bestätigen oder zurücknehmen; nie gleichzeitig mit einem Update (`run`)."""
+        if not self._lock.acquire(blocking=False):
+            return "busy"  # eine Prüfung oder Installation läuft: der nächste Takt versucht es neu
+        try:
+            return self._confirm_or_roll_back_locked()
+        finally:
+            self._lock.release()
+
+    def _rollback_unfinished(self, state_dir):
+        """True, wenn ein Rückfall begonnen, aber nicht fertig wurde (das Programm ist halb alt).
+
+        Drei Quellen, weil jede einzeln ausfallen kann: der Merker des Wächters, die Tauschmarke
+        (überlebt den Neustart) und die Fehlmarke dieser Fassung mit „incomplete“.
+        """
+        if self._rollback_half:
+            return True
+        if _swap_state(state_dir) == SWAP_RESTORING:
+            return True
+        marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
+        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        return bool(failed.get("incomplete")) and failed.get("tag") == marker.get("to")
+
+    def _confirm_or_roll_back_locked(self):
         # Ein unfertiger Rückfall lässt das Programm halb alt, halb neu: nicht bestätigen, sondern
-        # wiederholen. Gemerkt wird er im Wächter (Fehler vor der Tauschmarke) und in der
-        # Tauschmarke (überlebt den Neustart, auch ein Rückfall aus dem Start).
+        # wiederholen.
         state_dir = os.path.join(self.app_dir, STATE_DIR)
-        if self._rollback_error is None and _swap_state(state_dir) != SWAP_RESTORING:
+        if not self._rollback_unfinished(state_dir):
             if self.health():
                 self._unhealthy = 0
                 self._confirm()
@@ -1047,21 +1160,75 @@ class UpdateWatcher:
         except (UpdateError, OSError) as exc:
             # nicht im Minutentakt wiederholen; das Backup bleibt, der nächste Versuch macht weiter
             LOG.exception("Rückfall auf die alte Version nicht möglich")
+            self._rollback_half = isinstance(exc, RestoreError)
+            if self._rollback_half:  # auch dauerhaft merken, nicht nur im Wächter
+                marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
+                _try_mark_failed(
+                    self.app_dir,
+                    marker.get("to", "?"),
+                    str(exc),
+                    marker.get("repo"),
+                    True,
+                )
             self._rollback_error = str(exc)
             self._rollback_retry_at = time.monotonic() + ROLLBACK_RETRY_S
             return "rollback_failed"
         self._rollback_error = None
+        self._rollback_half = False
         self.restart()
         return "rolled_back"
 
+    def _finish_restore(self, state_dir):
+        """Rückweg eines gescheiterten Tauschs zu Ende bringen (Tauschmarke „restoring“, keine
+        Update-Marke): Das Programm ist halb alt, halb neu, und kein Update steht an."""
+        if not self._lock.acquire(blocking=False):
+            return "busy"
+        try:
+            if not os.path.isdir(os.path.join(state_dir, BACKUP_DIR)):
+                _forget_swap(
+                    state_dir
+                )  # nichts zurückzuspielen: die Marke ist veraltet
+                return None
+            if time.monotonic() < self._rollback_retry_at:
+                return "rollback_failed"
+            try:
+                restore(self.app_dir, state_dir, _keep_names(self.keep))
+            except (UpdateError, OSError) as exc:
+                LOG.exception("Rückweg des gescheiterten Updates nicht möglich")
+                self._rollback_error = str(exc)
+                self._rollback_half = isinstance(exc, RestoreError)
+                self._rollback_retry_at = time.monotonic() + ROLLBACK_RETRY_S
+                return "rollback_failed"
+            self._rollback_error = None
+            self._rollback_half = False
+            failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+            if failed.get("incomplete"):  # das Programm ist wieder vollständig
+                _try_mark_failed(
+                    self.app_dir,
+                    failed.get("tag", "?"),
+                    failed.get("reason", ""),
+                    failed.get("repo"),
+                )
+            self.restart()
+            return "rolled_back"
+        finally:
+            self._lock.release()
+
     def _confirm(self):
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
-        os.remove(_state_path(self.app_dir, MARKER_FILE))
+        state_dir = os.path.join(self.app_dir, STATE_DIR)
+        # Die Tauschmarke zuerst: Bricht es danach ab, bleibt die Update-Marke und der nächste
+        # Takt bestätigt erneut. Umgekehrt (nur „done“ ohne Update-Marke) gälte die Fassung
+        # als unterbrochen und würde beim nächsten Update zurückgespielt.
+        # (auch eine unlesbare: sonst gälte die bestätigte Fassung beim nächsten Update als
+        # unterbrochen und würde zurückgespielt)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(_swap_path(state_dir))
         if os.path.isfile(_state_path(self.app_dir, FAILED_FILE)):
             os.remove(_state_path(self.app_dir, FAILED_FILE))
-        state_dir = os.path.join(self.app_dir, STATE_DIR)
-        if _swap_state(state_dir) == SWAP_DONE:  # der Tausch ist abgeschlossen
-            _forget_swap(state_dir)
+        os.remove(_state_path(self.app_dir, MARKER_FILE))
+        self._rollback_error = None
+        self._rollback_half = False
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
 
     def run(self, force=False, snapshot=None):
@@ -1144,7 +1311,10 @@ class UpdateWatcher:
             self._releases = releases
         failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
         release = pick_release(
-            self._releases, VERSION, cfg.get("rc"), skip=skipped_tag(failed, repo)
+            self._releases,
+            VERSION,
+            cfg.get("rc"),
+            skip=self._skipped | {skipped_tag(failed, repo)},
         )
         self.state["latest"] = release["tag_name"] if release else None
         # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
@@ -1179,9 +1349,18 @@ class UpdateWatcher:
                 return
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
-            _try_mark_failed(
+            marked = _try_mark_failed(
                 self.app_dir, tag, str(exc), repo, isinstance(exc, RestoreError)
             )
+            if (
+                not marked
+            ):  # nicht im nächsten Takt dasselbe Release laden: bis zum Neustart merken
+                self._skipped.add(tag)
+            if isinstance(
+                exc, RestoreError
+            ):  # kein Rückfallpfad über die Marke: Warnung zeigen
+                self._rollback_error = str(exc)
+                self._rollback_half = True
             raise
         finally:
             if os.path.isfile(archive):
