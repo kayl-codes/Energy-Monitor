@@ -44,7 +44,16 @@ dialog.showModal = () => {
   shown = true;
 };
 
-const elements = new Map([["settings", dialog], ["settings-title", title], ...panels]);
+// Die Einstiegsknöpfe behalten ihre Klick-Handler, der Test löst sie aus (statt open() direkt zu rufen)
+const clickHandlers = {};
+const button = (id) => ({ addEventListener: (type, handler) => type === "click" && (clickHandlers[id] = handler) });
+const ENTRY_BUTTON = { setup: "open-setup", settings: "open-settings" };
+const elements = new Map([
+  ["settings", dialog],
+  ["settings-title", title],
+  ...Object.values(ENTRY_BUTTON).map((id) => [id, button(id)]),
+  ...panels,
+]);
 globalThis.document = {
   documentElement: {},
   body: { dataset: {}, classList: { remove() {} } },
@@ -78,8 +87,8 @@ for (const [role, scopes] of [["admin", ["setup", "settings"]], ["user", ["setti
       tab.selected = null;
     }
     shown = false;
-    const page = new Settings(() => {}, () => ({ label: "" }), { name: "Test", role });
-    page.open(scope);
+    new Settings(() => {}, () => ({ label: "" }), { name: "Test", role });
+    clickHandlers[ENTRY_BUTTON[scope]]();
     report[`${role}/${scope}`] = {
       shown,
       title: title.textContent,
