@@ -41,6 +41,9 @@ EN = {
     ),
     "{}: ungültige Zeichen": "{}: invalid characters",
     "{}: Text erwartet": "{}: text expected",
+    "{}: Platzhalter für Version oder Dateiliste fehlt": (
+        "{}: placeholder for version or file list missing"
+    ),
     "nicht unterstützte Kostenparameter": "unsupported cost parameters",
     "unerwartete Länge von Salz oder Prüfsumme": "unexpected length of salt or checksum",
     "Passwort": "Password",

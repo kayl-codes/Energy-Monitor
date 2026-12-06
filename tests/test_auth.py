@@ -1726,6 +1726,76 @@ class RuleTest(unittest.TestCase):
         # Schema ohne Standardport, und ein Name, der nur auf „80“ endet
         self.assertTrue(foreign("energymonitor.local:8097", "ws://boese.example"))
         self.assertTrue(foreign("energymonitor", "http://energymonitor80"))
+        # dasselbe für https und in beide Richtungen: nur „:443“ mit Doppelpunkt ist ein Port
+        self.assertTrue(foreign("energymonitor", "https://energymonitor443"))
+        self.assertTrue(foreign("energymonitor443", "https://energymonitor"))
+
+    def test_origin_behind_a_proxy_counts_the_forwarded_host(self):
+        # tailscale serve: Host kann die Adresse des Servers sein, der Name kommt mitgegeben
+        proxied = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.tail1.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(proxied | {"Origin": "https://em.tail1.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(proxied | {"Origin": "https://boese.example"})
+        )
+        # mehrere Proxys hintereinander: jeder genannte Name zählt
+        chain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "a.example, em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://a.example"})
+        )
+        self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(chain | {"Origin": "https://boese.example"})
+        )
+        # ohne beide Köpfe gibt es nichts, womit ein Origin übereinstimmen könnte
+        self.assertTrue(auth_http.foreign_origin({"Origin": "https://em.tail1.ts.net"}))
+        # nur Kommas und Leerzeichen zählen nicht als Name
+        empty = {"Host": "", "X-Forwarded-Host": " , ,"}
+        self.assertTrue(
+            auth_http.foreign_origin(empty | {"Origin": "https://em.ts.net"})
+        )
+
+    def test_http_origin_is_foreign_when_the_proxy_reports_https(self):
+        secure = {
+            "Host": "127.0.0.1:8097",
+            "X-Forwarded-Host": "em.ts.net",
+            "X-Forwarded-Proto": "https",
+        }
+        self.assertFalse(
+            auth_http.foreign_origin(secure | {"Origin": "https://em.ts.net"})
+        )
+        # dieselbe Adresse über http ist eine andere Herkunft
+        self.assertTrue(
+            auth_http.foreign_origin(secure | {"Origin": "http://em.ts.net"})
+        )
+        # ohne die Meldung des Proxys kennt der Server das Schema nicht und vergleicht es nicht
+        plain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(plain | {"Origin": "http://em.ts.net"})
+        )
+
+    def test_forwarded_host_alone_is_enough(self):
+        # der Proxy nennt den Namen, ein Host-Kopf fehlt
+        only = {"X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(only | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(only | {"Origin": "https://boese.example"})
+        )
+
+    def test_forwarded_host_ignores_case_and_default_port(self):
+        upper = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "EM.TS.NET:443"}
+        self.assertFalse(
+            auth_http.foreign_origin(upper | {"Origin": "https://em.ts.net"})
+        )
+        other_port = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net:8443"}
+        self.assertTrue(
+            auth_http.foreign_origin(other_port | {"Origin": "https://em.ts.net"})
+        )
 
 
 class HttpTest(unittest.TestCase):
@@ -2028,6 +2098,33 @@ class HttpTest(unittest.TestCase):
         self.assertIn("SameSite=Strict", cookie)
         self.assertIn(f"Max-Age={SESSION_S}", cookie)
 
+    def test_cookie_has_no_secure_flag_over_plain_http(self):
+        # sonst schickte der Browser das Cookie über http nie mit, die Anmeldung ginge verloren
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef())
+        self.assertNotIn("; Secure", cookie)
+
+    def test_cookie_is_secure_behind_an_https_proxy(self):
+        # tailscale serve: der Browser spricht https, der Proxy den Server http
+        proxied = {"X-Forwarded-Proto": "https"}
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
+        self.assertIn("; Secure", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+    def test_deleting_the_cookie_behind_an_https_proxy_stays_secure(self):
+        # ein Cookie ohne Secure kann ein Secure-Cookie nicht überschreiben (Chrome)
+        proxied = {"X-Forwarded-Proto": "https"}
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
+        _s, _a, cleared = self.call(
+            "/api/auth/logout", {}, cookie.split(";")[0], headers=proxied
+        )
+        self.assertIn("Max-Age=0; HttpOnly; SameSite=Strict; Secure", cleared)
+
+    def test_https_is_taken_from_the_first_forwarded_protocol(self):
+        self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": "HTTPS, http"}))
+        self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": " https , http"}))
+        self.assertFalse(auth_http.is_https({"X-Forwarded-Proto": "http, https"}))
+        self.assertFalse(auth_http.is_https({}))
+
     def test_every_sign_in_sets_a_cookie_that_lasts(self):
         _admin, _guest, token = self.two_accounts()
         for path, body in (
@@ -2191,6 +2288,24 @@ class HttpTest(unittest.TestCase):
                 (status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN), path
             )
         self.assertTrue(self.app.auth.setup_required())
+
+    def test_http_page_cannot_post_to_the_https_app(self):
+        # der Proxy meldet https; dieselbe Adresse über http ist eine fremde Seite
+        authority = f"127.0.0.1:{self.port}"
+        data = {"name": "x", "password": PW}
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"http://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
+        # die https-Seite derselben Adresse wird nicht als fremd abgewiesen
+        _status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"https://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertNotEqual(answer.get("error"), auth_http.FOREIGN_ORIGIN)
 
     def test_ingest_needs_its_secret_but_no_login(self):
         status, answer, _c = self.call(

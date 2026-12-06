@@ -29,6 +29,16 @@
     Auswertungen, können exportieren und ihr Passwort ändern, aber nichts einstellen.
     Zum Schutz der Anmeldung lässt sich die Seite nicht in andere Seiten einbetten (iframe).</p>
 
+  <h3>Als App aufs Handy</h3>
+  <p>Über https legst du die Seite als App auf den Startbildschirm (iPhone: Safari → Teilen →
+    „Zum Home-Bildschirm“). Die App hält ihre Oberfläche auf dem Handy, beim Öffnen kommen die
+    Daten vom Server. Außerdem fragt sie beim Öffnen und beim Zurückholen aus dem Hintergrund nach,
+    ob es eine neue Oberfläche gibt (so erfährt sie von einem Update). Für https und den Zugriff
+    von unterwegs eignet sich Tailscale: auf dem
+    Server <code>tailscale serve --bg 8097</code>, auf dem Handy die Tailscale-App; die Schritte
+    stehen im README. Über http geht die Seite wie gewohnt, wird aber nicht auf dem Handy
+    gespeichert.</p>
+
   <h3>Einrichten: die Reihenfolge</h3>
   <ol>
     <li><b>Konnektoren</b> (Einstellungen → Konnektoren), nur wenn Werte nicht von Home Assistant

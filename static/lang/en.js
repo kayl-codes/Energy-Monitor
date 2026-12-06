@@ -30,6 +30,7 @@ export default {
   "Passwort setzen und anmelden": "Set password and log in",
   "Zurück zur Anmeldung": "Back to login",
   "Erneut versuchen": "Try again",
+  "Unterwegs braucht das Handy eine Verbindung ins Heimnetz, zum Beispiel Tailscale.": "On the road, the phone needs a connection to the home network, for example Tailscale.",
   "Zeitraum": "Period",
   "Heute": "Today",
   "Tag": "Day",

@@ -75,17 +75,30 @@ def _authority(text, scheme):
 
 
 def foreign_origin(headers):
-    """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt."""
+    """True, wenn der Browser die Anfrage von einer anderen Seite aus schickt.
+
+    Hinter einem Proxy (z. B. `tailscale serve`) kann der Host-Kopf die Adresse des Servers
+    tragen; dann zählt der Name, den der Proxy in X-Forwarded-Host mitgibt. Eine fremde Seite
+    kann diesen Kopf nicht setzen: der Browser verlangt dafür eine CORS-Vorabfrage, die der
+    Server nicht beantwortet. Meldet der Proxy https, gilt auch nur ein https-Origin; sonst kennt
+    der Server das Schema des Browsers nicht und vergleicht nur Rechner und Port.
+    """
     origin = headers.get("Origin")
     if not origin:
         return False
+    # mehrere Proxys hintereinander tragen eine Liste ein
+    forwarded = headers.get("X-Forwarded-Host", "").split(",")
+    own = {headers.get("Host", ""), *(name.strip() for name in forwarded)} - {""}
     try:
         parts = urlparse(origin)
-        host = headers.get("Host", "")
         # ohne Host oder ohne Rechner im Origin („null“) gibt es nichts zu vergleichen
-        if not host or not parts.netloc:
+        if not own or not parts.netloc:
             return True
-        return _authority(parts.netloc, parts.scheme) != _authority(host, parts.scheme)
+        # meldet der Proxy https, kann nur eine https-Seite dieselbe Herkunft sein
+        if is_https(headers) and parts.scheme != "https":
+            return True
+        mine = {_authority(name, parts.scheme) for name in own}
+        return _authority(parts.netloc, parts.scheme) not in mine
     except ValueError:  # etwa „http://[“: unlesbar, also nicht von dieser Seite
         return True
 
@@ -106,13 +119,24 @@ def read_session(headers, port):
     return None
 
 
-def session_cookie(port, session):
-    """Set-Cookie-Wert; leere Sitzung löscht das Cookie."""
+def is_https(headers):
+    """True, wenn ein Proxy meldet, dass der Browser per https verbunden ist."""
+    first = headers.get("X-Forwarded-Proto", "").split(",")[0]
+    return first.strip().lower() == "https"
+
+
+def session_cookie(port, session, secure=False):
+    """Set-Cookie-Wert; leere Sitzung löscht das Cookie.
+
+    `secure`: Der Browser schickt das Cookie nur über https mit. Der Server selbst spricht nur
+    http; hinter einem Proxy mit https (z. B. `tailscale serve`) setzt der Aufrufer es nach
+    `is_https`.
+    """
     age = SESSION_S if session else 0
-    return (
-        f"{cookie_name(port)}={session or ''}; Path=/; Max-Age={age}; "
-        "HttpOnly; SameSite=Strict"
-    )  # NOSONAR S2092: ohne Secure, der Server spricht nur http im lokalen Netz
+    flags = "HttpOnly; SameSite=Strict"  # NOSONAR S2092: Secure nur hinter https-Proxy
+    if secure:
+        flags += "; Secure"
+    return f"{cookie_name(port)}={session or ''}; Path=/; Max-Age={age}; {flags}"
 
 
 class AuthApi:

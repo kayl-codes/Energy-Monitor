@@ -21,9 +21,18 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   Berichte und CSV-Export. Die Sprache gilt für den ganzen Server und wird unter
   Einstellungen → System gewählt (Standard Deutsch). Texte stehen in `energie/lang_en.py` und
   `static/lang/en.js`, die englische Hilfe in `static/help.en.html`.
+- Web-App fürs Handy: Über https (z. B. mit `tailscale serve`) lässt sich die Seite als App auf den
+  Startbildschirm legen. Ein Service Worker hält die Oberfläche auf dem Gerät, danach gehen nur
+  noch Daten übers Netz; nach einem Server-Update lädt die App die neue Oberfläche von selbst.
 
 ### Changed
 
+- Statische Dateien tragen einen ETag: Der Browser fragt nur nach, ob sich eine Datei geändert
+  hat, statt sie bei jedem Aufruf neu zu laden.
+- Hinter einem Proxy zählt für die Prüfung auf fremde Seiten auch `X-Forwarded-Host`.
+- Meldet ein Proxy `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure`.
+- Während eines Updates antworten Oberfläche und Service Worker mit „503, gleich noch einmal“
+  statt „404“ oder „500“; Version und ETag der Oberfläche richten sich nach dem Inhalt der Dateien.
 - Sichtbarer Produktname ist „Energy Monitor“.
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.

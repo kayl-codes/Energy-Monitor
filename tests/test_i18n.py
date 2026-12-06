@@ -450,6 +450,14 @@ NOT_SHOWN = {
     "März",
     "Englischer Katalog nicht ladbar, die Oberfläche bleibt deutsch",
     "Sprache lässt sich in diesem Browser nicht merken",
+    # Warnungen der Web-App in der Konsole; der Service Worker kennt den Katalog der Seite nicht
+    "Web-App: Service Worker nicht angemeldet",
+    "Web-App: Speicher nicht aufzählbar",
+    "Web-App: Speicher nicht lesbar",
+    "Web-App: halber Speicher nicht gelöscht",
+    "Web-App: keine Update-Prüfung",
+    "Web-App: neue Oberfläche nicht installiert",
+    "Web-App: nicht gespeichert",
 }
 
 
