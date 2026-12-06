@@ -945,7 +945,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         with (
             mock.patch(
                 "energie.updater.fetch_releases",
-                lambda *_a, **_k: (releases, "etag-2"),
+                return_value=(releases, "etag-2"),
             ),
             self.failing_swap(),
             mock.patch(
@@ -1035,9 +1035,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertFalse(self.watcher._rollback_half)
         self.assertIsNone(self.watcher._rollback_error)
         newer = [base.release("v0.9.2")]
-        with mock.patch(
-            "energie.updater.fetch_releases", lambda *_a, **_k: (newer, "e")
-        ):
+        with mock.patch("energie.updater.fetch_releases", return_value=(newer, "e")):
             self.watcher._last_run = float("-inf")
             self.watcher.tick()
         self.assertEqual(self.download_calls[-1], "v0.9.2")
@@ -1049,9 +1047,7 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.watcher.tick()
         self.assertTrue(self.watcher._rollback_half)
         newer = [base.release("v0.9.2")]
-        with mock.patch(
-            "energie.updater.fetch_releases", lambda *_a, **_k: (newer, "e")
-        ):
+        with mock.patch("energie.updater.fetch_releases", return_value=(newer, "e")):
             self.watcher.run(
                 force=True
             )  # das Hindernis ist weg: der Rückweg gelingt zuerst
