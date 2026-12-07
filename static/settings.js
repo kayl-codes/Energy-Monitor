@@ -627,6 +627,7 @@ export class Settings {
 
   // eigener Weg neben showSystem: Das Speichern der anderen Felder lässt den Schalter stehen
   showProxy(cfg) {
+    if (this.savingProxy) return; // das laufende Speichern zeigt den Stand und gibt frei
     $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
     $("proxy-fields").disabled = false;
   }
@@ -643,6 +644,8 @@ export class Settings {
       this.showUpdate(await api("/api/update"));
     } catch (err) {
       setMsg($("system-msg"), err.message, true);
+      // der gesperrte Schalter braucht seine eigene Erklärung
+      if ($("proxy-fields").disabled) setMsg($("proxy-msg"), err.message, true);
     }
   }
 
@@ -721,6 +724,7 @@ export class Settings {
     ev.preventDefault();
     const box = $("proxy-form").trust_proxy;
     const fields = $("proxy-fields");
+    this.savingProxy = true;
     fields.disabled = true;
     setMsg($("proxy-msg"), "");
     try {
@@ -731,6 +735,7 @@ export class Settings {
     } catch (err) {
       setMsg($("proxy-msg"), err.message, true);
     } finally {
+      this.savingProxy = false;
       fields.disabled = false;
     }
   }

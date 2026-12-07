@@ -1003,9 +1003,17 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertTrue(proxy["lockedAfterFailedLoad"])
         self.assertEqual(proxy["loaded"], [True, False])  # angehakt und bedienbar
         self.assertEqual(
-            proxy["sent"], [{"trust_proxy": on} for on in (False, False, True, True)]
+            proxy["sent"],
+            [{"trust_proxy": on} for on in (False, False, False, True, True)],
         )
-        self.assertEqual(proxy["lockedDuring"], [True, True, True, True])
+        self.assertEqual(proxy["lockedDuring"], [True] * 5)
+        self.assertEqual(proxy["messageDuring"], [""] * 5)  # keine alte Meldung
+        self.assertEqual(proxy["loadError"], "kaputt")
+        self.assertFalse(proxy["lockedWithoutBackup"])
+        self.assertEqual(proxy["afterSave"], ["Gespeichert.", False])
+        self.assertEqual(proxy["messageAfterReload"], "")
+        self.assertEqual(proxy["reopenedWhileSaving"], [False, True])
+        self.assertEqual(proxy["saveError"], "kaputt")
         self.assertTrue(proxy["keptAfterSystemSave"])
         self.assertEqual(proxy["afterFailure"], [True, False])  # wieder bedienbar
         self.assertFalse(proxy["followsServer"])

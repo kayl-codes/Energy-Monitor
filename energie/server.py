@@ -164,7 +164,11 @@ def _stored_trust_proxy(store, configured):
         return configured
     if raw not in ("true", "false"):
         # kein Rückfall auf die Datei: sie könnte "ein" sagen, obwohl ausgeschaltet wurde
-        LOG.warning("Gespeicherter Proxy-Schalter ist unlesbar, er gilt als aus")
+        LOG.warning(
+            "Gespeicherter Proxy-Schalter ist unlesbar (%.32r), er gilt als aus; "
+            "im Reiter System neu speichern",
+            raw,
+        )
         return False
     enabled = raw == "true"
     if enabled != configured:

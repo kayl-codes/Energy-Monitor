@@ -2406,6 +2406,16 @@ class HttpTest(unittest.TestCase):
                 app = App(self.app.store, self.app.collector, cfg)
             self.assertFalse(app.trust_proxy, broken)
 
+    def test_start_names_a_switch_that_overrules_the_config(self):
+        self.app.save_system({"trust_proxy": False})
+        cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
+        cfg |= {"source": "push", "trust_proxy": True}
+        with self.assertLogs("energie", "INFO") as logged:
+            App(self.app.store, self.app.collector, cfg)
+        self.assertIn("nicht config.json", "\n".join(logged.output))
+        with self.assertNoLogs("energie", "INFO"):
+            App(self.app.store, self.app.collector, cfg | {"trust_proxy": False})
+
     def test_proxy_switch_takes_only_true_or_false(self):
         admin, _ = self.signed_in("/api/auth/setup", self.chef())
         for bad in ("true", "false", 1, 0, None):
