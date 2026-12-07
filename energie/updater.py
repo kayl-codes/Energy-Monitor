@@ -1126,7 +1126,9 @@ def rollback(app_dir, reason, marker):
         ended = False
     else:
         _STUCK_MARKERS.pop(marker_path, None)
-    LOG.error("Update auf %s zurückgenommen: %s", tag, reason)
+    # `tag` stammt aus der Marke (Datei): keine Zeilenumbrüche ins Log lassen
+    shown = tag.replace("\r", " ").replace("\n", " ")
+    LOG.error("Update auf %s zurückgenommen: %s", shown, reason)
     return ended
 
 

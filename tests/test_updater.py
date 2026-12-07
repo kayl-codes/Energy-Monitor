@@ -796,6 +796,21 @@ class RollbackTest(TempDirTest):
             "0.9.0", self.read("energie/about.py")
         )  # der Rückfall selbst gelang
 
+    def test_rollback_log_line_has_no_line_breaks_from_the_marker(self):
+        self.installed()
+        write_json(
+            self.pending(), {**read_json(self.pending()), "to": "v1\nFAKE entry"}
+        )
+        with self.assertLogs(updater.LOG, "ERROR") as logs:
+            for _ in range(3):
+                startup_guard(self.app)
+        lines = [
+            r.getMessage() for r in logs.records if "zurückgenommen" in r.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("\n", lines[0])
+        self.assertIn("v1 FAKE entry", lines[0])
+
     def test_marker_fields_of_the_wrong_type_do_not_reach_the_failed_marker(self):
         self.installed()
         write_json(
