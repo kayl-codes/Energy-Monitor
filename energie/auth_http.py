@@ -8,6 +8,7 @@ Eine neue Route ist damit ohne weiteres Zutun geschützt.
 import functools
 import ipaddress
 import logging
+import threading
 from urllib.parse import urlparse
 
 from . import i18n
@@ -139,6 +140,10 @@ def _plain_address(text):
     return str(ip)
 
 
+# `functools.cache` sperrt nicht: Gleichzeitige erste Aufrufe liefen alle in die Funktion.
+_HINT_LOCK = threading.Lock()
+
+
 @functools.cache
 def _hint_unused_proxy():
     """Einmal je Start: Ein Proxy meldet Geräteadressen, die Einstellung dafür ist aus."""
@@ -172,7 +177,8 @@ def client_address(peer, headers, *, trust_proxy):
     if not lines:
         return peer
     if not trust_proxy:
-        _hint_unused_proxy()
+        with _HINT_LOCK:
+            _hint_unused_proxy()
         return peer
     # nur das Ende abtrennen: eine lange Kette ergäbe sonst eine Liste mit Millionen Einträgen
     last = lines[-1].rsplit(",", 1)[-1].strip()
