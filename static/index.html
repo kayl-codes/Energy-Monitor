@@ -418,6 +418,21 @@
           </div>
         </fieldset>
       </form>
+      <form id="proxy-form" class="stack">
+        <fieldset class="stack">
+          <legend>Anmeldesperre hinter einem Proxy</legend>
+          <p class="muted small">Läuft ein Proxy auf dem Server (etwa tailscale serve), trifft die Sperre nach
+            Fehlversuchen alle Geräte dahinter gemeinsam. Mit dem Schalter zählt sie je Gerät. Gilt sofort.</p>
+          <p class="muted small">Nur einschalten, wenn der Proxy die Adresse des Geräts selbst in den Kopf
+            X-Forwarded-For schreibt (tailscale serve tut das). Reicht er den Kopf nur durch, kann jedes Gerät die
+            Sperre umgehen.</p>
+          <label class="choice"><input type="checkbox" name="trust_proxy"> Sperre je Gerät zählen</label>
+          <div class="actions">
+            <button type="submit" class="primary">Speichern</button>
+            <output id="proxy-msg" class="msg"></output>
+          </div>
+        </fieldset>
+      </form>
       <fieldset class="stack">
         <legend>Server</legend>
         <p class="muted small">Startet das Programm mit denselben Einstellungen neu, z. B. nach einem Update.

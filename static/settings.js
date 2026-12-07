@@ -101,6 +101,7 @@ export class Settings {
     $("alarm-form").addEventListener("change", () => this.saveAlarm());
     $("export-form").addEventListener("submit", (ev) => this.exportCsv(ev));
     $("system-form").addEventListener("submit", (ev) => this.saveSystem(ev));
+    $("proxy-form").addEventListener("submit", (ev) => this.saveProxy(ev));
     $("backup-form").addEventListener("submit", (ev) => this.saveBackup(ev));
     $("backup-run").addEventListener("click", () => this.runBackup());
     $("server-restart").addEventListener("click", () => void this.restartServer());
@@ -697,12 +698,35 @@ export class Settings {
     const lang = $("system-form").language;
     lang.replaceChildren(...Object.entries(cfg.languages).map(([code, name]) => el("option", name, { value: code })));
     lang.value = cfg.language;
+    $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
+    setMsg($("proxy-msg"), "");
     window.dispatchEvent(new CustomEvent("energie-system", { detail: cfg }));
     $("system-url").textContent = `${cfg.hostname}.local:${location.port || 80}`;
     const note = cfg.running
       ? `Antwortet im Netz mit ${cfg.address}.`
       : "mDNS läuft nicht (Port 5353 belegt oder keine Netzwerkkarte).";
     setMsg($("system-msg"), note, !cfg.running);
+  }
+
+  async saveProxy(ev) {
+    ev.preventDefault();
+    const box = $("proxy-form").trust_proxy;
+    const button = $("proxy-form").querySelector('[type="submit"]');
+    button.disabled = true;
+    box.disabled = true;
+    try {
+      // nur Geändertes senden, sonst überschriebe eine ältere Seite den Stand eines anderen Geräts
+      const changed = box.checked === this.system?.trust_proxy ? {} : { trust_proxy: box.checked };
+      const saved = await api("/api/system", changed);
+      this.system = { ...this.system, trust_proxy: saved.trust_proxy };
+      box.checked = saved.trust_proxy;
+      setMsg($("proxy-msg"), "Gespeichert.");
+    } catch (err) {
+      setMsg($("proxy-msg"), err.message, true);
+    } finally {
+      button.disabled = false;
+      box.disabled = false;
+    }
   }
 
   async saveSystem(ev) {

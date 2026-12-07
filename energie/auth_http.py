@@ -151,9 +151,9 @@ def _hint_unused_proxy():
     """Einmal je Start: Ein Proxy meldet Geräteadressen, die Einstellung dafür ist aus."""
     LOG.warning(
         "Anfragen über einen Proxy auf diesem Rechner: Die Sperre nach Fehlversuchen gilt für "
-        'alle Geräte hinter ihm gemeinsam. Je Gerät zählt sie mit "trust_proxy": true in '
-        "config.json, aber nur wenn der Proxy den Kopf selbst setzt oder anhängt, nicht wenn er "
-        "ihn unverändert durchreicht (README)"
+        "alle Geräte hinter ihm gemeinsam. Je Gerät zählt sie mit dem Schalter in den "
+        "Einstellungen (Reiter System), aber nur wenn der Proxy den Kopf selbst setzt oder "
+        "anhängt, nicht wenn er ihn unverändert durchreicht (README)"
     )
 
 
@@ -162,8 +162,8 @@ def client_address(peer, headers, *, trust_proxy):
 
     `headers` ist die Kopfzeilen-Sammlung der Anfrage (`http.client.HTTPMessage`).
     Kommt die Verbindung von diesem Rechner selbst (ein Proxy wie `tailscale serve`), ist `peer`
-    die Adresse des Proxys und für alle Geräte gleich. Nur mit `trust_proxy` (Einstellung in
-    config.json, Standard aus) zählt dann der letzte Eintrag von X-Forwarded-For: den hat der
+    die Adresse des Proxys und für alle Geräte gleich. Nur mit `trust_proxy` (Schalter im Reiter
+    System oder config.json, Standard aus) zählt dann der letzte Eintrag von X-Forwarded-For: den hat der
     Proxy selbst angehängt, davor kann das Gerät beliebig viel mitschicken. Die Einstellung ist
     die Zusage, dass der Proxy den Kopf setzt oder anhängt und nicht unverändert durchreicht (sonst
     wählt das Gerät seine Kennung selbst und umgeht die Sperre). Ohne sie bleibt es bei `peer`,

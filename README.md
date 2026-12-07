@@ -58,8 +58,10 @@ Ohne Anmeldung zeigt die Seite keine Daten.
 - **Sperre hinter einem Proxy:** Für den Server ist ein Proxy eine einzige Gegenstelle. Ohne
   Zutun gilt die Sperre nach Fehlversuchen daher für alle Geräte hinter ihm gemeinsam. Läuft er auf
   demselben Rechner und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), kann
-  die Sperre je Gerät zählen: in `config.json` `"trust_proxy": true` eintragen und den Server neu
-  starten. Dann zählt die Adresse im letzten Eintrag von `X-Forwarded-For`.
+  die Sperre je Gerät zählen: unter Einstellungen → System → „Anmeldesperre hinter einem Proxy“
+  einschalten (gilt sofort). Dann zählt die Adresse im letzten Eintrag von `X-Forwarded-For`. Ohne
+  Oberfläche geht auch `"trust_proxy": true` in `config.json` (mit Neustart); sobald der Schalter
+  einmal gespeichert wurde, gilt er und nicht mehr die Datei.
   **Nur einschalten, wenn der Proxy diesen Kopf selbst setzt oder anhängt** (`tailscale serve`
   tut das; nginx mit `proxy_set_header X-Forwarded-For $remote_addr;`). Reicht ein Weiterleiter auf
   dem Rechner ihn unverändert durch (nginx ohne diese Zeile, `ssh -L`, `netsh portproxy`,
@@ -102,7 +104,7 @@ noch nach, ob sie sich geändert hat (ETag), und lädt sie nur dann neu.
   http-Adresse wäre eine zweite, getrennte App.
 - **Anmeldung:** Die App auf dem Startbildschirm hat eigene Cookies, also einmal darin anmelden
   (Sitzung 30 Tage). Über `tailscale serve` kommen alle Anfragen von `127.0.0.1`, die Sperre nach
-  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam, außer mit `"trust_proxy": true`
+  Fehlversuchen gilt dann für alle Geräte im Tailnet gemeinsam, außer mit eingeschaltetem Schalter
   (siehe „Sperre hinter einem Proxy“ oben). Meldet der Proxy
   `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure` und geht nie über
   http mit. Ob `tailscale serve` diesen Kopf setzt, ist noch nicht auf echter Hardware geprüft;

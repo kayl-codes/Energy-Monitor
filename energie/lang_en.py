@@ -89,6 +89,7 @@ EN = {
     "Test vom Energy Monitor": "Test from Energy Monitor",
     "So sehen Alarme auf dem Handy aus.": "This is what alarms look like on the phone.",
     "Unbekanntes Bundesland": "Unknown federal state",
+    "Der Proxy-Schalter kann nur an oder aus sein": "The proxy switch can only be on or off",
     "Kreise und Hauptphasen": "Circuits and main phases",
     "Unbekannter Konnektor für die Kreise": "Unknown connector for the circuits",
     "Wird in den Quellen verwendet ({}). Dort zuerst entfernen.": (
