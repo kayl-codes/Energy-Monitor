@@ -98,8 +98,9 @@ API_PREFIX = "/api/"
 NOT_FOUND = "nicht gefunden"
 DATABASE_ERROR = "Datenbankfehler, Einzelheiten stehen im Server-Log"
 INTERNAL_ERROR = "Interner Fehler, Einzelheiten stehen im Server-Log"
-# eigener Schlüssel wie bei der Sprache: eine ältere Version schreibt "system" ohne ihn neu
-PROXY_SETTING_KEY = "trust_proxy"
+# ein Name für config.json, Datenbank und Schnittstelle. In der Datenbank ein eigener Schlüssel
+# wie bei der Sprache: eine ältere Version schreibt "system" ohne ihn neu
+TRUST_PROXY = "trust_proxy"
 LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
 
 
@@ -147,19 +148,19 @@ def _price_kind(data):
 
 def _proxy_choice(data):
     """Der Proxy-Schalter als Datenbank-Eintrag, {} wenn die Anfrage ihn nicht nennt."""
-    if "trust_proxy" not in data:
+    if TRUST_PROXY not in data:
         return {}
-    value = data["trust_proxy"]
+    value = data[TRUST_PROXY]
     if (
         value is not True and value is not False
     ):  # "false" als Text darf nie einschalten
         raise ValueError("Der Proxy-Schalter kann nur an oder aus sein")
-    return {PROXY_SETTING_KEY: value}
+    return {TRUST_PROXY: value}
 
 
 def _stored_trust_proxy(store, configured):
     """Der Schalter der Oberfläche geht vor; nur ohne ihn gilt config.json."""
-    raw = store.setting(PROXY_SETTING_KEY)
+    raw = store.setting(TRUST_PROXY)
     if raw is None:
         return configured
     if raw not in ("true", "false"):
@@ -242,7 +243,7 @@ class App:
         self.source = cfg["source"]
         self.config = {c["key"]: c for c in cfg["channels"]}
         self.ingest_secret = cfg.get("ingest_secret", "")
-        self.trust_proxy = _stored_trust_proxy(store, cfg.get("trust_proxy") is True)
+        self.trust_proxy = _stored_trust_proxy(store, cfg.get(TRUST_PROXY) is True)
         energy = self.energy_config()
         collector.configure(energy["sources"], energy["mains_position"])
         collector.set_channel_connector(self.channel_connector())
@@ -744,7 +745,7 @@ class App:
             "holiday_state": stored.get("holiday_state", ""),
             "language": i18n.language(),
             "languages": i18n.LANGUAGES,
-            "trust_proxy": self.trust_proxy,
+            TRUST_PROXY: self.trust_proxy,
             "address": self.mdns.address if running else None,
             "running": running and self.mdns.hostname == name,
         }
@@ -787,7 +788,7 @@ class App:
 
     def _apply_proxy_choice(self, proxy):
         """Gilt ab der nächsten Anfrage; ein Wechsel steht im Protokoll."""
-        enabled = proxy.get(PROXY_SETTING_KEY, self.trust_proxy)
+        enabled = proxy.get(TRUST_PROXY, self.trust_proxy)
         if enabled != self.trust_proxy:
             self.trust_proxy = enabled
             LOG.info(

@@ -86,6 +86,8 @@ const serverState = {
 };
 let failNext = false;
 let failPath = "";
+let holdNext = false; // die nächste Antwort erst nach release(), mit dem Stand von jetzt
+let release = null;
 const lockState = () =>
   [systemForm.hostname, systemForm.holiday_state, systemForm.language].map((c) => !!c.disabled);
 let lockedDuring = null;
@@ -105,7 +107,15 @@ globalThis.fetch = async (path, options) => {
     failNext = false;
     return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
   }
-  return { ok: true, status: 200, json: async () => serverState };
+  let answer = serverState;
+  if (holdNext) {
+    holdNext = false;
+    answer = { ...serverState };
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+  }
+  return { ok: true, status: 200, json: async () => answer };
 };
 
 const { Settings } = await import(settingsUrl);
@@ -193,8 +203,40 @@ proxy.saveError = proxyMsg.textContent;
 await submitProxy(); // der Server antwortet mit "aus"
 proxy.followsServer = proxyBox.checked;
 proxy.sent = sent.slice(beforeProxy).filter((body) => "trust_proxy" in body);
-proxy.lockedDuring = proxyLocked;
-proxy.messageDuring = messageDuring;
+proxy.lockedDuring = proxyLocked.slice();
+proxy.messageDuring = messageDuring.slice();
+
+// verspätete Antworten: ein älteres Laden setzt den Schalter nicht mehr
+serverState.trust_proxy = true;
+holdNext = true;
+const older = settings.loadSystem();
+serverState.trust_proxy = false;
+await settings.loadSystem();
+release();
+await older;
+proxy.afterOlderLoad = proxyBox.checked;
+// und eines von vor dem Ende eines Speicherns auch nicht
+proxyBox.checked = true;
+const saving = submitProxy();
+holdNext = true;
+const late = settings.loadSystem(); // beantwortet mit dem Stand vor dem Speichern
+serverState.trust_proxy = true;
+await saving;
+release();
+await late;
+proxy.afterLoadFromBeforeSave = [proxyBox.checked, proxyFields.disabled];
+// ältere Antwort zuerst: gesperrt bleibt es, bis die jüngste da ist
+holdNext = true;
+const first = settings.loadSystem();
+const releaseFirst = release;
+holdNext = true;
+const second = settings.loadSystem();
+releaseFirst();
+await first;
+proxy.lockedUntilNewest = proxyFields.disabled;
+release();
+await second;
+proxy.openAfterNewest = !proxyFields.disabled;
 
 console.log(
   JSON.stringify({

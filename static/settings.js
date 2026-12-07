@@ -84,6 +84,7 @@ export class Settings {
     this.isAdmin = user.role === "admin";
     this.account = new AccountTab(user);
     this.getPeriod = getPeriod;
+    this.proxyTurn = 0; // zählt Laden und Speichern: nur die jüngste Antwort setzt den Schalter
     this.data = null;
     this.src = null;
     this.dialog = $("settings");
@@ -630,16 +631,18 @@ export class Settings {
     if (this.savingProxy) return; // das laufende Speichern zeigt den Stand und gibt frei
     $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
     $("proxy-fields").disabled = false;
+    setMsg($("proxy-msg"), "");
   }
 
   async loadSystem() {
     // bedienbar erst mit dem Stand des Servers, sonst speicherte ein Klick ein falsches "aus"
     $("proxy-fields").disabled = true;
     setMsg($("proxy-msg"), "");
+    const turn = ++this.proxyTurn;
     try {
       const cfg = await api("/api/system");
       this.showSystem(cfg);
-      this.showProxy(cfg);
+      if (turn === this.proxyTurn) this.showProxy(cfg);
       this.showBackup(await api("/api/backup"));
       this.showUpdate(await api("/api/update"));
     } catch (err) {
@@ -736,6 +739,7 @@ export class Settings {
       setMsg($("proxy-msg"), err.message, true);
     } finally {
       this.savingProxy = false;
+      this.proxyTurn += 1; // vorher begonnenes Laden kennt den neuen Stand nicht
       fields.disabled = false;
     }
   }

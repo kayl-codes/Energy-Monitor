@@ -1014,6 +1014,10 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(proxy["messageAfterReload"], "")
         self.assertEqual(proxy["reopenedWhileSaving"], [False, True])
         self.assertEqual(proxy["saveError"], "kaputt")
+        self.assertFalse(proxy["afterOlderLoad"])
+        self.assertEqual(proxy["afterLoadFromBeforeSave"], [True, False])
+        self.assertTrue(proxy["lockedUntilNewest"])
+        self.assertTrue(proxy["openAfterNewest"])
         self.assertTrue(proxy["keptAfterSystemSave"])
         self.assertEqual(proxy["afterFailure"], [True, False])  # wieder bedienbar
         self.assertFalse(proxy["followsServer"])
