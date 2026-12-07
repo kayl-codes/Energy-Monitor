@@ -115,6 +115,8 @@ class TempDirTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Zustand im Speicher des Moduls darf nicht in den nächsten Test lecken
+        self.addCleanup(updater._STUCK_MARKERS.clear)
         self.app = os.path.join(self.tmp, "app")
         os.makedirs(os.path.join(self.app, "data"))
         self.put(self.app, program("0.9.0"))
@@ -810,6 +812,33 @@ class RollbackTest(TempDirTest):
         self.assertEqual(len(lines), 1)
         self.assertNotIn("\n", lines[0])
         self.assertIn("v1 FAKE entry", lines[0])
+
+    def test_unreadable_marker_that_cannot_be_removed_is_not_replaced_by_a_retired_one(
+        self,
+    ):
+        self.installed()
+        with open(self.pending(), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        with self.locked_marker(), self.assertRaises(OSError):
+            updater._drop_marker(os.path.join(self.app, STATE_DIR))
+        with open(self.pending(), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{", "kein Vermerk ohne die geschützten Namen")
+
+    def test_marker_that_vanishes_while_it_is_being_retired_counts_as_removed(self):
+        self.installed()
+        real_remove = os.remove
+
+        def vanish(path, *args, **kwargs):
+            if os.path.basename(path) == MARKER_FILE:
+                real_remove(
+                    path
+                )  # die Marke verschwindet, das Löschen meldet trotzdem Fehler
+                raise PermissionError(13, "Permission denied", path)
+            return real_remove(path, *args, **kwargs)
+
+        with mock.patch("os.remove", vanish), self.assertLogs(updater.LOG, "WARNING"):
+            updater._drop_marker(os.path.join(self.app, STATE_DIR))
+        self.assertFalse(os.path.lexists(self.pending()))
 
     def test_retired_counts_only_when_it_is_exactly_true(self):
         self.installed()

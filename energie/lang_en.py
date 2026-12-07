@@ -375,9 +375,12 @@ EN = {
         "Update marker damaged: protected paths unreadable"
     ),
     "Update-Marke unlesbar": "Update marker unreadable",
-    "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, nach weiteren Neustarts könnte die Fassung zurückgenommen werden: {}": (
-        "Update confirmed, but cleaning up the update markers failed, further restarts "
-        "could roll the version back: {}"
+    "Update-Marke unlesbar und nicht löschbar": (
+        "Update marker unreadable and cannot be removed"
+    ),
+    "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, bitte .update/pending.json prüfen oder von Hand löschen ({})": (
+        "Update confirmed, but cleaning up the update markers failed, please check or "
+        "delete .update/pending.json by hand ({})"
     ),
     "Rückfall gelungen, aber die Update-Marke lässt sich nicht löschen: {}": (
         "Rollback done, but the update marker cannot be removed: {}"

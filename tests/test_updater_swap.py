@@ -1172,6 +1172,27 @@ class WatcherSwapFailureTest(SwapTestCase):
                 self.watcher.tick()
             self.assertIn("Rückfall gelungen", self.watcher.warning())
 
+    def test_unfinished_rollback_is_found_even_if_the_marker_target_is_no_text(self):
+        os.makedirs(self.state, exist_ok=True)
+        write_json(os.path.join(self.state, MARKER_FILE), {"from": "0.9.0", "to": 5})
+        write_json(
+            os.path.join(self.state, FAILED_FILE), {"tag": "?", "incomplete": True}
+        )
+        self.assertTrue(self.watcher._rollback_unfinished(self.state))
+
+    def test_incomplete_counts_only_when_it_is_exactly_true(self):
+        os.makedirs(self.state, exist_ok=True)
+        write_json(
+            os.path.join(self.state, MARKER_FILE), {"from": "0.9.0", "to": NEW_TAG}
+        )
+        for value in ("yes", 1, [1]):
+            with self.subTest(value=value):
+                write_json(
+                    os.path.join(self.state, FAILED_FILE),
+                    {"tag": NEW_TAG, "incomplete": value},
+                )
+                self.assertFalse(self.watcher._rollback_unfinished(self.state))
+
     def test_error_without_text_still_shows_a_warning(self):
         self.watcher.tick()
         with (

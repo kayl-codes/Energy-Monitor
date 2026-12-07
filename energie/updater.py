@@ -1036,7 +1036,14 @@ def _drop_marker(state_dir):
     # noch lesen kann und die geschützten Namen kennt. Sie zählt die Starts aber wieder hoch
     # (Grenze, siehe CHANGELOG). Erst als Text, dann ein Schreibzugriff: Ein Fehler mittendrin
     # lässt nicht gleich die ganze Marke abgeschnitten zurück.
-    old = read_json(path) or {}
+    old = read_json(path)
+    if not old:
+        if not os.path.lexists(
+            path
+        ):  # inzwischen weg (etwa kurze Sperre eines Virenscanners)
+            return
+        # Ein unlesbarer Rest bliebe ohne `keep` zurück, und eine ältere Fassung spielte sie ein
+        raise OSError(errno.EACCES, "Update-Marke unlesbar und nicht löschbar", path)
     text = json.dumps({**old, MARKER_RETIRED: True, "attempts": 0})
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -1120,6 +1127,8 @@ def rollback(app_dir, reason, marker):
         reason = f"{reason}; Reste der neuen Fassung bleiben liegen: {names}"
     tag, repo = _marker_target(marker)
     # Ab hier ist die alte Fassung wieder da: Fehler hier dürfen den Rückfall nicht abbrechen
+    # Lässt sich die Fehlmarke nicht schreiben, steht das im Log; nach dem Neustart des Rückfalls
+    # ist das Release wieder wählbar (ein Merker im Speicher überlebte den Neustart nicht)
     _try_mark_failed(app_dir, tag, reason, repo)
     ended = True
     marker_path = os.path.join(state_dir, MARKER_FILE)
@@ -1312,14 +1321,14 @@ class UpdateWatcher:
             )
         if self._marker_open is not None:
             return (
-                "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, nach "
-                f"weiteren Neustarts könnte die Fassung zurückgenommen werden: {self._marker_open}"
+                "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, bitte "
+                f".update/pending.json prüfen oder von Hand löschen ({self._marker_open})"
             )
         stuck = _STUCK_MARKERS.get(_state_path(self.app_dir, MARKER_FILE))
         if stuck is not None:
             return f"Rückfall gelungen, aber die Update-Marke lässt sich nicht löschen: {stuck}"
         failed = read_failed(self.app_dir)
-        if failed and failed.get("incomplete"):
+        if failed and failed.get("incomplete") is True:
             return (
                 f"Update auf {failed.get('tag')} fehlgeschlagen, das Programm ist unvollständig: "
                 f"die alte Fassung liegt in .update/backup ({failed.get('reason')})."
@@ -1390,10 +1399,11 @@ class UpdateWatcher:
             return True
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
         failed = read_failed(self.app_dir) or {}
-        if not failed.get("incomplete"):
+        if failed.get("incomplete") is not True:
             return False
-        # ohne lesbare Marke lässt sich der Tag nicht vergleichen: Die Fehlmarke genügt
-        return not marker or failed.get("tag") == marker.get("to")
+        # ohne lesbare Marke lässt sich der Tag nicht vergleichen: Die Fehlmarke genügt; sonst
+        # derselbe Tag wie in der Fehlmarke (`_marker_target`: kein Text gilt als „?“)
+        return not marker or failed.get("tag") == _marker_target(marker)[0]
 
     def _retry_stuck_marker(self, state_dir):
         """Rückfall war gelungen, nur die Update-Marke blieb liegen: nur sie erneut loswerden.
@@ -1514,7 +1524,7 @@ class UpdateWatcher:
                 text not in reason
             ):  # die Tauschmarke kann bleiben, dann folgt ein zweiter Takt
                 reason = f"{reason}; {text}" if reason else text
-        if failed and (failed.get("incomplete") or reason != old_reason):
+        if failed and (failed.get("incomplete") is True or reason != old_reason):
             # incomplete: das Programm ist wieder vollständig, die Marke sagt es auch
             tag, repo = _marker_target(failed, "tag")
             if not _try_mark_failed(self.app_dir, tag, reason, repo):
