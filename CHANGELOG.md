@@ -43,8 +43,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
-- Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz (z. B. „Neues Passwort für  gespeichert.“)
-  übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
+- Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz oder am Rand (z. B. „Neues Passwort für  gespeichert.“
+  oder „ (Gruppe)“) übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
   der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
   Updater rollte ohne Grund zurück.

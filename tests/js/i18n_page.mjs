@@ -134,10 +134,13 @@ result.templates = Object.entries(catalogue)
       output: templateTranslator.t(probeInput),
     });
     const cases = [probe(input, values)];
-    // ein leerer Wert passt ebenfalls in die Vorlage (auch mit Doppelleerzeichen in der Mitte);
-    // t() kürzt den Rand (gewollt), solche Fälle bleiben draußen
+    // ein leerer Wert passt ebenfalls in die Vorlage, auch mit Leerraum in der Mitte oder am Rand.
+    // Nicht prüfbar: Leerraum am Rand, dessen Kern ein ganzer Katalogtext ist (`Einspeisung ` aus
+    // `Einspeisung {}`). Die Seite kann ihn nicht von der Einrückung eines Textknotens
+    // unterscheiden und übersetzt den Kern (gewollt); das Backend kennt keine Einrückung.
     const emptied = german.replaceAll("{}", "");
-    if (emptied === emptied.trim()) {
+    const ambiguous = emptied !== emptied.trim() && emptied.trim() in catalogue;
+    if (/[A-Za-zÄÖÜäöüß]{2}/.test(emptied) && !ambiguous) {
       cases.push(probe(emptied, values.map(() => "")));
     }
     return { german, english, cases };

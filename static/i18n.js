@@ -78,6 +78,10 @@ function translateText(raw) {
     // stehen (wie im Backend), die das Falten oben sonst entfernt
     const found = regex.exec(key) ?? regex.exec(core);
     if (found) return lead + fill(value, found.slice(1).map(translateText)) + tail;
+    // zuletzt der Rohtext: ein leerer Wert am Rand lässt Leerraum stehen, den die Vorlage verlangt
+    // (`{} (Gruppe)` mit leerem Namen); Rand und Kern sind dann Teil der Vorlage, nichts bleibt übrig
+    const whole = regex.exec(raw);
+    if (whole) return fill(value, whole.slice(1).map(translateText));
   }
   return raw;
 }
