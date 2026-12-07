@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import functools
 import hashlib
 import http.client
 import io
@@ -74,6 +75,10 @@ def squashed(text):
 def wrong_code(code):
     """Ein Einrichtungscode, der sicher nicht der gültige ist (der echte ist zufällig)."""
     return f"{'B' if code[0] == 'A' else 'A'}{code[1:]}"
+
+
+# Gegenstelle eines Proxys, dem die Konfiguration vertraut
+TRUSTED = functools.partial(auth_http.client_address, trust_proxy=True)
 
 
 def setUpModule():
@@ -2134,7 +2139,7 @@ class HttpTest(unittest.TestCase):
         return headers
 
     def test_client_behind_a_local_proxy_is_the_last_forwarded_address(self):
-        own = auth_http.client_address
+        own = TRUSTED
         self.assertEqual(own("127.0.0.1", self.forwarded("100.64.0.7")), "100.64.0.7")
         self.assertEqual(own("::1", self.forwarded("100.64.0.7")), "100.64.0.7")
         # was das Gerät selbst vorangestellt hat, zählt nicht
@@ -2153,7 +2158,7 @@ class HttpTest(unittest.TestCase):
         )
 
     def test_client_without_a_usable_forwarded_address_stays_the_peer(self):
-        own = auth_http.client_address
+        own = TRUSTED
         unusable = ((), ("",), ("unbekannt",), ("100.64.0.7,",), ("a" * 5000,))
         # eine gültige Zeile davor ersetzt die ungültige letzte nicht
         unusable += (("100.64.0.7", "unbekannt"),)
@@ -2164,7 +2169,7 @@ class HttpTest(unittest.TestCase):
                 self.assertEqual(own(peer, self.forwarded(*lines)), peer)
 
     def test_unusable_forwarded_address_is_logged_short_and_quoted(self):
-        own = auth_http.client_address
+        own = TRUSTED
         with self.assertLogs("energie", "WARNING") as logged:
             own("127.0.0.1", self.forwarded("x" * 500))
         self.assertLess(len(logged.output[0]), 250)
@@ -2179,7 +2184,7 @@ class HttpTest(unittest.TestCase):
             own("192.168.0.20", self.forwarded("unbekannt"))
 
     def test_one_device_has_one_address_in_any_spelling(self):
-        own = auth_http.client_address
+        own = TRUSTED
         for spelling in ("::ffff:100.64.0.7", "::FFFF:6440:7", "100.64.0.7"):
             self.assertEqual(own("127.0.0.1", self.forwarded(spelling)), "100.64.0.7")
         self.assertEqual(
@@ -2190,12 +2195,59 @@ class HttpTest(unittest.TestCase):
         # sonst wählte sich jedes Gerät seine Kennung selbst und umginge die Sperre
         spoofed = self.forwarded("100.64.0.7")
         for peer in ("192.168.0.20", "100.64.0.8", "fe80::1", "0.0.0.0", "128.0.0.1"):
-            self.assertEqual(auth_http.client_address(peer, spoofed), peer)
+            self.assertEqual(TRUSTED(peer, spoofed), peer)
 
     def test_every_loopback_peer_counts_as_a_local_proxy(self):
         spoofed = self.forwarded("100.64.0.7")
         for peer in ("127.0.0.1", "127.0.0.2", "::1"):
-            self.assertEqual(auth_http.client_address(peer, spoofed), "100.64.0.7")
+            self.assertEqual(TRUSTED(peer, spoofed), "100.64.0.7")
+
+    def test_forwarded_address_counts_only_when_the_proxy_is_trusted(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        spoofed = self.forwarded("100.64.0.7")
+        with self.assertLogs("energie", "WARNING") as logged:
+            for peer in ("127.0.0.1", "127.0.0.1", "::1"):
+                own = auth_http.client_address(peer, spoofed, trust_proxy=False)
+                self.assertEqual(own, peer)
+        self.assertEqual(len(logged.output), 1)  # der Hinweis kommt einmal je Start
+        self.assertIn('"trust_proxy": true', logged.output[0])
+
+    def test_untrusted_proxy_hint_needs_a_local_proxy(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        with self.assertNoLogs("energie", "WARNING"):
+            auth_http.client_address("127.0.0.1", self.forwarded(), trust_proxy=False)
+            spoofed = self.forwarded("100.64.0.7")
+            auth_http.client_address("192.168.0.20", spoofed, trust_proxy=False)
+
+    def test_made_up_addresses_do_not_dodge_the_lock_by_default(self):
+        # ein Weiterleiter reicht den Kopf durch, das Gerät erfindet jedes Mal eine Adresse
+        for number in range(MAX_FAILURES):
+            self.failed_setup({"X-Forwarded-For": f"10.9.9.{number}"})
+        status, error = self.failed_setup({"X-Forwarded-For": "10.1.1.1"})
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
+
+    def test_proxy_is_trusted_only_with_a_real_true_in_the_config(self):
+        path = os.path.join(self.tmp.name, "config.json")
+        for written, expected in ((True, True), (False, False)):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"trust_proxy": written}, fh)
+            with self.assertNoLogs("energie", "WARNING"):
+                self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], expected)
+        for written in ("true", "false", 1, None):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"trust_proxy": written}, fh)
+            with self.assertLogs("energie", "WARNING"):
+                self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], False)
+
+    def test_app_takes_the_proxy_setting_from_the_config(self):
+        self.assertFalse(self.app.trust_proxy)  # Standard: aus
+        cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
+        cfg |= {"source": "push", "trust_proxy": True}
+        app = App(self.app.store, self.app.collector, cfg)
+        self.assertTrue(app.trust_proxy)
 
     def failed_setup(self, headers):
         """Falscher Einrichtungscode: (Status, Fehlertext)."""
@@ -2208,6 +2260,7 @@ class HttpTest(unittest.TestCase):
         return status, answer["error"]
 
     def test_lock_over_a_local_proxy_hits_only_the_device_that_failed(self):
+        self.app.trust_proxy = True
         phone = {"X-Forwarded-For": "100.64.0.7"}
         for _ in range(
             MAX_FAILURES
@@ -2225,6 +2278,7 @@ class HttpTest(unittest.TestCase):
         )
 
     def test_lock_over_a_local_proxy_leaves_direct_access_alone(self):
+        self.app.trust_proxy = True
         phone = {"X-Forwarded-For": "100.64.0.7"}
         for _ in range(MAX_FAILURES):
             self.failed_setup(phone)
@@ -2235,6 +2289,7 @@ class HttpTest(unittest.TestCase):
         self.assertNotIn("Zu viele", error)
 
     def test_lock_cannot_be_dodged_with_a_made_up_first_address(self):
+        self.app.trust_proxy = True
         # das Gerät wechselt bei jedem Versuch den vorangestellten Wert
         for number in range(MAX_FAILURES):
             status, error = self.failed_setup(

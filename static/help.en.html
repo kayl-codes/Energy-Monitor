@@ -176,6 +176,10 @@
     <summary>“Too many failed attempts” – what now?</summary>
     <p>After five wrong entries, login from this device is blocked for 5 minutes. Wait and
       try again. Restarting the server also lifts the block.</p>
+    <p>If access goes through a proxy on the server (such as <code>tailscale serve</code>), the block
+      hits all devices behind it together. It counts per device with
+      <code>"trust_proxy": true</code> in <code>config.json</code>; read in the README first when that
+      is safe.</p>
   </details>
   <details>
     <summary>How do I connect a Shelly or another device?</summary>

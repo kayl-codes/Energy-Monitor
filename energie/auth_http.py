@@ -5,6 +5,7 @@ Grundsatz: Alles unter `/api/` braucht ein Admin-Konto, außer es steht in einer
 Eine neue Route ist damit ohne weiteres Zutun geschützt.
 """
 
+import functools
 import ipaddress
 import logging
 from urllib.parse import urlparse
@@ -138,26 +139,40 @@ def _plain_address(text):
     return str(ip)
 
 
-def client_address(peer, headers):
+@functools.cache
+def _hint_unused_proxy():
+    """Einmal je Start: Ein Proxy meldet Geräteadressen, die Einstellung dafür ist aus."""
+    LOG.warning(
+        "Anfragen über einen Proxy auf diesem Rechner: Die Sperre nach Fehlversuchen gilt für "
+        'alle Geräte hinter ihm gemeinsam. Je Gerät zählt sie mit "trust_proxy": true in '
+        "config.json (vorher README lesen)"
+    )
+
+
+def client_address(peer, headers, *, trust_proxy):
     """Adresse des Geräts für die Sperre nach Fehlversuchen.
 
     `headers` ist die Kopfzeilen-Sammlung der Anfrage (`http.client.HTTPMessage`).
     Kommt die Verbindung von diesem Rechner selbst (ein Proxy wie `tailscale serve`), ist `peer`
-    die Adresse des Proxys und für alle Geräte gleich. Dann zählt der letzte Eintrag von
-    X-Forwarded-For: den hat der Proxy selbst angehängt, davor kann das Gerät beliebig viel
-    mitschicken. Voraussetzung: Der Proxy setzt den Kopf oder hängt an, er reicht ihn nicht
-    unverändert durch (sonst wählt das Gerät seine Kennung selbst). Von jeder anderen Adresse wird
-    der Kopf ignoriert. Fehlt der Kopf, bleibt es bei `peer` (ein Browser direkt auf dem Server);
-    ist er vorhanden, aber keine Adresse, auch, mit einer Warnung im Protokoll. Ein Prozess auf
-    diesem Rechner kann sich eine Kennung also selbst geben: Die Sperre schützt vor Geräten im
-    Netz, nicht vor lokalen Prozessen.
+    die Adresse des Proxys und für alle Geräte gleich. Nur mit `trust_proxy` (Einstellung in
+    config.json, Standard aus) zählt dann der letzte Eintrag von X-Forwarded-For: den hat der
+    Proxy selbst angehängt, davor kann das Gerät beliebig viel mitschicken. Die Einstellung ist
+    die Zusage, dass der Proxy den Kopf setzt oder anhängt und nicht unverändert durchreicht (sonst
+    wählt das Gerät seine Kennung selbst und umgeht die Sperre). Ohne sie bleibt es bei `peer`,
+    ein Hinweis im Protokoll nennt die Einstellung. Von jeder anderen Adresse wird der Kopf immer
+    ignoriert. Fehlt der Kopf, bleibt es bei `peer` (ein Browser direkt auf dem Server); ist er
+    vorhanden, aber keine Adresse, auch, mit einer Warnung im Protokoll. Ein Prozess auf diesem
+    Rechner kann sich mit `trust_proxy` eine Kennung selbst geben: Die Sperre schützt dann vor
+    Geräten im Netz, nicht vor lokalen Prozessen.
     """
     if not _is_loopback(peer):
         return peer
     lines = headers.get_all("X-Forwarded-For")
     if not lines:
         return peer
-    # mehrere Kopfzeilen zählen wie eine Liste: der letzte Eintrag der letzten Zeile
+    if not trust_proxy:
+        _hint_unused_proxy()
+        return peer
     # nur das Ende abtrennen: eine lange Kette ergäbe sonst eine Liste mit Millionen Einträgen
     last = lines[-1].rsplit(",", 1)[-1].strip()
     try:

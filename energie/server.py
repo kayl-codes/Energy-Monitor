@@ -205,6 +205,7 @@ class App:
         self.source = cfg["source"]
         self.config = {c["key"]: c for c in cfg["channels"]}
         self.ingest_secret = cfg.get("ingest_secret", "")
+        self.trust_proxy = cfg.get("trust_proxy") is True
         energy = self.energy_config()
         collector.configure(energy["sources"], energy["mains_position"])
         collector.set_channel_connector(self.channel_connector())
@@ -1107,7 +1108,11 @@ def make_handler(app, static_dir):
                 ctx = {
                     "session": session,
                     "user": user,
-                    "client": client_address(self.client_address[0], self.headers),
+                    "client": client_address(
+                        self.client_address[0],
+                        self.headers,
+                        trust_proxy=app.trust_proxy,
+                    ),
                 }
                 return self._run(lambda: account_routes[path](data, ctx), port=port)
             routes = get_routes if method == "GET" else post_routes

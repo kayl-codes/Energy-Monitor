@@ -7,6 +7,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Einstellung `trust_proxy` in `config.json` (Standard aus): Läuft ein Proxy auf demselben Rechner
+  und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach
+  Fehlversuchen damit je Gerät statt für alle gemeinsam, nach dem letzten Eintrag von
+  `X-Forwarded-For`. Nur einschalten, wenn der Proxy den Kopf selbst setzt oder anhängt (siehe
+  README). Ohne die Einstellung bleibt die Sperre gemeinsam: Fünf Fehlversuche eines Geräts sperren
+  das betroffene Konto für alle, 20 über mehrere Namen jede Anmeldung. Das Protokoll weist dann
+  einmal je Start auf die Einstellung hin.
 - Anmeldung mit zwei Berechtigungsstufen (Administrator, Benutzer) und Kontenverwaltung unter
   Einstellungen → Konto. Beim ersten Aufruf nach dem Update wird das Admin-Konto angelegt, mit
   einem Einrichtungscode (16 Zeichen) aus dem Server-Protokoll: So wird nicht der erste Besucher im Netz Admin.
@@ -46,11 +53,6 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
-- Anmeldung hinter einem Proxy auf demselben Rechner, der den Server über `127.0.0.1` anspricht
-  (etwa `tailscale serve`): Die Sperre nach Fehlversuchen zählt je Gerät statt für alle gemeinsam,
-  nach dem letzten Eintrag von `X-Forwarded-For`; der Proxy muss ihn setzen oder ergänzen (siehe
-  README). Von anderen Adressen wird der Kopf ignoriert. Vorher sperrten fünf Fehlversuche eines
-  Geräts das betroffene Konto für alle, 20 über mehrere Namen jede Anmeldung.
 - Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz oder am Rand (z. B. „Neues Passwort für  gespeichert.“
   oder „ (Gruppe)“) übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
