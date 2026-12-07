@@ -158,7 +158,8 @@ def client_address(peer, headers):
     if not lines:
         return peer
     # mehrere Kopfzeilen zählen wie eine Liste: der letzte Eintrag der letzten Zeile
-    last = ",".join(lines).split(",")[-1].strip()
+    # nur das Ende abtrennen: eine lange Kette ergäbe sonst eine Liste mit Millionen Einträgen
+    last = lines[-1].rsplit(",", 1)[-1].strip()
     try:
         return _plain_address(last)
     except ValueError:
