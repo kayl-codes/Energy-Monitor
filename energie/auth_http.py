@@ -145,7 +145,8 @@ def _hint_unused_proxy():
     LOG.warning(
         "Anfragen über einen Proxy auf diesem Rechner: Die Sperre nach Fehlversuchen gilt für "
         'alle Geräte hinter ihm gemeinsam. Je Gerät zählt sie mit "trust_proxy": true in '
-        "config.json (vorher README lesen)"
+        "config.json, aber nur wenn der Proxy den Kopf selbst setzt oder anhängt, nicht wenn er "
+        "ihn unverändert durchreicht (README)"
     )
 
 

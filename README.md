@@ -65,8 +65,9 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   dem Rechner ihn unverändert durch (nginx ohne diese Zeile, `ssh -L`, `netsh portproxy`,
   `tailscale serve --tcp`), kann mit der Einstellung jedes Gerät die Sperre umgehen. Ein Proxy auf
   einem anderen Rechner (oder einer, der den Server über seine Netzwerkadresse anspricht) wird
-  nicht ausgewertet. Steht trotz Einstellung bei „Anmeldung gesperrt“ immer `127.0.0.1`, hat der
-  Proxy die Geräteadresse nicht als reine IP (ohne Port und Klammern) ans Ende gesetzt.
+  nicht ausgewertet. Steht trotz Einstellung bei „Anmeldung gesperrt“ immer `127.0.0.1`, schickt
+  der Proxy keinen `X-Forwarded-For` oder hat die Geräteadresse nicht als reine IP (ohne Port und
+  Klammern) ans Ende gesetzt.
 - **Grenzen:** Die Seite spricht http. Passwörter laufen im Heimnetz unverschlüsselt, und die
   Datenbank selbst ist nicht verschlüsselt: Wer Zugriff auf die Datei oder ein Backup hat, kann sie
   lesen. Nicht ins Internet freigeben.
