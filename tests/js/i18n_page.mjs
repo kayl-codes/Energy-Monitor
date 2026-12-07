@@ -116,6 +116,46 @@ const load = () => import(`${i18nUrl}?case=${instance++}`);
 
 const result = {};
 
+// Jede Vorlage des Katalogs mit eingesetzten Werten durch t() schicken (der Python-Test vergleicht
+// das Ergebnis mit dem Algorithmus des Backends und mit der englischen Vorlage)
+const catalogue = (await import(new URL("lang/en.js", i18nUrl).href)).default;
+const probeValues = ["17", "x y", "3,5"];
+useStorage("normal", "en");
+const templateTranslator = await load();
+result.templates = Object.entries(catalogue)
+  .filter(([german]) => german.includes("{}"))
+  .map(([german, english]) => {
+    const values = Array.from({ length: german.split("{}").length - 1 }, (_, i) => probeValues[i % 3]);
+    let n = 0;
+    const input = german.replaceAll("{}", () => values[n++]);
+    const probe = (probeInput, probeValues) => ({
+      input: probeInput,
+      values: probeValues,
+      output: templateTranslator.t(probeInput),
+    });
+    const cases = [probe(input, values)];
+    // ein leerer Wert passt ebenfalls in die Vorlage, auch mit Leerraum in der Mitte oder am Rand.
+    // Nicht prüfbar: Leerraum am Rand, dessen Kern ein ganzer Katalogtext ist (`Einspeisung ` aus
+    // `Einspeisung {}`). Die Seite kann ihn nicht von der Einrückung eines Textknotens
+    // unterscheiden und übersetzt den Kern (gewollt); das Backend kennt keine Einrückung.
+    const emptied = german.replaceAll("{}", "");
+    const ambiguous = emptied !== emptied.trim() && emptied.trim() in catalogue;
+    if (/[A-Za-zÄÖÜäöüß]{2}/.test(emptied) && !ambiguous) {
+      cases.push(probe(emptied, values.map(() => "")));
+    }
+    return { german, english, cases };
+  });
+
+// Vorrang: Die Proben oben bleiben auch ohne die Sortierung grün. Darum zwei nachgebaute Vorlagen,
+// die auf denselben Text passen (die allgemeinere zuerst), in das Katalog-Objekt legen, das die neue
+// Instanz beim Laden liest, und danach wieder entfernen
+const overlapping = { "zzz {}": "short {}", "zzz {} qqq {}": "long {} {}" };
+Object.assign(catalogue, overlapping);
+useStorage("normal", "en");
+const ordered = await load();
+Object.keys(overlapping).forEach((key) => delete catalogue[key]);
+result.precedence = [ordered.t("zzz 1 qqq 2"), ordered.t("zzz 1")];
+
 useStorage("normal", "en");
 const en = await load();
 result.english = {

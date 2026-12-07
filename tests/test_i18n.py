@@ -17,10 +17,11 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from energie import export, i18n, reports
+from energie import export, i18n, lang_en, reports
 from energie.collector import Collector
 from energie.config import load_config
 from energie.connectors import ConnectorManager
+from energie.connectors.base import TYPES
 from energie.flows import clean_meters
 from energie.lang_en import EN
 from energie.notify import Notifier, digest
@@ -600,6 +601,16 @@ class TemplateTest(unittest.TestCase):
                 i18n.tr(german.format(*args)), english.format(*args), german
             )
 
+    def test_the_most_specific_template_wins(self):
+        # Beide Vorlagen passen auf den Text; die längere (genauere) muss zuerst greifen.
+        # Der echte Katalog hat kein solches Paar, ohne den Test bliebe die Reihenfolge ungeprüft.
+        self.addCleanup(setattr, i18n, "_patterns", None)
+        i18n._patterns = None
+        catalogue = {"ab {}": "short {}", "ab {} cd {}": "long {} {}"}
+        with mock.patch.object(lang_en, "EN", catalogue):
+            self.assertEqual(i18n._tr("ab 1 cd 2", i18n.EN), "long 1 2")
+            self.assertEqual(i18n._tr("ab 1", i18n.EN), "short 1")
+
     def test_user_text_with_a_catalogue_ending_stays(self):
         self.addCleanup(i18n.set_language, "de")
         i18n.set_language("en")
@@ -607,6 +618,66 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(
             i18n.translate(payload),
             {"name": "Garage, Schwelle 5", "msg": "Account not found"},
+        )
+
+
+class UserFieldsTest(unittest.TestCase):
+    """Felder, die der Nutzer ausfüllt, kommen unübersetzt zurück (sonst speichert die Seite Englisch)."""
+
+    @staticmethod
+    def fields(kind):
+        """(Konnektor, Feld) aller Felder einer Art. Nicht geprüft: Passwörter (die API gibt sie nie
+        zurück) und `signals` (ihre Unterfelder name, path, entity, unit stehen in USER_FIELDS)."""
+        return [
+            (name, field)
+            for name, cls in TYPES.items()
+            for field in cls.fields
+            if field.get("kind") == kind
+        ]
+
+    def test_every_text_field_of_a_connector_is_a_user_field(self):
+        # Eine Kennung, die einem Katalogtext gleicht, käme auf Englisch zurück und würde so
+        # gespeichert. Neue Textfelder eines Konnektors gehören darum in i18n.USER_FIELDS.
+        fields = self.fields("text")
+        self.assertTrue(
+            fields
+        )  # sonst prüft der Test nichts (z. B. nach einer Umbenennung)
+        missing = [
+            f"{n}.{f['key']}" for n, f in fields if f["key"] not in i18n.USER_FIELDS
+        ]
+        self.assertEqual(missing, [])
+
+    @staticmethod
+    def choice_clashes(fields):
+        """Auswahlwerte, die auf Englisch anders zurückkämen: Katalogtext oder gefüllte Vorlage."""
+        return [
+            f"{n}.{f['key']}={option['value']}"
+            for n, f in fields
+            for option in f["options"]
+            if i18n._tr(option["value"], i18n.EN) != option["value"]
+        ]
+
+    def test_no_choice_value_of_a_connector_is_a_catalogue_text(self):
+        # Auswahlfelder (select) stehen nicht in USER_FIELDS: Ihre Werte dürfen darum nie einem
+        # Katalogtext gleichen, sonst käme ein anderer Wert zurück, als die Seite gesendet hat.
+        # Das Backend übersetzt auch gefüllte Vorlagen, also nicht nur die Schlüssel vergleichen.
+        fields = self.fields("select")
+        self.assertTrue(fields)
+        # eine leere Liste prüfte sonst nichts, eine fehlende bräche mit KeyError statt klarer Meldung
+        # (z. B. nach einer Umbenennung von "options")
+        empty = [f"{n}.{f['key']}" for n, f in fields if not f.get("options")]
+        self.assertEqual(empty, [])
+        self.assertEqual(self.choice_clashes(fields), [])
+
+    def test_the_choice_check_sees_filled_templates_too(self):
+        # Ohne diesen Fall bliebe unbemerkt, dass die Prüfung nur exakte Schlüssel erkennt.
+        templates = [g for g, e in EN.items() if "{}" in g and e != g]
+        self.assertTrue(templates)
+        filled = max(templates, key=len).replace("{}", "17")
+        self.assertNotIn(filled, EN)
+        field = {"key": "mode", "options": [{"value": filled}, {"value": "auto"}]}
+        self.assertEqual(
+            self.choice_clashes([("demo", field)]), [f"demo.mode={filled}"]
         )
 
 
@@ -962,6 +1033,43 @@ class FrontendRuntimeTest(unittest.TestCase):
         self.assertEqual(english["blank"], ["", "   ", " 42 "])
         self.assertEqual(english["unknown"], "Gibt es nicht im Katalog")
         self.assertEqual(english["notText"], 42)
+
+    def test_every_frontend_template_matches_like_the_backend_algorithm(self):
+        """Dieselbe Vorlage, dieselben Werte: static/i18n.js und energie/i18n.py liefern dasselbe.
+
+        Das Backend baut seine Muster in Python, die Seite in JS (Regex-Syntax, Reihenfolge,
+        leere Werte). Weicht eine Seite ab, übersetzt sie eine Vorlage anders als die andere."""
+        templates = self.page["templates"]
+        self.assertTrue(templates)  # sonst prüft der Test nichts
+        catalogue = {case["german"]: case["english"] for case in templates}
+        self.addCleanup(setattr, i18n, "_patterns", None)
+        i18n._patterns = None  # die Muster aus dem Katalog der Seite neu bauen
+        with mock.patch.object(lang_en, "EN", catalogue):
+            for template in templates:
+                for case in template["cases"]:
+                    expected = template["english"].format(*case["values"])
+                    label = (template["german"], case["input"])
+                    self.assertEqual(case["output"], expected, label)
+                    self.assertEqual(i18n._tr(case["input"], i18n.EN), expected, label)
+
+    def test_the_most_specific_frontend_template_wins(self):
+        # Gegenstück zu test_the_most_specific_template_wins: auf den ersten Text passen beide
+        self.assertEqual(self.page["precedence"], ["long 1 2", "short 1"])
+
+    def test_templates_without_edge_placeholder_have_no_edge_whitespace(self):
+        # static/i18n.js gleicht den Rohtext (mit Rand-Leerraum) nur gegen Vorlagen mit Platzhalter
+        # am Anfang oder Ende ab. Das ist nur gleichwertig, solange keine andere Vorlage selbst
+        # mit Leerraum beginnt oder endet.
+        templates = [case["german"] for case in self.page["templates"]]
+        self.assertTrue(templates)  # sonst prüft der Test nichts
+        odd = [
+            german
+            for german in templates
+            if not german.startswith("{}")
+            and not german.endswith("{}")
+            and german != german.strip()
+        ]
+        self.assertEqual(odd, [])
 
     def test_german_page_keeps_texts_but_fills_values(self):
         german = self.page["german"]

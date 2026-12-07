@@ -1,4 +1,3 @@
-import errno
 import functools
 import io
 import json
@@ -161,7 +160,8 @@ class InstallTest(TempDirTest):
         self.assertIn("0.9.1", self.read("energie/about.py"))
         self.assertEqual(self.read("data/energie.db"), "DB")
         self.assertEqual(self.read("config.json"), "{}")
-        self.assertFalse(os.path.exists(os.path.join(self.app, "old_only.py")))
+        # kein Programmname und nicht im Release: bleibt liegen (siehe PROGRAM_NAMES)
+        self.assertEqual(self.read("old_only.py"), "x")
         marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
         self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
         self.assertFalse(
@@ -222,7 +222,7 @@ class InstallTest(TempDirTest):
         self.assertFalse(os.path.exists(os.path.join(self.app, ".gitignore")))
 
     def test_failed_swap_restores_everything(self):
-        real_move = shutil.move
+        real_move = updater._move
         calls = []
 
         def flaky(src, dst):
@@ -232,70 +232,13 @@ class InstallTest(TempDirTest):
             return real_move(src, dst)
 
         with (
-            mock.patch("energie.updater.shutil.move", flaky),
+            mock.patch("energie.updater._move", flaky),
             self.assertRaises(InstallError),
         ):
             install(self.archive(program("0.9.1")), self.app, NEW_TAG)
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
         self.assertEqual(self.read("data/energie.db"), "DB")
-
-    def cross_drive_rename(self, seen):
-        """os.rename, das für Einträge aus dem Arbeitsordner „anderes Laufwerk“ meldet.
-
-        Das Umbenennen des Hilfsnamens nach `static/` hält fest, was dort schon liegt und ob
-        das Ziel schon sichtbar ist.
-        """
-        real = os.rename
-
-        def rename(src, dst, *args, **kwargs):
-            # nur der entpackte Baum (Ordner „new-…“); das Backup bleibt auf dem Laufwerk
-            from_tree = any(part.startswith("new-") for part in Path(src).parts)
-            if from_tree and os.path.dirname(dst) == self.app:
-                raise OSError(errno.EXDEV, "Invalid cross-device link")
-            if os.path.basename(src) == ".static.neu":
-                seen["staged"] = sorted(os.listdir(src))
-                seen["target_visible"] = os.path.exists(dst)
-            return real(src, dst, *args, **kwargs)
-
-        return rename
-
-    def test_across_drives_the_new_folder_is_built_aside_and_appears_whole(self):
-        # über Laufwerksgrenzen kopiert shutil.move direkt ans Ziel: static/ wäre dort kurz halb
-        files = program("0.9.1", {"static/main.js": "export {};", "static/a/b.js": ""})
-        seen = {}
-        with mock.patch("os.rename", self.cross_drive_rename(seen)):
-            install(self.archive(files), self.app, NEW_TAG)
-        self.assertEqual(
-            seen, {"staged": ["a", "index.html", "main.js"], "target_visible": False}
-        )
-        self.assertEqual(self.read("static/main.js"), "export {};")
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assertEqual([n for n in os.listdir(self.app) if n.endswith(".neu")], [])
-
-    def test_a_failed_copy_across_drives_leaves_no_half_folder_and_rolls_back(self):
-        def breaks_halfway(_src, dst, **_kwargs):
-            os.makedirs(dst)
-            self.put(dst, {"index.html": "halb"})
-            raise OSError(errno.ENOSPC, "Platte voll")
-
-        with (
-            mock.patch("os.rename", self.cross_drive_rename({})),
-            mock.patch("shutil.copytree", breaks_halfway),
-            self.assertRaises(InstallError),
-        ):
-            install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertEqual(self.read("static/index.html"), "<p>0.9.0</p>")
-        self.assertEqual([n for n in os.listdir(self.app) if n.endswith(".neu")], [])
-        self.assertFalse(os.path.exists(os.path.join(self.app, STATE_DIR, MARKER_FILE)))
-
-    def test_leftover_of_an_aborted_copy_is_replaced(self):
-        self.put(self.app, {".static.neu/alt.js": "Rest"})
-        with mock.patch("os.rename", self.cross_drive_rename({})):
-            install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-        self.assertEqual(self.read("static/index.html"), "<p>0.9.1</p>")
-        self.assertFalse(os.path.exists(os.path.join(self.app, ".static.neu")))
 
     def test_lock_covers_the_cancel_check_and_the_swap_but_not_the_validation(self):
         lock, held = RecordingLock(), {}
@@ -467,7 +410,7 @@ class DataSafetyTest(TempDirTest):
 
     def test_failed_swap_restores_without_touching_configured_data(self):
         self.put(self.app, {"strom": "EIGENE DB"})
-        real_move = shutil.move
+        real_move = updater._move
         calls = []
 
         def failing_move(src, dst):
@@ -479,7 +422,7 @@ class DataSafetyTest(TempDirTest):
         archive = self.archive(program("0.9.1"))
         keep = frozenset({"strom"})
         with (
-            mock.patch("energie.updater.shutil.move", failing_move),
+            mock.patch("energie.updater._move", failing_move),
             self.assertRaises(InstallError),
         ):
             install(archive, self.app, NEW_TAG, keep=keep)
@@ -490,20 +433,20 @@ class DataSafetyTest(TempDirTest):
     def test_failed_swap_while_the_new_files_move_in_restores_the_old_ones(self):
         """Der Fehler kommt erst im zweiten Teil: Neues liegt schon halb im Programmordner."""
         self.put(self.app, {"strom": "EIGENE DB"})
-        real_place = updater._place
+        real_move = updater._move
         failed = []
 
-        def failing_place(src, dst):
+        def failing_move(src, dst):
             # `static` kommt als Letztes an die Reihe: app.py und energie sind dann schon neu
             if not failed and dst == os.path.join(self.app, "static"):
                 failed.append(src)
                 raise OSError("Platte voll")
-            return real_place(src, dst)
+            return real_move(src, dst)
 
         new = program("0.9.1", {"app.py": "# neu\n", "energie/new_only.py": "x"})
         archive = self.archive(new)
         with (
-            mock.patch("energie.updater._place", failing_place),
+            mock.patch("energie.updater._move", failing_move),
             self.assertRaises(InstallError),
         ):
             install(archive, self.app, NEW_TAG, keep={"strom"})

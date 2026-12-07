@@ -40,6 +40,10 @@
     gespeichert.</p>
 
   <h3>Einrichten: die Reihenfolge</h3>
+  <p>Oben rechts gibt es zwei Zugänge: <b>Einrichtung</b> (Schieberegler-Symbol) für Preise,
+    Kreise und Gruppen, also das, was die Auswertung betrifft, und <b>Einstellungen</b> (Zahnrad)
+    für Konnektoren, Quellen, Alarme, Push, Export und System. Die Einrichtung sehen nur
+    Administratoren; Benutzer haben nur die Einstellungen mit Export, Info und Konto.</p>
   <ol>
     <li><b>Konnektoren</b> (Einstellungen → Konnektoren), nur wenn Werte nicht von Home Assistant
       kommen: Gerät anbinden und testen.</li>
@@ -49,12 +53,12 @@
       Entladen. Sonst „Vorzeichen umkehren“. Außerdem die <i>Lage der Vue-Hauptwandler</i>
       wählen (Unterverteilung oder Netzanschluss) und optional die installierte Anlage
       (kWp und kWh) eintragen.</li>
-    <li><b>Preise</b>, nötig: Bezugspreis und Einspeisevergütung, jeweils mit „gültig ab“. Eine
+    <li><b>Preise</b> (Einrichtung → Preise), nötig: Bezugspreis und Einspeisevergütung, jeweils mit „gültig ab“. Eine
       Preisänderung gilt nicht rückwirkend. Bis dahin rechnet die App mit einem Platzhalter von
       0,30 €/kWh.</li>
-    <li><b>Kreise</b>: Namen vergeben, Phase prüfen, bei Bedarf einen eigenen Preis oder eine
+    <li><b>Kreise</b> (Einrichtung → Kreise): Namen vergeben, Phase prüfen, bei Bedarf einen eigenen Preis oder eine
       Alarmschwelle (W) setzen.</li>
-    <li><b>Gruppen</b>: Kreise zusammenfassen, z. B. die drei Phasen eines Drehstrom-Verbrauchers.
+    <li><b>Gruppen</b> (Einrichtung → Gruppen): Kreise zusammenfassen, z. B. die drei Phasen eines Drehstrom-Verbrauchers.
       Alles, was in keiner Gruppe ist, erscheint als „Außerhalb der Gruppen“.</li>
     <li>Optional: <b>Alarme</b> (Verzögerung), <b>Push</b> (Handy-Meldungen, Entwarnung, Ruhezeit,
       Berichte), <b>System</b> (Rechnername, Bundesland für Feiertage, Sprache, Datensicherung, Neustart).
@@ -156,7 +160,7 @@
     <dt>mDNS (Rechnername)</dt>
     <dd>Der Server meldet sich im Heimnetz als <code>&lt;Name&gt;.local</code>, damit man keine IP-Adresse merken muss. Ist der Name nicht mehr auflösbar, startet sich der Server selbst neu (Prüfung jede Minute, höchstens 3-mal).</dd>
     <dt>Auto-Update</dt>
-    <dd>Der Server holt neue Versionen selbst aus einem GitHub-Release (Einstellungen → System). Wie oft er nachsieht, ist wählbar (1 mal am Tag bis jede Minute, Standard jede Stunde); „Jetzt prüfen“ fragt sofort. Schlägt ein Update fehl, stellt er die alte Version wieder her und zeigt oben eine Warnung.</dd>
+    <dd>Der Server holt neue Versionen selbst aus einem GitHub-Release (Einstellungen → System). Wie oft er nachsieht, ist wählbar (1 mal am Tag bis jede Minute, Standard jede Stunde); „Jetzt prüfen“ fragt sofort. Schlägt ein Update fehl, stellt er die alte Version wieder her und zeigt oben eine Warnung. Steht dort „das Programm ist unvollständig“, ließ sich die alte Version nicht ganz zurückholen: Was fehlt, liegt in der Regel im Programmordner unter <code>.update/backup</code>; den Ordner nicht löschen. Der Server versucht den Rückweg selbst erneut. Bleibt die Warnung, die Dateien von Hand zurückkopieren oder, falls der Ordner leer ist, das Programm neu installieren. Sie verschwindet mit dem nächsten erfolgreichen Update; nach einer Reparatur von Hand auch, wenn man <code>.update/failed.json</code> löscht (dann wird das gescheiterte Release erneut versucht).</dd>
     <dt>Release Candidate</dt>
     <dd>Vorabversion (Tag z. B. <code>v1.0.0-rc1</code>), die erst mit dem Schalter „Auch Release Candidates“ installiert wird.</dd>
     <dt>PID (Prozess-Nr.)</dt>

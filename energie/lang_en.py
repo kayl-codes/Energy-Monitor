@@ -355,6 +355,15 @@ EN = {
     ),
     "Auto-Update funktioniert nicht: {}": "Auto-update does not work: {}",
     "Neue Version antwortet nicht": "New version does not respond",
+    "Dateien ließen sich nicht ersetzen: {}; Reste der neuen Fassung bleiben liegen: {}": (
+        "Files could not be replaced: {}; leftovers of the new version stay in place: {}"
+    ),
+    "Update-Marke nicht schreibbar: {}; Reste der neuen Fassung bleiben liegen: {}": (
+        "Update marker cannot be written: {}; leftovers of the new version stay in place: {}"
+    ),
+    "{}; Reste der neuen Fassung bleiben liegen: {}": (
+        "{}; leftovers of the new version stay in place: {}"
+    ),
     "Geschützte Pfade nicht bestimmbar: {}": "Protected paths cannot be determined: {}",
     "Ein Datenpfad liegt im Ordner {} des Updaters, der beim Update geleert wird": (
         "A data path lies in the updater folder {}, which is emptied during the update"
@@ -369,6 +378,23 @@ EN = {
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",
     "Dateien ließen sich nicht ersetzen: {}": "Files could not be replaced: {}",
+    "Dateien ließen sich nicht ersetzen, der Rückweg ist unvollständig: {}": (
+        "Files could not be replaced and the way back is incomplete: {}"
+    ),
+    "Dateien lassen sich nicht verschieben (Rechte?), nichts wurde verändert: {}": (
+        "Files cannot be moved (permissions?), nothing was changed: {}"
+    ),
+    "Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {}": (
+        "Rollback incomplete, the old version is still in .update/backup: {}"
+    ),
+    "Update-Marke nicht schreibbar: {}": "Update marker cannot be written: {}",
+    "Die zuletzt eingespielte Version ist noch nicht bestätigt, ihre Vorgängerfassung bleibt gesichert": (
+        "The version installed last is not confirmed yet, its predecessor stays backed up"
+    ),
+    "Rückfall auf die alte Version nicht möglich: {}": "Rollback to the old version not possible: {}",
+    "Update auf {} fehlgeschlagen, das Programm ist unvollständig: die alte Fassung liegt in .update/backup ({}).": (
+        "Update to {} failed, the program is incomplete: the old version is in .update/backup ({})."
+    ),
     "Ungültiges Prüfintervall": "Invalid check interval",
     "Für das Auto-Update werden Repo und Zugriffstoken gebraucht": (
         "Auto-update needs a repo and an access token"
@@ -379,6 +405,14 @@ EN = {
     "Archiv ist größer als 50 MB, abgebrochen": "Archive is larger than 50 MB, aborted",
     "Unzulässiger Eintrag im Archiv: {}": "Invalid entry in the archive: {}",
     "Keine gesicherte Fassung vorhanden": "No saved version available",
+    "Rückfall nicht möglich, die alte Fassung ist nicht mehr vollständig, von Hand wiederherstellen: {}": (
+        "Rollback not possible, the old version is no longer complete, restore it by hand: {}"
+    ),
+    "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
+    "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
+    "Das Backup fehlt und das Programm ist unvollständig": (
+        "The backup is missing and the program is incomplete"
+    ),
     "Download fehlgeschlagen: {}": "Download failed: {}",
     "Archiv unbrauchbar: {}": "Archive unusable: {}",
     "unbekanntes Verfahren": "unknown method",

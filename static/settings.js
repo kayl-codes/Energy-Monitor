@@ -1,6 +1,8 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
-// Einstellungs-Popup: Gruppen | Kreise | Preise | Quellen | Alarme | Push | Export | System | Info |
-// Konto. Konten ohne Admin-Rechte sehen nur Export, Info und Konto.
+// Ein Popup, zwei Zugänge (data-scope der Tabs):
+//   Einrichtung:   Gruppen | Kreise | Preise
+//   Einstellungen: Konnektoren | Quellen | Alarme | Push | Export | System | Info | Konto
+// Konten ohne Admin-Rechte sehen nur Export, Info und Konto (und keine Einrichtung).
 import { $, el, api, fmt, setMsg, parseIso, locale, t, userText } from "./util.js";
 import { adoptLanguage } from "./i18n.js";
 import { STATES } from "./holidays.js";
@@ -20,6 +22,11 @@ const UPDATE_INTERVALS = [
 const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung geladen ist
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
+const SCOPES = {
+  setup: { title: "Einrichtung", first: "groups" },
+  settings: { title: "Einstellungen", first: "connectors" },
+};
+const USER_FIRST_TAB = "export"; // erster sichtbarer Tab eines Kontos ohne Admin-Rechte
 const PRICE = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const SIZE_MB = new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const priceText = (v) => PRICE.format(v);
@@ -74,7 +81,7 @@ export class Settings {
   // onSaved: Seite neu laden; getPeriod: {query, label} des gewählten Zeitraums für den Export
   constructor(onSaved, getPeriod, user) {
     this.onSaved = onSaved;
-    this.firstTab = user.role === "admin" ? "groups" : "export";
+    this.isAdmin = user.role === "admin";
     this.account = new AccountTab(user);
     this.getPeriod = getPeriod;
     this.data = null;
@@ -82,7 +89,8 @@ export class Settings {
     this.dialog = $("settings");
     this.rows = new Map();
     this.connectors = new ConnectorsTab();
-    $("open-settings").addEventListener("click", () => this.open());
+    $("open-setup").addEventListener("click", () => this.open("setup"));
+    $("open-settings").addEventListener("click", () => this.open("settings"));
     $("close-settings").addEventListener("click", () => this.dialog.close());
     for (const tab of this.dialog.querySelectorAll("[role=tab]")) {
       tab.addEventListener("click", () => this.showTab(tab.dataset.tab));
@@ -122,9 +130,13 @@ export class Settings {
     this.build();
   }
 
-  open() {
+  // scope: "setup" (Gruppen, Kreise, Preise) oder "settings" (Technik, System, Konto)
+  open(scope = "settings") {
+    const { title, first } = SCOPES[scope];
+    $("settings-title").textContent = title;
+    for (const tab of this.dialog.querySelectorAll("[role=tab]")) tab.hidden = tab.dataset.scope !== scope;
     this.build();
-    this.showTab(this.firstTab);
+    this.showTab(this.isAdmin ? first : USER_FIRST_TAB);
     this.dialog.showModal();
   }
 

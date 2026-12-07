@@ -244,7 +244,7 @@ Erzeugung, Batterie positiv = Entladen. Der Wert „Aktuell“ im Dialog zeigt, 
 
 ## Alarme
 
-Je Kreis (Einstellungen → Kreise) und je Gruppe lässt sich eine Schwelle in W setzen. Liegt die
+Je Kreis (Einrichtung → Kreise) und je Gruppe lässt sich eine Schwelle in W setzen. Liegt die
 Live-Leistung darüber, beginnt ein Alarm; er endet mit dem ersten Wert, der nicht mehr darüber
 liegt. Eine Überschreitung ergibt einen Eintrag, egal wie lange sie dauert, mit Beginn, Ende,
 Schwelle, Wert bei Alarm, Höchstwert und Überschreitung. Geprüft wird im Server bei jeder
@@ -384,11 +384,26 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   Vor dem Update auf die nächste Fassung die Datenbank nach `data/` legen und in `config.json`
   `"db_path": "data/energie.db"` eintragen (Server vorher beenden, auch `-wal` und `-shm`
   mitnehmen). Die alten Daten einer verunglückten Aktualisierung liegen noch in
-  `.update/backup/`; das nächste Update überschreibt diesen Ordner.
+  `.update/backup/`; das nächste Update legt diesen Ordner als `.update/backup-rest-<Zeit>` beiseite,
+  statt ihn zu löschen.
+- **Getauscht** wird, was das Release mitbringt, plus die bekannten Programmnamen (`app.py`,
+  `energie/`, `static/`, `docs/` …). Andere Einträge im Programmordner, etwa ein dort
+  angelegter Ordner, bleiben liegen. Ein Backup eines früheren Tauschs überschreibt das Update
+  nie: Ein Rest eines gescheiterten Tauschs wird zuerst zurückgespielt, gelingt das nicht, bleibt
+  das Backup liegen und das Update bricht ab. Vor dem ersten Verschieben für das neue Release
+  prüft das Update dann die Rechte (ein Ordner, in den der Dienstbenutzer nicht schreiben darf,
+  lässt sich nicht verschieben); scheitert das, bricht es ab, ohne dass das neue Release etwas
+  verändert hat. Plan und Stand des Tauschs stehen in `.update/swap.json`.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
-  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht.
+  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht. Das gilt auch,
+  wenn schon der Dateitausch scheitert. Ist dabei sogar der Rückweg nicht vollständig gelungen,
+  steht in der Warnung „Programm unvollständig“, und die Reste der alten Fassung liegen in
+  `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
+  wiederholt. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
+  `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
   `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
   stürzt die neue Version vor dem ersten Start ab, bleibt er aus. Der Importtest vor dem Tausch
