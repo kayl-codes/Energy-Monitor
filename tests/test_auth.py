@@ -2212,6 +2212,23 @@ class HttpTest(unittest.TestCase):
                 self.assertEqual(own, peer)
         self.assertEqual(len(logged.output), 1)  # der Hinweis kommt einmal je Start
         self.assertIn('"trust_proxy": true', logged.output[0])
+        with self.assertNoLogs(
+            "energie", "WARNING"
+        ):  # mit der Einstellung gibt es keinen
+            auth_http._hint_unused_proxy.cache_clear()
+            TRUSTED("127.0.0.1", spoofed)
+
+    def test_unusable_header_without_the_setting_names_the_setting(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        with self.assertLogs("energie", "WARNING") as logged:
+            own = auth_http.client_address(
+                "127.0.0.1", self.forwarded("unbekannt"), trust_proxy=False
+            )
+        self.assertEqual(own, "127.0.0.1")
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn('"trust_proxy": true', logged.output[0])
+        self.assertNotIn("ohne Adresse", logged.output[0])
 
     def test_untrusted_proxy_hint_needs_a_local_proxy(self):
         auth_http._hint_unused_proxy.cache_clear()
@@ -2222,6 +2239,7 @@ class HttpTest(unittest.TestCase):
             auth_http.client_address("192.168.0.20", spoofed, trust_proxy=False)
 
     def test_made_up_addresses_do_not_dodge_the_lock_by_default(self):
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
         # ein Weiterleiter reicht den Kopf durch, das Gerät erfindet jedes Mal eine Adresse
         for number in range(MAX_FAILURES):
             self.failed_setup({"X-Forwarded-For": f"10.9.9.{number}"})
@@ -2241,6 +2259,17 @@ class HttpTest(unittest.TestCase):
                 json.dump({"trust_proxy": written}, fh)
             with self.assertLogs("energie", "WARNING"):
                 self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], False)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({}, fh)  # Schlüssel fehlt: aus, ohne Warnung
+        with self.assertNoLogs("energie", "WARNING"):
+            self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], False)
+
+    def test_example_config_keeps_the_proxy_setting_off(self):
+        # die Datei wird auf jede Installation verteilt: ein true darin schaltete es überall ein
+        example = os.path.join(os.path.dirname(STATIC), "config.example.json")
+        self.assertIs(load_config(example, self.tmp.name)["trust_proxy"], False)
+        with open(example, encoding="utf-8") as fh:
+            self.assertIs(json.load(fh)["trust_proxy"], False)
 
     def test_app_takes_the_proxy_setting_from_the_config(self):
         self.assertFalse(self.app.trust_proxy)  # Standard: aus
@@ -2248,6 +2277,8 @@ class HttpTest(unittest.TestCase):
         cfg |= {"source": "push", "trust_proxy": True}
         app = App(self.app.store, self.app.collector, cfg)
         self.assertTrue(app.trust_proxy)
+        cfg |= {"trust_proxy": "false"}  # ein Text zählt nie als eingeschaltet
+        self.assertFalse(App(self.app.store, self.app.collector, cfg).trust_proxy)
 
     def failed_setup(self, headers):
         """Falscher Einrichtungscode: (Status, Fehlertext)."""
