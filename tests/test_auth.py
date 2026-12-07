@@ -13,7 +13,6 @@ import sqlite3
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -2239,25 +2238,36 @@ class HttpTest(unittest.TestCase):
             spoofed = self.forwarded("100.64.0.7")
             auth_http.client_address("192.168.0.20", spoofed, trust_proxy=False)
 
-    def test_concurrent_first_requests_log_the_proxy_hint_once(self):
+    def test_second_first_request_does_not_log_the_proxy_hint_again(self):
         auth_http._hint_unused_proxy.cache_clear()
         self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
         spoofed = self.forwarded("100.64.0.7")
-        start = threading.Barrier(8, timeout=5)
+        writing, finish = threading.Event(), threading.Event()
+        self.addCleanup(finish.set)
+
+        def slow_warning(*_args, **_kwargs):
+            writing.set()
+            finish.wait(5)
 
         def request():
-            start.wait()
             auth_http.client_address("127.0.0.1", spoofed, trust_proxy=False)
 
-        # ein langsames Protokoll hält die Anfragen im ersten Aufruf fest
+        # Die erste Anfrage schreibt den Hinweis und hält ihn fest, die zweite kommt dazu, bevor
+        # er fertig ist. functools.cache allein ließe auch sie schreiben, erst die Sperre nicht.
         with mock.patch.object(
-            auth_http.LOG, "warning", side_effect=lambda *a, **k: time.sleep(0.05)
+            auth_http.LOG, "warning", side_effect=slow_warning
         ) as warned:
-            threads = [threading.Thread(target=request) for _ in range(8)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join(timeout=5)
+            first = threading.Thread(target=request, daemon=True)
+            second = threading.Thread(target=request, daemon=True)
+            first.start()
+            self.assertTrue(writing.wait(5))
+            second.start()
+            second.join(
+                0.3
+            )  # mit der Sperre wartet sie noch, ohne wäre sie längst im Hinweis
+            finish.set()
+            first.join(5)
+            second.join(5)
         self.assertEqual(warned.call_count, 1)
 
     def test_made_up_addresses_do_not_dodge_the_lock_by_default(self):
