@@ -2244,41 +2244,50 @@ class HttpTest(unittest.TestCase):
         auth_http._hint_unused_proxy.cache_clear()
         self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
         spoofed = self.forwarded("100.64.0.7")
-        writing, reached, finish = (threading.Event() for _ in range(3))
+        writing, contending, finish = (threading.Event() for _ in range(3))
         self.addCleanup(finish.set)
 
         def slow_warning(*_args, **_kwargs):
             writing.set()
             finish.wait(5)
 
-        def read_header(name):
-            reached.set()  # die zweite Anfrage ist in client_address, kurz vor dem Hinweis
-            return spoofed.get_all(name)
+        class ProbeLock:
+            """Meldet jeden Versuch, die Sperre zu nehmen, während der Hinweis noch geschrieben wird."""
 
-        second_headers = mock.Mock()
-        second_headers.get_all.side_effect = read_header
+            def __init__(self, real):
+                self.real = real
+
+            def __enter__(self):
+                if writing.is_set():
+                    contending.set()
+                return self.real.__enter__()
+
+            def __exit__(self, *exc):
+                return self.real.__exit__(*exc)
 
         errors = []
 
-        def request(headers):
+        def request():
             try:
-                auth_http.client_address("127.0.0.1", headers, trust_proxy=False)
+                auth_http.client_address("127.0.0.1", spoofed, trust_proxy=False)
             except Exception as err:  # noqa: BLE001 - der Test prüft, dass keiner auftrat
                 errors.append(err)
 
         # Die erste Anfrage schreibt den Hinweis und hält ihn fest, die zweite kommt dazu, bevor
         # er fertig ist. functools.cache allein ließe auch sie schreiben, erst die Sperre nicht.
-        with mock.patch.object(
-            auth_http.LOG, "warning", side_effect=slow_warning
-        ) as warned:
-            first = threading.Thread(target=request, args=(spoofed,), daemon=True)
-            second = threading.Thread(
-                target=request, args=(second_headers,), daemon=True
-            )
+        # Ohne Sperre im Code meldet die Sonde nie einen Versuch, dann schlägt contending.wait fehl.
+        with (
+            mock.patch.object(
+                auth_http.LOG, "warning", side_effect=slow_warning
+            ) as warned,
+            mock.patch.object(auth_http, "_HINT_LOCK", ProbeLock(auth_http._HINT_LOCK)),
+        ):
+            first = threading.Thread(target=request, daemon=True)
+            second = threading.Thread(target=request, daemon=True)
             first.start()
             self.assertTrue(writing.wait(5))
             second.start()
-            self.assertTrue(reached.wait(5))
+            self.assertTrue(contending.wait(5))
             second.join(
                 0.3
             )  # mit der Sperre wartet sie noch, ohne wäre sie längst im Hinweis
