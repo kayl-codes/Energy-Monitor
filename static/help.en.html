@@ -152,7 +152,7 @@
     <dt>mDNS (computer name)</dt>
     <dd>The server announces itself on the home network as <code>&lt;name&gt;.local</code> so you do not have to remember an IP address. If the name can no longer be resolved, the server restarts itself (checked every minute, at most 3 times).</dd>
     <dt>Auto-update</dt>
-    <dd>The server fetches new versions by itself from a GitHub release (Settings → System). How often it looks is selectable (once a day to every minute, default every hour); “Check now” asks immediately. If an update fails, it restores the old version and shows a warning at the top.</dd>
+    <dd>The server fetches new versions by itself from a GitHub release (Settings → System). How often it looks is selectable (once a day to every minute, default every hour); “Check now” asks immediately. If an update fails, it restores the old version and shows a warning at the top. If it says that the program is incomplete, the old version could not be brought back completely: what is missing is usually in <code>.update/backup</code> inside the program folder; do not delete that folder. The server tries the way back again by itself. If the warning stays, copy the files back by hand or, if the folder is empty, reinstall the program. It disappears with the next successful update; after a manual repair also when you delete <code>.update/failed.json</code> (the failed release is then tried again).</dd>
     <dt>Release candidate</dt>
     <dd>Pre-release (tag e.g. <code>v1.0.0-rc1</code>), only installed with the switch “Also install release candidates”.</dd>
     <dt>PID (process no.)</dt>

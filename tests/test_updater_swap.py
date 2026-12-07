@@ -1438,12 +1438,21 @@ class WatcherSwapFailureTest(SwapTestCase):
 
     def test_a_stale_restoring_state_also_clears_a_persisted_incomplete_flag(self):
         updater.mark_failed(self.app, NEW_TAG, "Test", None, True)
-        self.put_swap_state("restoring")
+        self.put_plan([])  # mit dem Vermerk, dass das Alte zurück war
         with self.assertLogs("energie", "WARNING"):
             self.assertIsNone(self.watcher.tick())
         failed = read_json(os.path.join(self.state, FAILED_FILE))
         self.assertNotIn("incomplete", failed)
         self.assertNotIn("unvollständig", self.watcher.warning())
+
+    def test_a_stale_state_without_the_old_back_note_keeps_the_incomplete_warning(self):
+        updater.mark_failed(self.app, NEW_TAG, "Test", None, True)
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertTrue(read_json(os.path.join(self.state, FAILED_FILE))["incomplete"])
+        self.assertIn("unvollständig", self.watcher.warning())
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
 
     def test_a_stale_restoring_state_clears_the_flags_of_the_failed_way_back(self):
         self.watcher._rollback_half = True

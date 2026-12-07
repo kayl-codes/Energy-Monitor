@@ -601,6 +601,9 @@ def _preflight(app_dir, names):
 
     Verzeichnisse lassen sich nur verschieben, wenn man in ihnen schreiben darf; ein Ordner von
     root im Programmordner verhindert das. Dann bricht das Update ab, bevor etwas verändert wurde.
+    Geprüft wird der ganze Baum, nicht nur der oberste Ordner: Das nächste Update löscht das
+    Backup samt Inhalt, und über Laufwerksgrenzen kopiert `_move` und löscht die Quelle; beides
+    braucht Schreibrecht in jedem Unterordner.
     Unter Windows und als root meldet `os.access` fast immer „erlaubt“: Dort schützt nur der
     Rückweg (und dass fremde Einträge gar nicht erst angefasst werden).
     """
@@ -1062,9 +1065,9 @@ class UpdateWatcher:
             False  # Rückfall unvollständig: das Programm ist halb alt, halb neu
         )
         self._skipped = set()  # (Repo, Tag) gescheiterter Releases, deren Fehlmarke sich nicht schreiben ließ
-        self._rollback_retry_at = float(
-            "-inf"
-        )  # monotone Zeit, vor der kein Rückfall folgt
+        # Monotone Zeit, vor der kein Rückfall folgt. Bewusst nur im Speicher: Nach einem
+        # Neustart (etwa nach geordneten Rechten) ist sofort ein neuer Versuch erwünscht.
+        self._rollback_retry_at = float("-inf")
         self._settings_rev = 0
         self._save_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -1334,10 +1337,10 @@ class UpdateWatcher:
             self._rollback_half = True
             return "rollback_failed"
         LOG.warning("Veraltete Tauschmarke ohne Backup, wird entfernt")
-        # `restore()` hatte alles Alte schon zurück
-        old_back = plan.get(SWAP_OLD_BACK) is True
-        leftovers = _drop_new_only(self.app_dir, plan, keep) if old_back else []
-        self._note_restored(leftovers)  # eine „incomplete“-Fehlmarke gilt nicht mehr
+        # Nur der Vermerk belegt, dass `restore()` alles Alte schon zurück hatte. Ohne ihn bleibt
+        # eine „incomplete“-Fehlmarke stehen und die Warnung mit ihr.
+        if plan.get(SWAP_OLD_BACK) is True:
+            self._note_restored(_drop_new_only(self.app_dir, plan, keep))
         _forget_swap(state_dir)
         self._rollback_error = None
         self._rollback_half = False
