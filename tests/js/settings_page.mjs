@@ -45,9 +45,13 @@ const systemForm = placeholder({
   holiday_state: Object.create(select),
   language: Object.create(select),
 });
+const proxyBox = { checked: false };
+const proxyFields = { disabled: true };
 const elements = new Map([
   ["update-form", placeholder({ update_interval: select })],
   ["system-form", systemForm],
+  ["proxy-form", placeholder({ trust_proxy: proxyBox })],
+  ["proxy-fields", proxyFields],
 ]);
 
 globalThis.document = {
@@ -82,9 +86,14 @@ let failNext = false;
 const lockState = () =>
   [systemForm.hostname, systemForm.holiday_state, systemForm.language].map((c) => !!c.disabled);
 let lockedDuring = null;
+const proxyLocked = [];
 globalThis.fetch = async (_path, options) => {
-  lockedDuring ??= lockState();
-  sent.push(JSON.parse(options.body));
+  if (options?.body) {
+    lockedDuring ??= lockState();
+    const body = JSON.parse(options.body);
+    if ("trust_proxy" in body) proxyLocked.push(proxyFields.disabled);
+    sent.push(body);
+  }
   if (failNext) {
     failNext = false;
     return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
@@ -139,8 +148,35 @@ const lockedAfterFailure = lockState(); // auch nach einem Fehler wieder frei
 await submit(settings);
 const afterFailure = sent.length - beforeFailure;
 
+// Proxy-Schalter: ohne geladenen Stand gesperrt, gesendet wird immer der angezeigte Wert
+const submitProxy = () => settings.saveProxy({ preventDefault: () => {} });
+const proxy = {};
+proxyFields.disabled = false;
+failNext = true;
+await settings.loadSystem();
+proxy.lockedAfterFailedLoad = proxyFields.disabled;
+serverState.trust_proxy = true;
+await settings.loadSystem();
+proxy.loaded = [proxyBox.checked, proxyFields.disabled];
+const beforeProxy = sent.length;
+proxyBox.checked = false;
+serverState.trust_proxy = false;
+await submitProxy();
+await submitProxy();
+proxyBox.checked = true; // noch nicht gespeichert
+await submit(settings);
+proxy.keptAfterSystemSave = proxyBox.checked;
+failNext = true;
+await submitProxy();
+proxy.afterFailure = [proxyBox.checked, proxyFields.disabled];
+await submitProxy(); // der Server antwortet mit "aus"
+proxy.followsServer = proxyBox.checked;
+proxy.sent = sent.slice(beforeProxy).filter((body) => "trust_proxy" in body);
+proxy.lockedDuring = proxyLocked;
+
 console.log(
   JSON.stringify({
+    proxy,
     options: select.children.map((o) => [o.tag, o.attrs.value, o.textContent]),
     initial,
     shown,

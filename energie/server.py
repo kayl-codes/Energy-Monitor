@@ -157,6 +157,25 @@ def _proxy_choice(data):
     return {PROXY_SETTING_KEY: value}
 
 
+def _stored_trust_proxy(store, configured):
+    """Der Schalter der Oberfläche geht vor; nur ohne ihn gilt config.json."""
+    raw = store.setting(PROXY_SETTING_KEY)
+    if raw is None:
+        return configured
+    if raw not in ("true", "false"):
+        # kein Rückfall auf die Datei: sie könnte "ein" sagen, obwohl ausgeschaltet wurde
+        LOG.warning("Gespeicherter Proxy-Schalter ist unlesbar, er gilt als aus")
+        return False
+    enabled = raw == "true"
+    if enabled != configured:
+        LOG.info(
+            "Anmeldesperre je Gerät hinter einem Proxy: %s (Schalter der Einstellungen, "
+            "nicht config.json)",
+            "ein" if enabled else "aus",
+        )
+    return enabled
+
+
 def _times(values, factors):
     """Elementweise values × factors; None, wenn eines fehlt."""
     return [
@@ -219,11 +238,7 @@ class App:
         self.source = cfg["source"]
         self.config = {c["key"]: c for c in cfg["channels"]}
         self.ingest_secret = cfg.get("ingest_secret", "")
-        # der Schalter der Oberfläche geht vor; ohne ihn gilt config.json
-        proxy = store.json_setting(PROXY_SETTING_KEY, None)
-        self.trust_proxy = (
-            proxy if isinstance(proxy, bool) else cfg.get("trust_proxy") is True
-        )
+        self.trust_proxy = _stored_trust_proxy(store, cfg.get("trust_proxy") is True)
         energy = self.energy_config()
         collector.configure(energy["sources"], energy["mains_position"])
         collector.set_channel_connector(self.channel_connector())

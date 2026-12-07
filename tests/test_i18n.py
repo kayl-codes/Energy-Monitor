@@ -981,8 +981,8 @@ class FrontendRuntimeTest(unittest.TestCase):
             raise AssertionError(result.stderr)
         cls.page = json.loads(result.stdout)
 
-    def test_system_settings_send_only_what_changed(self):
-        # eine ältere Seite darf nicht überschreiben, was ein anderes Gerät gespeichert hat
+    def settings_page(self):
+        """Ergebnis des nachgebauten Einstellungsdialogs (tests/js/settings_page.mjs)."""
         result = subprocess.run(
             [
                 shutil.which("node"),
@@ -996,7 +996,26 @@ class FrontendRuntimeTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        page = json.loads(result.stdout)
+        return json.loads(result.stdout)
+
+    def test_proxy_switch_sends_what_it_shows_and_needs_a_loaded_state(self):
+        proxy = self.settings_page()["proxy"]
+        self.assertTrue(proxy["lockedAfterFailedLoad"])
+        self.assertEqual(proxy["loaded"], [True, False])  # angehakt und bedienbar
+        self.assertEqual(
+            proxy["sent"], [{"trust_proxy": on} for on in (False, False, True, True)]
+        )
+        self.assertEqual(proxy["lockedDuring"], [True, True, True, True])
+        self.assertTrue(proxy["keptAfterSystemSave"])
+        self.assertEqual(proxy["afterFailure"], [True, False])  # wieder bedienbar
+        self.assertFalse(proxy["followsServer"])
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertIn('<fieldset id="proxy-fields" class="stack" disabled>', page)
+
+    def test_system_settings_send_only_what_changed(self):
+        # eine ältere Seite darf nicht überschreiben, was ein anderes Gerät gespeichert hat
+        page = self.settings_page()
         self.assertEqual(page["overlap"], 1)  # zweimal abgesendet, einmal gesendet
         # während des Speicherns sind die Felder gesperrt, danach wieder frei
         self.assertEqual(page["lockedDuring"], [True, True, True])

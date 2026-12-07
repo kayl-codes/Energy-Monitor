@@ -625,9 +625,20 @@ export class Settings {
 
   // ---------------------------------------------------------------- System (Name, Backup)
 
+  // eigener Weg neben showSystem: Das Speichern der anderen Felder lässt den Schalter stehen
+  showProxy(cfg) {
+    $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
+    $("proxy-fields").disabled = false;
+  }
+
   async loadSystem() {
+    // bedienbar erst mit dem Stand des Servers, sonst speicherte ein Klick ein falsches "aus"
+    $("proxy-fields").disabled = true;
+    setMsg($("proxy-msg"), "");
     try {
-      this.showSystem(await api("/api/system"));
+      const cfg = await api("/api/system");
+      this.showSystem(cfg);
+      this.showProxy(cfg);
       this.showBackup(await api("/api/backup"));
       this.showUpdate(await api("/api/update"));
     } catch (err) {
@@ -698,8 +709,6 @@ export class Settings {
     const lang = $("system-form").language;
     lang.replaceChildren(...Object.entries(cfg.languages).map(([code, name]) => el("option", name, { value: code })));
     lang.value = cfg.language;
-    $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
-    setMsg($("proxy-msg"), "");
     window.dispatchEvent(new CustomEvent("energie-system", { detail: cfg }));
     $("system-url").textContent = `${cfg.hostname}.local:${location.port || 80}`;
     const note = cfg.running
@@ -711,21 +720,18 @@ export class Settings {
   async saveProxy(ev) {
     ev.preventDefault();
     const box = $("proxy-form").trust_proxy;
-    const button = $("proxy-form").querySelector('[type="submit"]');
-    button.disabled = true;
-    box.disabled = true;
+    const fields = $("proxy-fields");
+    fields.disabled = true;
+    setMsg($("proxy-msg"), "");
     try {
-      // nur Geändertes senden, sonst überschriebe eine ältere Seite den Stand eines anderen Geräts
-      const changed = box.checked === this.system?.trust_proxy ? {} : { trust_proxy: box.checked };
-      const saved = await api("/api/system", changed);
-      this.system = { ...this.system, trust_proxy: saved.trust_proxy };
+      // immer den angezeigten Wert senden: "Gespeichert." heißt dann, dass genau er gilt
+      const saved = await api("/api/system", { trust_proxy: box.checked });
       box.checked = saved.trust_proxy;
       setMsg($("proxy-msg"), "Gespeichert.");
     } catch (err) {
       setMsg($("proxy-msg"), err.message, true);
     } finally {
-      button.disabled = false;
-      box.disabled = false;
+      fields.disabled = false;
     }
   }
 

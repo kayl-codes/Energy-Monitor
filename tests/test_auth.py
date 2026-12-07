@@ -2345,15 +2345,23 @@ class HttpTest(unittest.TestCase):
         admin, _ = self.signed_in("/api/auth/setup", self.chef())
         status, answer, _c = self.call("/api/system", {"trust_proxy": True}, admin)
         self.assertEqual((status, answer["trust_proxy"]), (200, True))
-        wrong = {"name": "Chef", "password": PW + "x"}
+        wrong = {"name": "Chef", "password": f"{PW}x"}
         phone = {"X-Forwarded-For": "100.64.0.7"}
         for _ in range(MAX_FAILURES):
-            self.call("/api/auth/login", wrong, headers=phone)
+            answer = self.call("/api/auth/login", wrong, headers=phone)[1]
+            self.assertNotIn("Zu viele", answer["error"])
         answer = self.call("/api/auth/login", wrong, headers=phone)[1]
         self.assertIn("Zu viele", answer["error"])
         right = {"name": "Chef", "password": PW}
         other = {"X-Forwarded-For": "100.64.0.9"}
         self.assertEqual(self.call("/api/auth/login", right, headers=other)[0], 200)
+        # wieder aus, ohne Neustart: alle hinter dem Proxy teilen sich einen Zähler
+        self.call("/api/system", {"trust_proxy": False}, admin)
+        self.assertFalse(self.app.trust_proxy)
+        for _ in range(MAX_FAILURES):
+            self.call("/api/auth/login", wrong, headers=phone)
+        answer = self.call("/api/auth/login", wrong, headers=other)[1]
+        self.assertIn("Zu viele", answer["error"])
 
     def test_proxy_switch_survives_a_restart_and_beats_the_config(self):
         cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
@@ -2371,6 +2379,32 @@ class HttpTest(unittest.TestCase):
         cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
         cfg |= {"source": "push", "trust_proxy": True}
         self.assertTrue(App(self.app.store, self.app.collector, cfg).trust_proxy)
+
+    def test_saving_other_settings_keeps_the_running_proxy_choice(self):
+        self.app.trust_proxy = True
+        self.app.save_system({"holiday_state": "BY"})
+        self.assertTrue(self.app.trust_proxy)
+
+    def test_proxy_switch_stays_when_saving_it_fails(self):
+        with (
+            mock.patch.object(
+                self.app.store,
+                "set_json_settings",
+                side_effect=sqlite3.OperationalError("voll"),
+            ),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.app.save_system({"trust_proxy": True})
+        self.assertFalse(self.app.trust_proxy)
+
+    def test_unreadable_stored_proxy_switch_counts_as_off(self):
+        cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
+        cfg |= {"source": "push", "trust_proxy": True}
+        for broken in ("kaputt", "1", '"true"', ""):
+            self.app.store.set_setting("trust_proxy", broken)
+            with self.assertLogs("energie", "WARNING"):
+                app = App(self.app.store, self.app.collector, cfg)
+            self.assertFalse(app.trust_proxy, broken)
 
     def test_proxy_switch_takes_only_true_or_false(self):
         admin, _ = self.signed_in("/api/auth/setup", self.chef())
