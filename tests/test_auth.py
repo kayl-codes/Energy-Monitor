@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import functools
 import hashlib
 import http.client
 import io
@@ -74,6 +75,10 @@ def squashed(text):
 def wrong_code(code):
     """Ein Einrichtungscode, der sicher nicht der gültige ist (der echte ist zufällig)."""
     return f"{'B' if code[0] == 'A' else 'A'}{code[1:]}"
+
+
+# Gegenstelle eines Proxys, dem die Konfiguration vertraut
+TRUSTED = functools.partial(auth_http.client_address, trust_proxy=True)
 
 
 def setUpModule():
@@ -2124,6 +2129,269 @@ class HttpTest(unittest.TestCase):
         self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": " https , http"}))
         self.assertFalse(auth_http.is_https({"X-Forwarded-Proto": "http, https"}))
         self.assertFalse(auth_http.is_https({}))
+
+    @staticmethod
+    def forwarded(*lines):
+        """Kopfzeilen X-Forwarded-For, wie der Server sie liest (eine Zeile je Wert)."""
+        headers = http.client.HTTPMessage()
+        for line in lines:
+            headers.add_header("X-Forwarded-For", line)
+        return headers
+
+    def test_client_behind_a_local_proxy_is_the_last_forwarded_address(self):
+        own = TRUSTED
+        self.assertEqual(own("127.0.0.1", self.forwarded("100.64.0.7")), "100.64.0.7")
+        self.assertEqual(own("::1", self.forwarded("100.64.0.7")), "100.64.0.7")
+        # was das Gerät selbst vorangestellt hat, zählt nicht
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("6.6.6.6, 100.64.0.7")), "100.64.0.7"
+        )
+        # mehrere Kopfzeilen: der letzte Eintrag der letzten Zeile
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("6.6.6.6", "7.7.7.7, 100.64.0.7")),
+            "100.64.0.7",
+        )
+        # IPv6 wird in die kurze Schreibweise gebracht, ein Gerät hat so nur eine Kennung
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("FD7A:115C:A1E0:0:0:0:0:1")),
+            "fd7a:115c:a1e0::1",
+        )
+
+    def test_client_without_a_usable_forwarded_address_stays_the_peer(self):
+        own = TRUSTED
+        unusable = ((), ("",), ("unbekannt",), ("100.64.0.7,",), ("a" * 5000,))
+        # eine gültige Zeile davor ersetzt die ungültige letzte nicht
+        unusable += (("100.64.0.7", "unbekannt"),)
+        # mit Port oder Klammern ist es keine reine Adresse
+        unusable += (("100.64.0.7:51234",), ("[fd7a::1]:443",))
+        for lines in unusable:
+            for peer in ("127.0.0.1", "::1"):  # es bleibt die jeweilige Gegenstelle
+                self.assertEqual(own(peer, self.forwarded(*lines)), peer)
+
+    def test_unusable_forwarded_address_is_logged_short_and_quoted(self):
+        own = TRUSTED
+        with self.assertLogs("energie", "WARNING") as logged:
+            own("127.0.0.1", self.forwarded("x" * 500))
+        self.assertLess(len(logged.output[0]), 250)
+        self.assertIn("'xxx", logged.output[0])  # als Darstellung mit Anführungszeichen
+        for empty in ("", "100.64.0.7,"):  # auch ein leerer letzter Eintrag fällt auf
+            with self.assertLogs("energie", "WARNING"):
+                own("127.0.0.1", self.forwarded(empty))
+        # kein Fehler: kein Kopf, gültige Adresse, Unsinn von einem anderen Rechner
+        with self.assertNoLogs("energie", "WARNING"):
+            own("127.0.0.1", self.forwarded())
+            own("127.0.0.1", self.forwarded("100.64.0.7"))
+            own("192.168.0.20", self.forwarded("unbekannt"))
+
+    def test_one_device_has_one_address_in_any_spelling(self):
+        own = TRUSTED
+        for spelling in ("::ffff:100.64.0.7", "::FFFF:6440:7", "100.64.0.7"):
+            self.assertEqual(own("127.0.0.1", self.forwarded(spelling)), "100.64.0.7")
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("fe80::1%eth0")), "fe80::1"
+        )  # ohne Zonen-Kennung
+
+    def test_forwarded_address_from_another_machine_is_ignored(self):
+        # sonst wählte sich jedes Gerät seine Kennung selbst und umginge die Sperre
+        spoofed = self.forwarded("100.64.0.7")
+        for peer in ("192.168.0.20", "100.64.0.8", "fe80::1", "0.0.0.0", "128.0.0.1"):
+            self.assertEqual(TRUSTED(peer, spoofed), peer)
+
+    def test_every_loopback_peer_counts_as_a_local_proxy(self):
+        spoofed = self.forwarded("100.64.0.7")
+        for peer in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"):
+            self.assertEqual(TRUSTED(peer, spoofed), "100.64.0.7")
+        # IPv4 in IPv6 von einem anderen Rechner bleibt ein fremder Peer
+        self.assertEqual(TRUSTED("::ffff:192.168.0.20", spoofed), "::ffff:192.168.0.20")
+
+    def test_forwarded_address_counts_only_when_the_proxy_is_trusted(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        spoofed = self.forwarded("100.64.0.7")
+        with self.assertLogs("energie", "WARNING") as logged:
+            for peer in ("127.0.0.1", "127.0.0.1", "::1"):
+                own = auth_http.client_address(peer, spoofed, trust_proxy=False)
+                self.assertEqual(own, peer)
+        self.assertEqual(len(logged.output), 1)  # der Hinweis kommt einmal je Start
+        self.assertIn('"trust_proxy": true', logged.output[0])
+        with self.assertNoLogs(
+            "energie", "WARNING"
+        ):  # mit der Einstellung gibt es keinen
+            auth_http._hint_unused_proxy.cache_clear()
+            TRUSTED("127.0.0.1", spoofed)
+
+    def test_unusable_header_without_the_setting_names_the_setting(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        with self.assertLogs("energie", "WARNING") as logged:
+            own = auth_http.client_address(
+                "127.0.0.1", self.forwarded("unbekannt"), trust_proxy=False
+            )
+        self.assertEqual(own, "127.0.0.1")
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn('"trust_proxy": true', logged.output[0])
+        self.assertNotIn("ohne Adresse", logged.output[0])
+
+    def test_untrusted_proxy_hint_needs_a_local_proxy(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        with self.assertNoLogs("energie", "WARNING"):
+            auth_http.client_address("127.0.0.1", self.forwarded(), trust_proxy=False)
+            spoofed = self.forwarded("100.64.0.7")
+            auth_http.client_address("192.168.0.20", spoofed, trust_proxy=False)
+
+    def test_second_first_request_does_not_log_the_proxy_hint_again(self):
+        auth_http._hint_unused_proxy.cache_clear()
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        spoofed = self.forwarded("100.64.0.7")
+        writing, contending, finish = (threading.Event() for _ in range(3))
+        self.addCleanup(finish.set)
+
+        def slow_warning(*_args, **_kwargs):
+            writing.set()
+            finish.wait(5)
+
+        class ProbeLock:
+            """Meldet jeden Versuch, die Sperre zu nehmen, während der Hinweis noch geschrieben wird."""
+
+            def __init__(self, real):
+                self.real = real
+
+            def __enter__(self):
+                if writing.is_set():
+                    contending.set()
+                return self.real.__enter__()
+
+            def __exit__(self, *exc):
+                return self.real.__exit__(*exc)
+
+        errors = []
+
+        def request():
+            try:
+                auth_http.client_address("127.0.0.1", spoofed, trust_proxy=False)
+            except Exception as err:  # noqa: BLE001 - der Test prüft, dass keiner auftrat
+                errors.append(err)
+
+        # Die erste Anfrage schreibt den Hinweis und hält ihn fest, die zweite kommt dazu, bevor
+        # er fertig ist. functools.cache allein ließe auch sie schreiben, erst die Sperre nicht.
+        # Ohne Sperre im Code meldet die Sonde nie einen Versuch, dann schlägt contending.wait fehl.
+        with (
+            mock.patch.object(
+                auth_http.LOG, "warning", side_effect=slow_warning
+            ) as warned,
+            mock.patch.object(auth_http, "_HINT_LOCK", ProbeLock(auth_http._HINT_LOCK)),
+        ):
+            first = threading.Thread(target=request, daemon=True)
+            second = threading.Thread(target=request, daemon=True)
+            first.start()
+            self.assertTrue(writing.wait(5))
+            second.start()
+            self.assertTrue(contending.wait(5))
+            second.join(
+                0.3
+            )  # mit der Sperre wartet sie noch, ohne wäre sie längst im Hinweis
+            finish.set()
+            first.join(5)
+            second.join(5)
+        # ein nie freigegebener Lock ließe die zweite Anfrage für immer hängen
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(warned.call_count, 1)
+
+    def test_made_up_addresses_do_not_dodge_the_lock_by_default(self):
+        self.addCleanup(auth_http._hint_unused_proxy.cache_clear)
+        # ein Weiterleiter reicht den Kopf durch, das Gerät erfindet jedes Mal eine Adresse
+        for number in range(MAX_FAILURES):
+            self.failed_setup({"X-Forwarded-For": f"10.9.9.{number}"})
+        status, error = self.failed_setup({"X-Forwarded-For": "10.1.1.1"})
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
+
+    def test_proxy_is_trusted_only_with_a_real_true_in_the_config(self):
+        path = os.path.join(self.tmp.name, "config.json")
+        for written, expected in ((True, True), (False, False)):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"trust_proxy": written}, fh)
+            with self.assertNoLogs("energie", "WARNING"):
+                self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], expected)
+        for written in ("true", "false", 1, None):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"trust_proxy": written}, fh)
+            with self.assertLogs("energie", "WARNING"):
+                self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], False)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({}, fh)  # Schlüssel fehlt: aus, ohne Warnung
+        with self.assertNoLogs("energie", "WARNING"):
+            self.assertIs(load_config(path, self.tmp.name)["trust_proxy"], False)
+
+    def test_example_config_keeps_the_proxy_setting_off(self):
+        # die Datei wird auf jede Installation verteilt: ein true darin schaltete es überall ein
+        example = os.path.join(os.path.dirname(STATIC), "config.example.json")
+        self.assertIs(load_config(example, self.tmp.name)["trust_proxy"], False)
+        with open(example, encoding="utf-8") as fh:
+            self.assertIs(json.load(fh)["trust_proxy"], False)
+
+    def test_app_takes_the_proxy_setting_from_the_config(self):
+        self.assertFalse(self.app.trust_proxy)  # Standard: aus
+        cfg = load_config(os.path.join(self.tmp.name, "none.json"), self.tmp.name)
+        cfg |= {"source": "push", "trust_proxy": True}
+        app = App(self.app.store, self.app.collector, cfg)
+        self.assertTrue(app.trust_proxy)
+        cfg |= {"trust_proxy": "false"}  # ein Text zählt nie als eingeschaltet
+        self.assertFalse(App(self.app.store, self.app.collector, cfg).trust_proxy)
+
+    def failed_setup(self, headers):
+        """Falscher Einrichtungscode: (Status, Fehlertext)."""
+        body = self.chef()
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            body | {"code": wrong_code(body["code"])},
+            headers=headers,
+        )
+        return status, answer["error"]
+
+    def test_lock_over_a_local_proxy_hits_only_the_device_that_failed(self):
+        self.app.trust_proxy = True
+        phone = {"X-Forwarded-For": "100.64.0.7"}
+        for _ in range(
+            MAX_FAILURES
+        ):  # erlaubte Versuche scheitern am Code, nicht an der Sperre
+            status, error = self.failed_setup(phone)
+            self.assertEqual(status, 403)
+            self.assertNotIn("Zu viele", error)
+        status, error = self.failed_setup(phone)
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
+        # ein anderes Gerät hinter demselben Proxy ist nicht gesperrt
+        other = {"X-Forwarded-For": "100.64.0.9"}
+        self.assertEqual(
+            self.call("/api/auth/setup", self.chef(), headers=other)[0], 200
+        )
+
+    def test_lock_over_a_local_proxy_leaves_direct_access_alone(self):
+        self.app.trust_proxy = True
+        phone = {"X-Forwarded-For": "100.64.0.7"}
+        for _ in range(MAX_FAILURES):
+            self.failed_setup(phone)
+        # erst belegen, dass das Telefon gesperrt ist: sonst bewiese der Rest nichts
+        self.assertIn("Zu viele", self.failed_setup(phone)[1])
+        status, error = self.failed_setup(None)  # ohne Kopf: eigener Zähler
+        self.assertEqual(status, 403)
+        self.assertNotIn("Zu viele", error)
+
+    def test_lock_cannot_be_dodged_with_a_made_up_first_address(self):
+        self.app.trust_proxy = True
+        # das Gerät wechselt bei jedem Versuch den vorangestellten Wert
+        for number in range(MAX_FAILURES):
+            status, error = self.failed_setup(
+                {"X-Forwarded-For": f"10.9.9.{number}, 100.64.0.7"}
+            )
+            self.assertEqual(status, 403)
+            self.assertNotIn("Zu viele", error)
+        status, error = self.failed_setup({"X-Forwarded-For": "10.1.1.1, 100.64.0.7"})
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
 
     def test_every_sign_in_sets_a_cookie_that_lasts(self):
         _admin, _guest, token = self.two_accounts()

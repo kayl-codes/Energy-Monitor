@@ -5,10 +5,16 @@ Grundsatz: Alles unter `/api/` braucht ein Admin-Konto, außer es steht in einer
 Eine neue Route ist damit ohne weiteres Zutun geschützt.
 """
 
+import functools
+import ipaddress
+import logging
+import threading
 from urllib.parse import urlparse
 
 from . import i18n
 from .auth import ADMIN, SESSION_S, AuthError
+
+LOG = logging.getLogger("energie")
 
 # ohne Anmeldung erreichbar (/api/ingest prüft sein eigenes Geheimnis)
 PUBLIC_GET = frozenset({"/api/health", "/api/auth"})
@@ -117,6 +123,77 @@ def read_session(headers, port):
         if name == wanted and value:
             return value
     return None
+
+
+def _is_loopback(peer):
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    # IPv4 in IPv6 (::ffff:127.0.0.1) gilt erst ab Python 3.13 als Loopback, vorher nur ::1
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def _plain_address(text):
+    """Adresse in einer einzigen Schreibweise: IPv4 in IPv6 als IPv4, ohne Zonen-Kennung."""
+    ip = ipaddress.ip_address(text)
+    if ip.version == 6:
+        ip = ip.ipv4_mapped or ipaddress.IPv6Address(int(ip))  # zweites: ohne Zone
+    return str(ip)
+
+
+# `functools.cache` sperrt nicht: Gleichzeitige erste Aufrufe liefen alle in die Funktion.
+_HINT_LOCK = threading.Lock()
+
+
+@functools.cache
+def _hint_unused_proxy():
+    """Einmal je Start: Ein Proxy meldet Geräteadressen, die Einstellung dafür ist aus."""
+    LOG.warning(
+        "Anfragen über einen Proxy auf diesem Rechner: Die Sperre nach Fehlversuchen gilt für "
+        'alle Geräte hinter ihm gemeinsam. Je Gerät zählt sie mit "trust_proxy": true in '
+        "config.json, aber nur wenn der Proxy den Kopf selbst setzt oder anhängt, nicht wenn er "
+        "ihn unverändert durchreicht (README)"
+    )
+
+
+def client_address(peer, headers, *, trust_proxy):
+    """Adresse des Geräts für die Sperre nach Fehlversuchen.
+
+    `headers` ist die Kopfzeilen-Sammlung der Anfrage (`http.client.HTTPMessage`).
+    Kommt die Verbindung von diesem Rechner selbst (ein Proxy wie `tailscale serve`), ist `peer`
+    die Adresse des Proxys und für alle Geräte gleich. Nur mit `trust_proxy` (Einstellung in
+    config.json, Standard aus) zählt dann der letzte Eintrag von X-Forwarded-For: den hat der
+    Proxy selbst angehängt, davor kann das Gerät beliebig viel mitschicken. Die Einstellung ist
+    die Zusage, dass der Proxy den Kopf setzt oder anhängt und nicht unverändert durchreicht (sonst
+    wählt das Gerät seine Kennung selbst und umgeht die Sperre). Ohne sie bleibt es bei `peer`,
+    ein Hinweis im Protokoll nennt die Einstellung. Von jeder anderen Adresse wird der Kopf immer
+    ignoriert. Fehlt der Kopf, bleibt es bei `peer` (ein Browser direkt auf dem Server); ist er
+    vorhanden, aber keine Adresse, auch, mit einer Warnung im Protokoll. Ein Prozess auf diesem
+    Rechner kann sich mit `trust_proxy` eine Kennung selbst geben: Die Sperre schützt dann vor
+    Geräten im Netz, nicht vor lokalen Prozessen.
+    """
+    if not _is_loopback(peer):
+        return peer
+    lines = headers.get_all("X-Forwarded-For")
+    if not lines:
+        return peer
+    if not trust_proxy:
+        with _HINT_LOCK:
+            _hint_unused_proxy()
+        return peer
+    # nur das Ende abtrennen: eine lange Kette ergäbe sonst eine Liste mit Millionen Einträgen
+    last = lines[-1].rsplit(",", 1)[-1].strip()
+    try:
+        return _plain_address(last)
+    except ValueError:
+        # Freitext des Geräts: gekürzt und als Darstellung, nie roh ins Protokoll
+        LOG.warning(
+            "X-Forwarded-For vom Proxy ohne Adresse am Ende: %.64r, die Sperre zählt für alle "
+            "Geräte hinter ihm gemeinsam (reine IP ohne Port nötig, siehe README)",
+            last,
+        )
+        return peer
 
 
 def is_https(headers):

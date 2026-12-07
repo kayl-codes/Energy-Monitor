@@ -39,6 +39,7 @@ from .auth import Auth, Busy
 from .auth_http import (
     FOREIGN_ORIGIN,
     AuthApi,
+    client_address,
     foreign_origin,
     is_https,
     read_session,
@@ -204,6 +205,7 @@ class App:
         self.source = cfg["source"]
         self.config = {c["key"]: c for c in cfg["channels"]}
         self.ingest_secret = cfg.get("ingest_secret", "")
+        self.trust_proxy = cfg.get("trust_proxy") is True
         energy = self.energy_config()
         collector.configure(energy["sources"], energy["mains_position"])
         collector.set_channel_connector(self.channel_connector())
@@ -1111,7 +1113,11 @@ def make_handler(app, static_dir):
                 ctx = {
                     "session": session,
                     "user": user,
-                    "client": self.client_address[0],
+                    "client": client_address(
+                        self.client_address[0],
+                        self.headers,
+                        trust_proxy=app.trust_proxy,
+                    ),
                 }
                 return self._run(lambda: account_routes[path](data, ctx), port=port)
             routes = get_routes if method == "GET" else post_routes
