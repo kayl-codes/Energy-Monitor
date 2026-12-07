@@ -38,6 +38,8 @@ function load(catalogue) {
       // (.*?) wie im Backend: auch ein leerer Wert passt in die Vorlage
       regex: new RegExp(`^${key.split("{}").map(escapeRegex).join("(.*?)")}$`, "s"),
       value,
+      // Nur mit Platzhalter am Rand kann Rand-Leerraum zur Vorlage gehören (siehe translateText)
+      edge: key.startsWith("{}") || key.endsWith("{}"),
     }));
 }
 
@@ -73,9 +75,17 @@ function translateText(raw) {
   const key = core.replace(/\s+/g, " ");
   const direct = exact.get(key);
   if (direct !== undefined) return lead + direct + tail;
-  for (const { regex, value } of patterns) {
-    const found = regex.exec(key);
+  for (const { regex, value, edge } of patterns) {
+    // der Kern mit seinem Leerraum als Zweites: ein leerer Wert lässt in der Vorlage zwei Leerzeichen
+    // stehen (wie im Backend), die das Falten oben sonst entfernt
+    // (jede Form nur, wenn sie sich von der schon geprüften unterscheidet: unpassende Texte sind der Regelfall)
+    const found = regex.exec(key) ?? (core === key ? null : regex.exec(core));
     if (found) return lead + fill(value, found.slice(1).map(translateText)) + tail;
+    // zuletzt der Rohtext: ein leerer Wert am Rand lässt Leerraum stehen, den die Vorlage verlangt
+    // (`{} (Gruppe)` mit leerem Namen); Rand und Kern sind dann Teil der Vorlage, nichts bleibt übrig.
+    // Ohne Platzhalter am Rand trifft die Vorlage den Rohtext nur, wenn der Kern schon traf
+    const whole = raw === core || !edge ? null : regex.exec(raw);
+    if (whole) return fill(value, whole.slice(1).map(translateText));
   }
   return raw;
 }
