@@ -81,6 +81,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   liegen. Ein gescheiterter Tausch sperrt das Release (keine Wiederholung im Minutentakt, Warnung
   oben); ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten wiederholt.
   Gilt für Updates, die von dieser Fassung aus laufen.
+- Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
+  das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
+  alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
   mit Traceback im Log.
