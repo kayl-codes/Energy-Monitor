@@ -1048,10 +1048,9 @@ def startup_guard(app_dir):
     if marker["attempts"] <= MAX_START_ATTEMPTS:
         try:
             write_json(path, marker)
-        except OSError as exc:
-            LOG.error(
-                "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts: %s",
-                exc,
+        except OSError:
+            LOG.exception(
+                "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts"
             )
         return False
     try:
