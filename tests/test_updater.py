@@ -668,6 +668,70 @@ class RollbackTest(TempDirTest):
     def test_no_marker_means_nothing_to_do(self):
         self.assertFalse(startup_guard(self.app))
 
+    def pending(self):
+        return os.path.join(self.app, STATE_DIR, MARKER_FILE)
+
+    def set_counter(self, value):
+        write_json(self.pending(), {**read_json(self.pending()), "attempts": value})
+
+    def test_unreadable_start_counter_is_counted_anew(self):
+        self.installed()
+        for value in ("x", None, [], float("inf"), float("nan")):
+            with self.subTest(value=value):
+                self.set_counter(value)
+                with self.assertLogs(updater.LOG, "WARNING"):
+                    self.assertFalse(startup_guard(self.app))
+                self.assertEqual(read_json(self.pending())["attempts"], 1)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_marker_without_a_start_counter_starts_at_one(self):
+        self.installed()
+        marker = read_json(self.pending())
+        del marker["attempts"]
+        write_json(self.pending(), marker)
+        self.assertFalse(startup_guard(self.app))
+        self.assertEqual(read_json(self.pending())["attempts"], 1)
+
+    def test_unreadable_marker_is_logged_and_left_alone(self):
+        self.installed()
+        for content in ("", "{", "[1]", "{}"):
+            with self.subTest(content=content):
+                with open(self.pending(), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                with self.assertLogs(updater.LOG, "ERROR"):
+                    self.assertFalse(startup_guard(self.app))
+                self.assertEqual(self.read(f"{STATE_DIR}/{MARKER_FILE}"), content)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_negative_start_counter_does_not_postpone_the_rollback(self):
+        self.installed()
+        self.set_counter(-50)
+        self.assertEqual(
+            [startup_guard(self.app) for _ in range(3)], [False, False, True]
+        )
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+
+    def test_start_counter_that_cannot_be_saved_does_not_stop_the_start(self):
+        self.installed()
+        os.mkdir(f"{self.pending()}.tmp")  # die Hilfsdatei lässt sich nicht anlegen
+        with self.assertLogs(updater.LOG, "ERROR") as logs:
+            starts = [startup_guard(self.app) for _ in range(3)]
+        self.assertEqual(len(logs.records), 3)  # jeder ungezählte Start steht im Log
+        self.assertEqual(starts, [False, False, False])  # ungezählt, kein Rückfall
+        self.assertEqual(read_json(self.pending())["attempts"], 0)
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.read("data/energie.db"), "DB")
+
+    def test_reached_limit_rolls_back_even_if_the_counter_cannot_be_saved(self):
+        self.installed()
+        self.set_counter(2)
+        os.mkdir(f"{self.pending()}.tmp")
+        self.assertTrue(startup_guard(self.app))
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(failed["tag"], NEW_TAG)
+        self.assertFalse(os.path.exists(self.pending()))
+
 
 class FakeStore:
     def __init__(self):

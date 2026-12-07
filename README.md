@@ -401,7 +401,10 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   wenn schon der Dateitausch scheitert. Ist dabei sogar der Rückweg nicht vollständig gelungen,
   steht in der Warnung „Programm unvollständig“, und die Reste der alten Fassung liegen in
   `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
-  wiederholt. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  wiederholt. Ist nur der Startzähler in `.update/pending.json` unlesbar, wird neu gezählt. Lässt
+  er sich nicht speichern, startet die neue Fassung trotzdem, und ein Fehler steht im Log. Solche
+  Starts zählen nicht: Bleibt das so, greift der Rückfall nach Fehlstarts nicht. Dasselbe gilt,
+  wenn die ganze Datei unlesbar ist. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
   einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
   `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM

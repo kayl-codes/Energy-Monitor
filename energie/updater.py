@@ -1020,18 +1020,39 @@ def rollback(app_dir, reason):
     LOG.error("Update auf %s zurückgenommen: %s", marker.get("to"), reason)
 
 
+def _next_attempt(marker):
+    """Nummer dieses Starts laut Marke; ein unlesbarer Zähler beginnt neu."""
+    try:
+        previous = int(marker.get("attempts", 0))
+    except (TypeError, ValueError, OverflowError):
+        LOG.warning(
+            "Update-Marke beschädigt: Startzähler unlesbar, es wird neu gezählt"
+        )
+        previous = 0
+    return max(previous, 0) + 1
+
+
 def startup_guard(app_dir):
     """Beim Programmstart: zählt Starts einer unbestätigten Fassung.
 
     True, wenn die alte Fassung wiederhergestellt wurde und neu gestartet werden muss.
+    Ein unlesbarer Startzähler oder ein Schreibfehler beim Zählen bricht den Start nicht ab.
     """
     path = _state_path(app_dir, MARKER_FILE)
     marker = read_json(path)
     if not marker:
+        if os.path.lexists(path):
+            LOG.error("Update-Marke unlesbar, kein Rückfall beim Start: %s", path)
         return False
-    marker["attempts"] = int(marker.get("attempts", 0)) + 1
+    marker["attempts"] = _next_attempt(marker)
     if marker["attempts"] <= MAX_START_ATTEMPTS:
-        write_json(path, marker)
+        try:
+            write_json(path, marker)
+        except OSError as exc:
+            LOG.error(
+                "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts: %s",
+                exc,
+            )
         return False
     try:
         rollback(app_dir, "Neue Version startete nicht stabil")
