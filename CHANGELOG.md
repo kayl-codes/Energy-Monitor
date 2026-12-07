@@ -43,6 +43,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Fixed
 
+- Anmeldung hinter einem Proxy auf demselben Rechner (etwa `tailscale serve`): Die Sperre nach
+  Fehlversuchen zählt je Gerät statt für alle gemeinsam, nach dem letzten Eintrag von
+  `X-Forwarded-For`. Von anderen Adressen wird der Kopf ignoriert, die Sperre bleibt also nicht
+  umgehbar. Vorher sperrten fünf Fehlversuche eines Geräts die Anmeldung aller.
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
   der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
   Updater rollte ohne Grund zurück.

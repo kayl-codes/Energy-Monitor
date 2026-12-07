@@ -5,10 +5,14 @@ Grundsatz: Alles unter `/api/` braucht ein Admin-Konto, außer es steht in einer
 Eine neue Route ist damit ohne weiteres Zutun geschützt.
 """
 
+import ipaddress
+import logging
 from urllib.parse import urlparse
 
 from . import i18n
 from .auth import ADMIN, SESSION_S, AuthError
+
+LOG = logging.getLogger("energie")
 
 # ohne Anmeldung erreichbar (/api/ingest prüft sein eigenes Geheimnis)
 PUBLIC_GET = frozenset({"/api/health", "/api/auth"})
@@ -117,6 +121,54 @@ def read_session(headers, port):
         if name == wanted and value:
             return value
     return None
+
+
+def _is_loopback(peer):
+    try:
+        return ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        return False
+
+
+def _plain_address(text):
+    """Adresse in einer einzigen Schreibweise: IPv4 in IPv6 als IPv4, ohne Zonen-Kennung."""
+    ip = ipaddress.ip_address(text)
+    if ip.version == 6:
+        ip = ip.ipv4_mapped or ipaddress.IPv6Address(int(ip))  # zweites: ohne Zone
+    return str(ip)
+
+
+def client_address(peer, headers):
+    """Adresse des Geräts für die Sperre nach Fehlversuchen.
+
+    `headers` ist die Kopfzeilen-Sammlung der Anfrage (`http.client.HTTPMessage`).
+    Kommt die Verbindung von diesem Rechner selbst (ein Proxy wie `tailscale serve`), ist `peer`
+    die Adresse des Proxys und für alle Geräte gleich. Dann zählt der letzte Eintrag von
+    X-Forwarded-For: den hat der Proxy selbst angehängt, davor kann das Gerät beliebig viel
+    mitschicken. Voraussetzung: Der Proxy setzt den Kopf oder hängt an, er reicht ihn nicht
+    unverändert durch (sonst wählt das Gerät seine Kennung selbst). Von jeder anderen Adresse wird
+    der Kopf ignoriert. Fehlt der Kopf, bleibt es bei `peer` (ein Browser direkt auf dem Server);
+    ist er vorhanden, aber keine Adresse, auch, mit einer Warnung im Protokoll. Ein Prozess auf
+    diesem Rechner kann sich eine Kennung also selbst geben: Die Sperre schützt vor Geräten im
+    Netz, nicht vor lokalen Prozessen.
+    """
+    if not _is_loopback(peer):
+        return peer
+    lines = headers.get_all("X-Forwarded-For")
+    if not lines:
+        return peer
+    # mehrere Kopfzeilen zählen wie eine Liste: der letzte Eintrag der letzten Zeile
+    last = ",".join(lines).split(",")[-1].strip()
+    try:
+        return _plain_address(last)
+    except ValueError:
+        # Freitext des Geräts: gekürzt und als Darstellung, nie roh ins Protokoll
+        LOG.warning(
+            "X-Forwarded-For vom Proxy ohne Adresse am Ende: %.64r, die Sperre zählt für alle "
+            "Geräte hinter ihm gemeinsam",
+            last,
+        )
+        return peer
 
 
 def is_https(headers):

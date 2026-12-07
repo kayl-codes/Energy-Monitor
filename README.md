@@ -54,8 +54,14 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   Sitzung unterschieben.
 - **Reverse-Proxy:** Er muss den ursprünglichen `Host` weiterreichen (nginx:
   `proxy_set_header Host $http_host;`) oder ihn als `X-Forwarded-Host` mitgeben (das tut
-  `tailscale serve`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Die Sperre nach
-  Fehlversuchen gilt dann für alle gemeinsam.
+  `tailscale serve`), sonst werden Eingaben als „fremde Seite“ abgelehnt. Läuft der Proxy auf
+  demselben Rechner, zählt für die Sperre nach Fehlversuchen die Adresse im letzten Eintrag von
+  `X-Forwarded-For` (`tailscale serve` und nginx mit `proxy_set_header X-Forwarded-For
+  $remote_addr;` setzen sie): Die Sperre trifft dann nur das Gerät, das sich vertippt hat. Der
+  Proxy muss den Kopf setzen oder anhängen, nicht unverändert durchreichen, sonst wählt das Gerät
+  seine Kennung selbst. Ein Proxy auf einem anderen Rechner wird nicht ausgewertet, dort sperrt
+  die Sperre alle gemeinsam. Steht im Protokoll bei „Anmeldung gesperrt“ immer `127.0.0.1`, hat der
+  Proxy den Kopf nicht gesetzt.
 - **Grenzen:** Die Seite spricht http. Passwörter laufen im Heimnetz unverschlüsselt, und die
   Datenbank selbst ist nicht verschlüsselt: Wer Zugriff auf die Datei oder ein Backup hat, kann sie
   lesen. Nicht ins Internet freigeben.

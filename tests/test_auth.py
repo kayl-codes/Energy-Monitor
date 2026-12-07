@@ -2125,6 +2125,115 @@ class HttpTest(unittest.TestCase):
         self.assertFalse(auth_http.is_https({"X-Forwarded-Proto": "http, https"}))
         self.assertFalse(auth_http.is_https({}))
 
+    @staticmethod
+    def forwarded(*lines):
+        """Kopfzeilen X-Forwarded-For, wie der Server sie liest (eine Zeile je Wert)."""
+        headers = http.client.HTTPMessage()
+        for line in lines:
+            headers.add_header("X-Forwarded-For", line)
+        return headers
+
+    def test_client_behind_a_local_proxy_is_the_last_forwarded_address(self):
+        own = auth_http.client_address
+        self.assertEqual(own("127.0.0.1", self.forwarded("100.64.0.7")), "100.64.0.7")
+        self.assertEqual(own("::1", self.forwarded("100.64.0.7")), "100.64.0.7")
+        # was das Gerät selbst vorangestellt hat, zählt nicht
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("6.6.6.6, 100.64.0.7")), "100.64.0.7"
+        )
+        # mehrere Kopfzeilen: der letzte Eintrag der letzten Zeile
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("6.6.6.6", "7.7.7.7, 100.64.0.7")),
+            "100.64.0.7",
+        )
+        # IPv6 wird in die kurze Schreibweise gebracht, ein Gerät hat so nur eine Kennung
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("FD7A:115C:A1E0:0:0:0:0:1")),
+            "fd7a:115c:a1e0::1",
+        )
+
+    def test_client_without_a_usable_forwarded_address_stays_the_peer(self):
+        own = auth_http.client_address
+        unusable = ((), ("",), ("unbekannt",), ("100.64.0.7,",), ("a" * 5000,))
+        # eine gültige Zeile davor ersetzt die ungültige letzte nicht
+        unusable += (("100.64.0.7", "unbekannt"),)
+        for lines in unusable:
+            self.assertEqual(own("127.0.0.1", self.forwarded(*lines)), "127.0.0.1")
+
+    def test_unusable_forwarded_address_is_logged_short_and_quoted(self):
+        with self.assertLogs("energie", "WARNING") as logged:
+            auth_http.client_address("127.0.0.1", self.forwarded("x" * 500))
+        self.assertLess(len(logged.output[0]), 250)
+        self.assertIn("'xxx", logged.output[0])  # als Darstellung mit Anführungszeichen
+        with self.assertNoLogs("energie", "WARNING"):  # ohne Kopf ist es kein Fehler
+            auth_http.client_address("127.0.0.1", self.forwarded())
+
+    def test_one_device_has_one_address_in_any_spelling(self):
+        own = auth_http.client_address
+        for spelling in ("::ffff:100.64.0.7", "::FFFF:6440:7", "100.64.0.7"):
+            self.assertEqual(own("127.0.0.1", self.forwarded(spelling)), "100.64.0.7")
+        self.assertEqual(
+            own("127.0.0.1", self.forwarded("fe80::1%eth0")), "fe80::1"
+        )  # ohne Zonen-Kennung
+
+    def test_forwarded_address_from_another_machine_is_ignored(self):
+        # sonst wählte sich jedes Gerät seine Kennung selbst und umginge die Sperre
+        spoofed = self.forwarded("100.64.0.7")
+        for peer in ("192.168.0.20", "100.64.0.8", "fe80::1", "0.0.0.0", "128.0.0.1"):
+            self.assertEqual(auth_http.client_address(peer, spoofed), peer)
+
+    def test_every_loopback_peer_counts_as_a_local_proxy(self):
+        spoofed = self.forwarded("100.64.0.7")
+        for peer in ("127.0.0.1", "127.0.0.2", "::1"):
+            self.assertEqual(auth_http.client_address(peer, spoofed), "100.64.0.7")
+
+    def failed_setup(self, headers):
+        """Falscher Einrichtungscode: (Status, Fehlertext)."""
+        body = self.chef()
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            body | {"code": wrong_code(body["code"])},
+            headers=headers,
+        )
+        return status, answer["error"]
+
+    def test_lock_over_a_local_proxy_hits_only_the_device_that_failed(self):
+        phone = {"X-Forwarded-For": "100.64.0.7"}
+        for _ in range(
+            MAX_FAILURES
+        ):  # erlaubte Versuche scheitern am Code, nicht an der Sperre
+            status, error = self.failed_setup(phone)
+            self.assertEqual(status, 403)
+            self.assertNotIn("Zu viele", error)
+        status, error = self.failed_setup(phone)
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
+        # ein anderes Gerät hinter demselben Proxy ist nicht gesperrt
+        other = {"X-Forwarded-For": "100.64.0.9"}
+        self.assertEqual(
+            self.call("/api/auth/setup", self.chef(), headers=other)[0], 200
+        )
+
+    def test_lock_over_a_local_proxy_leaves_direct_access_alone(self):
+        phone = {"X-Forwarded-For": "100.64.0.7"}
+        for _ in range(MAX_FAILURES + 1):
+            self.failed_setup(phone)
+        self.assertNotIn(
+            "Zu viele", self.failed_setup(None)[1]
+        )  # ohne Kopf: eigener Zähler
+
+    def test_lock_cannot_be_dodged_with_a_made_up_first_address(self):
+        # das Gerät wechselt bei jedem Versuch den vorangestellten Wert
+        for number in range(MAX_FAILURES):
+            status, error = self.failed_setup(
+                {"X-Forwarded-For": f"10.9.9.{number}, 100.64.0.7"}
+            )
+            self.assertEqual(status, 403)
+            self.assertNotIn("Zu viele", error)
+        status, error = self.failed_setup({"X-Forwarded-For": "10.1.1.1, 100.64.0.7"})
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", error)
+
     def test_every_sign_in_sets_a_cookie_that_lasts(self):
         _admin, _guest, token = self.two_accounts()
         for path, body in (
