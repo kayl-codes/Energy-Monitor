@@ -2256,8 +2256,13 @@ class HttpTest(unittest.TestCase):
         second_headers = mock.Mock()
         second_headers.get_all.side_effect = read_header
 
+        errors = []
+
         def request(headers):
-            auth_http.client_address("127.0.0.1", headers, trust_proxy=False)
+            try:
+                auth_http.client_address("127.0.0.1", headers, trust_proxy=False)
+            except Exception as err:  # noqa: BLE001 - der Test prüft, dass keiner auftrat
+                errors.append(err)
 
         # Die erste Anfrage schreibt den Hinweis und hält ihn fest, die zweite kommt dazu, bevor
         # er fertig ist. functools.cache allein ließe auch sie schreiben, erst die Sperre nicht.
@@ -2278,6 +2283,9 @@ class HttpTest(unittest.TestCase):
             finish.set()
             first.join(5)
             second.join(5)
+        # ein nie freigegebener Lock ließe die zweite Anfrage für immer hängen
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
         self.assertEqual(warned.call_count, 1)
 
     def test_made_up_addresses_do_not_dodge_the_lock_by_default(self):
