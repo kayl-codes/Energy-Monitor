@@ -1052,6 +1052,10 @@ class FrontendRuntimeTest(unittest.TestCase):
                     self.assertEqual(case["output"], expected, label)
                     self.assertEqual(i18n._tr(case["input"], i18n.EN), expected, label)
 
+    def test_the_most_specific_frontend_template_wins(self):
+        # Gegenstück zu test_the_most_specific_template_wins: auf den ersten Text passen beide
+        self.assertEqual(self.page["precedence"], ["long 1 2", "short 1"])
+
     def test_templates_without_edge_placeholder_have_no_edge_whitespace(self):
         # static/i18n.js gleicht den Rohtext (mit Rand-Leerraum) nur gegen Vorlagen mit Platzhalter
         # am Anfang oder Ende ab. Das ist nur gleichwertig, solange keine andere Vorlage selbst
@@ -1061,7 +1065,8 @@ class FrontendRuntimeTest(unittest.TestCase):
         odd = [
             german
             for german in templates
-            if not (german.startswith("{}") or german.endswith("{}"))
+            if not german.startswith("{}")
+            and not german.endswith("{}")
             and german != german.strip()
         ]
         self.assertEqual(odd, [])

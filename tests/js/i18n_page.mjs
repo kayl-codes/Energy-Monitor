@@ -146,6 +146,16 @@ result.templates = Object.entries(catalogue)
     return { german, english, cases };
   });
 
+// Vorrang: Die Proben oben bleiben auch ohne die Sortierung grün. Darum zwei nachgebaute Vorlagen,
+// die auf denselben Text passen (die allgemeinere zuerst), in das Katalog-Objekt legen, das die neue
+// Instanz beim Laden liest, und danach wieder entfernen
+const overlapping = { "zzz {}": "short {}", "zzz {} qqq {}": "long {} {}" };
+Object.assign(catalogue, overlapping);
+useStorage("normal", "en");
+const ordered = await load();
+Object.keys(overlapping).forEach((key) => delete catalogue[key]);
+result.precedence = [ordered.t("zzz 1 qqq 2"), ordered.t("zzz 1")];
+
 useStorage("normal", "en");
 const en = await load();
 result.english = {
