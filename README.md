@@ -401,7 +401,9 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   wenn schon der Dateitausch scheitert. Ist dabei sogar der Rückweg nicht vollständig gelungen,
   steht in der Warnung „Programm unvollständig“, und die Reste der alten Fassung liegen in
   `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
-  wiederholt.
+  wiederholt. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
+  `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
   `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
   stürzt die neue Version vor dem ersten Start ab, bleibt er aus. Der Importtest vor dem Tausch
