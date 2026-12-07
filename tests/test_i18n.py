@@ -663,6 +663,10 @@ class UserFieldsTest(unittest.TestCase):
         # Das Backend übersetzt auch gefüllte Vorlagen, also nicht nur die Schlüssel vergleichen.
         fields = self.fields("select")
         self.assertTrue(fields)
+        # eine leere Liste prüfte sonst nichts, eine fehlende bräche mit KeyError statt klarer Meldung
+        # (z. B. nach einer Umbenennung von "options")
+        empty = [f"{n}.{f['key']}" for n, f in fields if not f.get("options")]
+        self.assertEqual(empty, [])
         self.assertEqual(self.choice_clashes(fields), [])
 
     def test_the_choice_check_sees_filled_templates_too(self):
