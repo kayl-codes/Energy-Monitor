@@ -67,9 +67,8 @@ SWAP_DONE = "done"
 SWAP_RESTORING = "restoring"
 SWAP_OLD_BACK = "old_back"  # Vermerk von `restore()`: Das Alte liegt wieder im Programm
 SWAP_FILE = "swap.json"  # Plan und Stand des Dateitauschs, Grundlage für Rückweg und Selbstheilung
-MARKER_RETIRED = (
-    "retired"  # Eintrag einer Update-Marke, die sich nicht löschen ließ: erledigt
-)
+# Eintrag einer Update-Marke, die sich nicht löschen ließ: erledigt
+MARKER_RETIRED = "retired"
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
 APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
 
@@ -951,9 +950,8 @@ def _state_path(app_dir, name):
     return os.path.join(app_dir, STATE_DIR, name)
 
 
-_UNREADABLE_REPORTED = (
-    set()
-)  # unlesbare Fehlmarken, die schon im Log stehen (je Pfad einmal)
+# unlesbare Fehlmarken, die schon im Log stehen (je Pfad einmal)
+_UNREADABLE_REPORTED = set()
 
 
 def read_failed(app_dir):
@@ -1135,9 +1133,8 @@ def startup_guard(app_dir):
         if os.path.lexists(path):
             LOG.error("Update-Marke unlesbar, kein Rückfall beim Start: %s", path)
         return False
-    if marker.get(
-        MARKER_RETIRED
-    ):  # erledigt, nur noch nicht gelöscht: nichts zu zählen
+    if marker.get(MARKER_RETIRED):
+        # erledigt, nur noch nicht gelöscht: nichts zu zählen
         with contextlib.suppress(OSError):
             os.remove(path)
         return False
@@ -1368,9 +1365,8 @@ class UpdateWatcher:
             return "rollback_failed"
         marker = None
         try:
-            marker = read_marker(
-                self.app_dir
-            )  # einmal lesen: `rollback` bekommt genau diese
+            # einmal lesen: `rollback` bekommt genau diese Marke
+            marker = read_marker(self.app_dir)
             if marker is None:  # inzwischen beendet
                 return None
             rollback(self.app_dir, "Neue Version antwortet nicht", marker)
