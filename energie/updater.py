@@ -982,10 +982,15 @@ def read_marker(app_dir):
     """Update-Marke als Dict; None ohne Marke oder mit erledigter, UpdateError, wenn unlesbar."""
     path = _state_path(app_dir, MARKER_FILE)
     if marker := read_json(path):
-        return None if marker.get(MARKER_RETIRED) else marker
+        return None if _is_retired(marker) else marker
     if os.path.lexists(path):
         raise UpdateError("Update-Marke unlesbar")
     return None
+
+
+def _is_retired(marker):
+    """Nur genau `True` gilt als erledigt: Ein von Hand geänderter Wert (etwa „false“) nicht."""
+    return bool(marker) and marker.get(MARKER_RETIRED) is True
 
 
 def _marker_pending(state_dir):
@@ -997,7 +1002,7 @@ def _marker_pending(state_dir):
     if not os.path.lexists(path):
         return False
     marker = read_json(path)
-    return not (marker and marker.get(MARKER_RETIRED))
+    return not _is_retired(marker)
 
 
 def _marker_target(marker, tag_key="to"):
@@ -1122,7 +1127,7 @@ def rollback(app_dir, reason, marker):
         _drop_marker(state_dir)
     except OSError as exc:
         LOG.exception("Update-Marke weder gelöscht noch als erledigt vermerkt")
-        _STUCK_MARKERS[marker_path] = str(exc)
+        _STUCK_MARKERS[marker_path] = str(exc) or type(exc).__name__
         ended = False
     else:
         _STUCK_MARKERS.pop(marker_path, None)
@@ -1156,7 +1161,7 @@ def startup_guard(app_dir):
         if os.path.lexists(path):
             LOG.error("Update-Marke unlesbar, kein Rückfall beim Start: %s", path)
         return False
-    if marker.get(MARKER_RETIRED):
+    if _is_retired(marker):
         # erledigt, nur noch nicht gelöscht: nichts zu zählen
         try:
             os.remove(path)
@@ -1213,6 +1218,8 @@ class UpdateWatcher:
         self._errors = 0
         self._unhealthy = 0
         self._rollback_error = None  # Text für die Warnung
+        # Fassung bestätigt, aber die Update-Marke ließ sich nicht löschen: Fehlertext für die Warnung
+        self._marker_open = None
         self._rollback_half = (
             False  # Rückfall unvollständig: das Programm ist halb alt, halb neu
         )
@@ -1303,7 +1310,13 @@ class UpdateWatcher:
             return (
                 f"Rückfall auf die alte Version nicht möglich: {self._rollback_error}"
             )
-        if stuck := _STUCK_MARKERS.get(_state_path(self.app_dir, MARKER_FILE)):
+        if self._marker_open is not None:
+            return (
+                "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, nach "
+                f"weiteren Neustarts könnte die Fassung zurückgenommen werden: {self._marker_open}"
+            )
+        stuck = _STUCK_MARKERS.get(_state_path(self.app_dir, MARKER_FILE))
+        if stuck is not None:
             return f"Rückfall gelungen, aber die Update-Marke lässt sich nicht löschen: {stuck}"
         failed = read_failed(self.app_dir)
         if failed and failed.get("incomplete"):
@@ -1337,6 +1350,9 @@ class UpdateWatcher:
         state_dir = os.path.join(self.app_dir, STATE_DIR)
         if _marker_pending(state_dir):
             return self._confirm_or_roll_back()
+        # Marke inzwischen weg (von Hand oder erledigt vermerkt): beide Meldungen sind überholt
+        self._marker_open = None
+        _STUCK_MARKERS.pop(_state_path(self.app_dir, MARKER_FILE), None)
         if _swap_state(state_dir) == SWAP_RESTORING:
             return self._finish_restore(state_dir)
         revision, cfg = self._snapshot()
@@ -1388,16 +1404,13 @@ class UpdateWatcher:
         path = os.path.join(state_dir, MARKER_FILE)
         if path not in _STUCK_MARKERS:
             return None
-        if not os.path.lexists(path):  # von Hand entfernt
-            del _STUCK_MARKERS[path]
-            return None
         if time.monotonic() < self._rollback_retry_at:
             return "rollback_failed"
         try:
             _drop_marker(state_dir)
         except OSError as exc:
             LOG.warning("Update-Marke bleibt liegen: %s", exc)
-            _STUCK_MARKERS[path] = str(exc)
+            _STUCK_MARKERS[path] = str(exc) or type(exc).__name__
             self._rollback_retry_at = time.monotonic() + ROLLBACK_RETRY_S
             return "rollback_failed"
         del _STUCK_MARKERS[path]
@@ -1412,6 +1425,8 @@ class UpdateWatcher:
         state_dir = os.path.join(self.app_dir, STATE_DIR)
         if (done := self._retry_stuck_marker(state_dir)) is not None:
             return done
+        if self._marker_open is not None and time.monotonic() < self._rollback_retry_at:
+            return "confirmed"  # bestätigt, nur die Marke bleibt: nicht jeden Takt neu versuchen
         if not self._rollback_unfinished(state_dir):
             if self.health():
                 self._unhealthy = 0
@@ -1428,6 +1443,9 @@ class UpdateWatcher:
             marker = read_marker(self.app_dir)
             if marker is None:  # inzwischen beendet
                 return None
+            self._marker_open = (
+                None  # die Fassung wird jetzt zurückgenommen, nicht bestätigt
+            )
             ended = rollback(self.app_dir, "Neue Version antwortet nicht", marker)
         except (UpdateError, OSError) as exc:
             # nicht im Minutentakt wiederholen; das Backup bleibt, der nächste Versuch macht weiter
@@ -1547,12 +1565,23 @@ class UpdateWatcher:
         # als unterbrochen und würde beim nächsten Update zurückgespielt.
         # (auch eine unlesbare: sonst gälte die bestätigte Fassung beim nächsten Update als
         # unterbrochen und würde zurückgespielt)
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(_swap_path(state_dir))
-        if os.path.isfile(_state_path(self.app_dir, FAILED_FILE)):
-            os.remove(_state_path(self.app_dir, FAILED_FILE))
-        # Bleibt die Marke liegen, nähme der dritte Start die bestätigte Fassung wieder zurück
-        _drop_marker(state_dir)
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(_swap_path(state_dir))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(_state_path(self.app_dir, FAILED_FILE))
+            # Bleibt die Marke liegen, nähme der dritte Start die bestätigte Fassung wieder zurück
+            _drop_marker(state_dir)
+        except OSError as exc:
+            # Jeder Schritt kann am selben Rechteproblem scheitern: Die Marke bleibt, die Seite
+            # meldet es, der nächste Versuch kommt nach der Wartezeit
+            LOG.warning(
+                "Bestätigte Fassung: Aufräumen der Update-Marken gescheitert: %s", exc
+            )
+            self._marker_open = str(exc) or type(exc).__name__
+            self._rollback_retry_at = time.monotonic() + ROLLBACK_RETRY_S
+            return
+        self._marker_open = None
         self._rollback_error = None
         self._rollback_half = False
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
@@ -1674,6 +1703,7 @@ class UpdateWatcher:
                 self.keep,
             ):
                 return
+            self._marker_open = None  # neue Marke, neuer Stand
         except InstallError as exc:
             LOG.exception("Update auf %s nicht installiert", tag)
             marked = _try_mark_failed(

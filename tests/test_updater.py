@@ -811,6 +811,30 @@ class RollbackTest(TempDirTest):
         self.assertNotIn("\n", lines[0])
         self.assertIn("v1 FAKE entry", lines[0])
 
+    def test_retired_counts_only_when_it_is_exactly_true(self):
+        self.installed()
+        for value in ("false", "yes", 1, [True]):
+            with self.subTest(value=value):
+                write_json(
+                    self.pending(),
+                    {**read_json(self.pending()), updater.MARKER_RETIRED: value},
+                )
+                self.assertIsNotNone(updater.read_marker(self.app))
+                self.assertTrue(
+                    updater._marker_pending(os.path.join(self.app, STATE_DIR))
+                )
+
+    def test_stuck_marker_is_found_again_after_a_restart(self):
+        self.installed()
+        with self.locked_marker(writable=False), self.assertLogs(updater.LOG, "ERROR"):
+            for _ in range(3):  # der dritte Start nimmt zurück
+                self.assertFalse(startup_guard(self.app))
+            self.assertIn(self.pending(), updater._STUCK_MARKERS)
+            for _ in range(2):  # Neustart von Hand: der Merker im Speicher ist weg
+                updater._STUCK_MARKERS.clear()
+                self.assertFalse(startup_guard(self.app))
+                self.assertIn(self.pending(), updater._STUCK_MARKERS)
+
     def test_marker_fields_of_the_wrong_type_do_not_reach_the_failed_marker(self):
         self.installed()
         write_json(

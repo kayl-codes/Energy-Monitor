@@ -98,7 +98,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Lässt sich die Marke
   nach einem Rückfall oder einer Bestätigung nicht löschen, vermerkt der Server sie als erledigt:
   Vorher startete er endlos neu bzw. nahm die bestätigte Fassung nach drei Starts zurück. Der
-  Lässt sie sich weder löschen noch als erledigt vermerken, entfällt der Neustart nach dem Rückfall und die Seite meldet es, statt in eine Schleife zu laufen. Der Rückfall liest die Marke nur einmal. Felder mit falschem Typ (`repo`, `to`, `tag`) gelangen nicht
+  Lässt sie sich weder löschen noch als erledigt vermerken, entfällt der Neustart nach dem Rückfall und die Seite meldet es, statt in eine Schleife zu laufen. Bleibt sie nach einer Bestätigung liegen, meldet die Seite es und der Wächter versucht nur noch das Löschen. Nur der Wert `true` gilt als „erledigt“. Der Rückfall liest die Marke nur einmal. Felder mit falschem Typ (`repo`, `to`, `tag`) gelangen nicht
   mehr in die Fehlmarke und stören die Prüfung auf neue Releases nicht; eine unlesbare Fehlmarke
   steht einmal im Log. Gilt für Updates, die von dieser Fassung aus laufen.
 - Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
