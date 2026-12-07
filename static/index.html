@@ -92,7 +92,15 @@
       </div>
     </nav>
     <button type="button" id="open-help" class="icon" aria-label="Hilfe" title="Hilfe: Anleitung, Glossar, FAQ">?</button>
-    <button type="button" id="open-settings" class="icon" aria-label="Einstellungen" title="Einstellungen">⚙</button>
+    <button type="button" id="open-setup" class="icon" data-admin aria-label="Einrichtung" title="Einrichtung: Gruppen, Kreise, Preise">
+      <svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <path d="M1.5 3.5h13M1.5 8h13M1.5 12.5h13"/>
+        <circle cx="10.5" cy="3.5" r="1.9"/>
+        <circle cx="5" cy="8" r="1.9"/>
+        <circle cx="11" cy="12.5" r="1.9"/>
+      </svg>
+    </button>
+    <button type="button" id="open-settings" class="icon" aria-label="Einstellungen" title="Einstellungen: Konnektoren, Quellen, Alarme, Push, Export, System, Konto">⚙</button>
   </header>
 
   <main>
@@ -218,17 +226,17 @@
       <button type="button" id="close-settings" class="icon" aria-label="Schließen">✕</button>
     </div>
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="groups" aria-selected="true" data-admin>Gruppen</button>
-      <button type="button" role="tab" data-tab="channels" aria-selected="false" data-admin>Kreise</button>
-      <button type="button" role="tab" data-tab="prices" aria-selected="false" data-admin>Preise</button>
-      <button type="button" role="tab" data-tab="connectors" aria-selected="false" data-admin>Konnektoren</button>
-      <button type="button" role="tab" data-tab="sources" aria-selected="false" data-admin>Quellen</button>
-      <button type="button" role="tab" data-tab="alarm" aria-selected="false" data-admin>Alarme</button>
-      <button type="button" role="tab" data-tab="push" aria-selected="false" data-admin>Push</button>
-      <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
-      <button type="button" role="tab" data-tab="system" aria-selected="false" data-admin>System</button>
-      <button type="button" role="tab" data-tab="about" aria-selected="false">Info</button>
-      <button type="button" role="tab" data-tab="account" aria-selected="false">Konto</button>
+      <button type="button" role="tab" data-tab="groups" data-scope="setup" aria-selected="true" data-admin>Gruppen</button>
+      <button type="button" role="tab" data-tab="channels" data-scope="setup" aria-selected="false" data-admin>Kreise</button>
+      <button type="button" role="tab" data-tab="prices" data-scope="setup" aria-selected="false" data-admin>Preise</button>
+      <button type="button" role="tab" data-tab="connectors" data-scope="settings" aria-selected="false" data-admin>Konnektoren</button>
+      <button type="button" role="tab" data-tab="sources" data-scope="settings" aria-selected="false" data-admin>Quellen</button>
+      <button type="button" role="tab" data-tab="alarm" data-scope="settings" aria-selected="false" data-admin>Alarme</button>
+      <button type="button" role="tab" data-tab="push" data-scope="settings" aria-selected="false" data-admin>Push</button>
+      <button type="button" role="tab" data-tab="export" data-scope="settings" aria-selected="false">Export</button>
+      <button type="button" role="tab" data-tab="system" data-scope="settings" aria-selected="false" data-admin>System</button>
+      <button type="button" role="tab" data-tab="about" data-scope="settings" aria-selected="false">Info</button>
+      <button type="button" role="tab" data-tab="account" data-scope="settings" aria-selected="false">Konto</button>
     </div>
 
     <section id="tab-groups" role="tabpanel">

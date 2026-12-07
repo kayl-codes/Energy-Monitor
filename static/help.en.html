@@ -37,6 +37,10 @@
     README. Over http the page works as usual but is not stored on the phone.</p>
 
   <h3>Setting up: the order</h3>
+  <p>There are two entries at the top right: <b>Setup</b> (slider icon) for prices, circuits and
+    groups, that is everything that affects the evaluation, and <b>Settings</b> (gear) for
+    connectors, sources, alarms, push, export and system. Only administrators see Setup; users
+    have only Settings, with Export, Info and Account.</p>
   <ol>
     <li><b>Connectors</b> (Settings → Connectors), only if values do not come from Home Assistant:
       connect and test the device.</li>
@@ -46,12 +50,12 @@
       discharging. Otherwise use “Invert sign”. Also choose the <i>position of the Vue main current
       transformers</i> (sub-distribution or grid connection) and optionally enter the installed
       system (kWp and kWh).</li>
-    <li><b>Prices</b>, required: import price and feed-in tariff, each with “valid from”. A price
+    <li><b>Prices</b> (Setup → Prices), required: import price and feed-in tariff, each with “valid from”. A price
       change is not applied retroactively. Until then the app calculates with a placeholder of
       0.30 €/kWh.</li>
-    <li><b>Circuits</b>: give them names, check the phase, and if needed set an own price or an
+    <li><b>Circuits</b> (Setup → Circuits): give them names, check the phase, and if needed set an own price or an
       alarm threshold (W).</li>
-    <li><b>Groups</b>: combine circuits, e.g. the three phases of a three-phase appliance.
+    <li><b>Groups</b> (Setup → Groups): combine circuits, e.g. the three phases of a three-phase appliance.
       Everything that is in no group appears as “Outside the groups”.</li>
     <li>Optional: <b>Alarms</b> (delay), <b>Push</b> (phone messages, all clear, quiet hours,
       reports), <b>System</b> (computer name, federal state for holidays, language, backup, restart).

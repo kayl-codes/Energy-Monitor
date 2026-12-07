@@ -244,7 +244,7 @@ Erzeugung, Batterie positiv = Entladen. Der Wert „Aktuell“ im Dialog zeigt, 
 
 ## Alarme
 
-Je Kreis (Einstellungen → Kreise) und je Gruppe lässt sich eine Schwelle in W setzen. Liegt die
+Je Kreis (Einrichtung → Kreise) und je Gruppe lässt sich eine Schwelle in W setzen. Liegt die
 Live-Leistung darüber, beginnt ein Alarm; er endet mit dem ersten Wert, der nicht mehr darüber
 liegt. Eine Überschreitung ergibt einen Eintrag, egal wie lange sie dauert, mit Beginn, Ende,
 Schwelle, Wert bei Alarm, Höchstwert und Überschreitung. Geprüft wird im Server bei jeder

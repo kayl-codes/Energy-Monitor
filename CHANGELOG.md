@@ -27,6 +27,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Changed
 
+- Einstellungen aufgeteilt, damit die Tab-Leiste nicht überläuft: Neuer Knopf „Einrichtung“
+  (Schieberegler-Symbol) mit Gruppen, Kreise und Preise; „Einstellungen“ (Zahnrad) behält
+  Konnektoren, Quellen, Alarme, Push, Export, System, Info und Konto.
 - Statische Dateien tragen einen ETag: Der Browser fragt nur nach, ob sich eine Datei geändert
   hat, statt sie bei jedem Aufruf neu zu laden.
 - Hinter einem Proxy zählt für die Prüfung auf fremde Seiten auch `X-Forwarded-Host`.
