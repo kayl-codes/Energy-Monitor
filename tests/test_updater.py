@@ -676,9 +676,11 @@ class RollbackTest(TempDirTest):
 
     def test_unreadable_start_counter_is_counted_anew(self):
         self.installed()
-        for value in ("x", None, [], float("inf"), float("nan")):
+        marker = read_json(self.pending())
+        for value in ("x", "2", None, [], True, 2.9, float("inf"), float("nan")):
             with self.subTest(value=value):
-                self.set_counter(value)
+                # aus der Kopie, damit ein Fehlschlag die folgenden Werte nicht verdeckt
+                write_json(self.pending(), {**marker, "attempts": value})
                 with self.assertLogs(updater.LOG, "WARNING"):
                     self.assertFalse(startup_guard(self.app))
                 self.assertEqual(read_json(self.pending())["attempts"], 1)
@@ -702,6 +704,16 @@ class RollbackTest(TempDirTest):
                     self.assertFalse(startup_guard(self.app))
                 self.assertEqual(self.read(f"{STATE_DIR}/{MARKER_FILE}"), content)
         self.assertIn("0.9.1", self.read("energie/about.py"))
+
+    def test_marker_nested_too_deeply_is_unreadable_and_does_not_stop_the_start(self):
+        self.installed()
+        # ab welcher Tiefe der Decoder aufgibt, hängt von der Python-Version ab
+        with (
+            mock.patch.object(updater.json, "load", side_effect=RecursionError),
+            self.assertLogs(updater.LOG, "ERROR"),
+        ):
+            self.assertFalse(startup_guard(self.app))
+        self.assertEqual(read_json(self.pending())["attempts"], 0)
 
     def test_negative_start_counter_does_not_postpone_the_rollback(self):
         self.installed()

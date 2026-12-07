@@ -97,3 +97,8 @@ Geprüft gegen den Code am 02.12.2026.
       neu, eine Endlosschleife (am 07.12.2026 mit gesperrtem Löschen nachgestellt).
     - `repo` mit falschem Typ wandert beim Rückfall nach `failed.json`; danach scheitert die
       Prüfung auf neue Releases.
+    - Unlesbare `failed.json`: Die Sperre des gescheiterten Release und die Warnung auf der Seite
+      entfallen ohne Eintrag im Log.
+    - `rollback` liest die Marke ein zweites Mal. Scheitert genau dieses Lesen, läuft der Rückfall
+      ohne die geschützten Namen und ohne Eintrag im Log (aus dem Code gelesen, Folgen nicht
+      nachgestellt).

@@ -933,7 +933,7 @@ def read_json(path):
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # letzteres: zu tief verschachtelt
         return None
 
 
@@ -1021,10 +1021,10 @@ def rollback(app_dir, reason):
 
 
 def _next_attempt(marker):
-    """Nummer dieses Starts laut Marke; ein unlesbarer Zähler beginnt neu."""
-    try:
-        previous = int(marker.get("attempts", 0))
-    except (TypeError, ValueError, OverflowError):
+    """Nummer dieses Starts laut Marke; was keine ganze Zahl ist, beginnt neu."""
+    previous = marker.get("attempts", 0)
+    # `install` schreibt nur ganze Zahlen; `True` oder `2.9` gelten als beschädigt
+    if type(previous) is not int:
         LOG.warning(
             "Update-Marke beschädigt: Startzähler unlesbar, es wird neu gezählt"
         )
