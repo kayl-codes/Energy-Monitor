@@ -2199,8 +2199,10 @@ class HttpTest(unittest.TestCase):
 
     def test_every_loopback_peer_counts_as_a_local_proxy(self):
         spoofed = self.forwarded("100.64.0.7")
-        for peer in ("127.0.0.1", "127.0.0.2", "::1"):
+        for peer in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"):
             self.assertEqual(TRUSTED(peer, spoofed), "100.64.0.7")
+        # IPv4 in IPv6 von einem anderen Rechner bleibt ein fremder Peer
+        self.assertEqual(TRUSTED("::ffff:192.168.0.20", spoofed), "::ffff:192.168.0.20")
 
     def test_forwarded_address_counts_only_when_the_proxy_is_trusted(self):
         auth_http._hint_unused_proxy.cache_clear()

@@ -127,9 +127,11 @@ def read_session(headers, port):
 
 def _is_loopback(peer):
     try:
-        return ipaddress.ip_address(peer).is_loopback
+        ip = ipaddress.ip_address(peer)
     except ValueError:
         return False
+    # IPv4 in IPv6 (::ffff:127.0.0.1) gilt erst ab Python 3.13 als Loopback, vorher nur ::1
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 
 def _plain_address(text):
