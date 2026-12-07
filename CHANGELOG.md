@@ -67,6 +67,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
   letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
 - Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
+- Auto-Update: Ein fehlgeschlagener Dateitausch verliert nie mehr Programm oder Daten. Auf einer
+  VM scheiterte das Update an einem Ordner im Programmordner, der root gehörte; der Rückweg
+  scheiterte am selben Ordner, und der nächste Versuch löschte die einzige Kopie des Programms.
+  Jetzt: Ein vorhandenes Backup wird nie überschrieben (ein Rest eines gescheiterten Tauschs
+  wird zuerst zurückgespielt, sonst bricht das Update ab); der Rückweg arbeitet Eintrag für
+  Eintrag, löscht das Backup nie und meldet, was nicht ging; vor dem ersten Verschieben prüft
+  das Update die Rechte und bricht ab, bevor etwas verändert ist; getauscht werden nur die
+  Namen des Releases und die bekannten Programmnamen, fremde Einträge im Programmordner bleiben
+  liegen. Ein gescheiterter Tausch sperrt das Release (keine Wiederholung im Minutentakt, Warnung
+  oben); ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten wiederholt.
+  Gilt für Updates, die von dieser Fassung aus laufen.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
   mit Traceback im Log.

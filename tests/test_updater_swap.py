@@ -1,0 +1,1707 @@
+"""Der Dateitausch des Updaters verliert nie Programm oder Daten (Vorfall 05.12.2026).
+
+Auf der VM lag ein root-eigener Fremdordner im Programmordner. Der Tausch scheiterte an ihm,
+der Rückweg ebenfalls, und der nächste Versuch löschte die einzige Kopie des Programms.
+"""
+
+import contextlib
+import errno
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from energie import updater
+from energie.updater import (
+    FAILED_FILE,
+    MARKER_FILE,
+    STATE_DIR,
+    InstallError,
+    UpdateError,
+    UpdateWatcher,
+    install,
+    read_json,
+    startup_guard,
+)
+from tests import test_updater as base
+
+NEW_TAG = base.NEW_TAG
+FOREIGN = "vor-wiederherstellung-20261203"
+SWAP_FILE = "swap.json"
+RUNS_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def denied(path):
+    return PermissionError(13, "Permission denied", path)
+
+
+@contextlib.contextmanager
+def stuck(*paths):
+    """`_move` und `rmtree` scheitern an diesen Pfaden, wie bei einem Ordner von root."""
+    real_move, real_rmtree = updater._move, shutil.rmtree
+    blocked = {os.path.normpath(p) for p in paths}
+
+    def move(src, dst, *args, **kwargs):
+        if os.path.normpath(src) in blocked:
+            raise denied(src)
+        return real_move(src, dst, *args, **kwargs)
+
+    def rmtree(path, *args, **kwargs):
+        if os.path.normpath(path) in blocked and not kwargs.get("ignore_errors"):
+            raise denied(path)
+        return real_rmtree(path, *args, **kwargs)
+
+    with (
+        mock.patch("energie.updater._move", move),
+        mock.patch("shutil.rmtree", rmtree),
+    ):
+        yield
+
+
+class SwapTestCase(base.TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.put(self.app, {"energie.db": "DATEN"})
+        self.state = os.path.join(self.app, STATE_DIR)
+        self.backup = os.path.join(self.state, "backup")
+
+    def path(self, rel):
+        return os.path.join(self.app, *rel.split("/"))
+
+    def new_release(self, version="0.9.1"):
+        return self.archive(base.program(version))
+
+    def confirm(self):
+        """Wie der Wächter nach der Bestätigung einer laufenden Fassung."""
+        os.remove(os.path.join(self.state, MARKER_FILE))
+        os.remove(os.path.join(self.state, SWAP_FILE))
+
+    def assert_no_discard(self):
+        self.assertEqual(
+            [n for n in os.listdir(self.state) if n.startswith("discard-")], []
+        )
+
+    def assert_program_and_data(self, version="0.9.0", msg=None):
+        """Programm startbar (app.py, energie/, static/) und Daten da, mit Inhalt."""
+        self.assertTrue(os.path.isfile(self.path("app.py")), msg)
+        self.assertIn(version, self.read("energie/about.py"), msg)
+        self.assertTrue(os.path.isfile(self.path("static/index.html")), msg)
+        self.assertEqual(self.read("energie.db"), "DATEN", msg)
+        self.assertEqual(self.read("data/energie.db"), "DB", msg)
+        self.assertEqual(self.read("config.json"), "{}", msg)
+
+
+class UnmovableForeignEntryTest(SwapTestCase):
+    """Der Fall der VM: ein Eintrag im Programmordner, den das Update nicht verschieben kann."""
+
+    def test_foreign_folder_is_left_alone_and_the_update_succeeds(self):
+        foreign = self.path(FOREIGN)
+        self.put(foreign, {"sicherung.txt": "WICHTIG"})
+        with stuck(foreign):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        self.assertEqual(self.read(f"{FOREIGN}/sicherung.txt"), "WICHTIG")
+        self.assertNotIn(FOREIGN, os.listdir(self.backup))
+
+    @unittest.skipIf(os.name == "nt" or RUNS_AS_ROOT, "braucht Linux-Rechte ohne root")
+    def test_foreign_folder_without_write_permission_is_left_alone(self):
+        """Echte Rechte statt Attrappe: ein Ordner ohne Schreibrecht, wie der von root."""
+        foreign = self.path(FOREIGN)
+        self.put(foreign, {"sicherung.txt": "WICHTIG"})
+        os.chmod(foreign, 0o555)
+        self.addCleanup(os.chmod, foreign, 0o755)
+        install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        self.assertEqual(self.read(f"{FOREIGN}/sicherung.txt"), "WICHTIG")
+
+    def test_three_attempts_around_a_foreign_folder_lose_nothing(self):
+        """Nachstellung von repro_swap.py: drei Versuche, danach fehlte app.py."""
+        foreign = self.path(FOREIGN)
+        self.put(foreign, {"sicherung.txt": "WICHTIG"})
+        with stuck(foreign):
+            for attempt, version in enumerate(("0.9.1", "0.9.2", "0.9.3"), 1):
+                install(self.new_release(version), self.app, f"v{version}")
+                self.assert_program_and_data(version, f"Versuch {attempt}")
+                self.assertEqual(self.read(f"{FOREIGN}/sicherung.txt"), "WICHTIG")
+                self.assertNotIn(FOREIGN, os.listdir(self.backup))
+                self.confirm()  # die neue Fassung läuft: sonst lehnt der nächste Tausch ab
+
+    def test_unknown_entries_stay_and_known_program_names_are_swapped(self):
+        self.put(self.app, {"notizen.txt": "MEINE", "docs/alt.md": "ALT"})
+        install(
+            self.archive(base.program("0.9.1", {"neu.txt": "N"})), self.app, NEW_TAG
+        )
+        self.assertEqual(self.read("notizen.txt"), "MEINE")  # kein Programmname
+        self.assertEqual(self.read("old_only.py"), "x")
+        self.assertFalse(
+            os.path.exists(self.path("docs"))
+        )  # Programmname, nicht mehr im Release
+        self.assertEqual(self.read("neu.txt"), "N")  # Name aus dem Release
+
+    def test_program_names_cover_every_entry_of_the_repository(self):
+        """Ein neuer Eintrag im Hauptordner gehört in PROGRAM_NAMES, sonst bliebe er veraltet."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(updater.__file__)))
+        try:
+            listed = subprocess.run(
+                ["git", "ls-files", "-z"],
+                cwd=root,
+                capture_output=True,
+                check=True,
+            ).stdout.decode("utf-8")
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("kein Git-Repository")
+        top = {path.split("/")[0] for path in listed.split("\0") if path}
+        top = {n for n in top if not n.startswith(".") and not updater._kept(n, ())}
+        self.assertLessEqual(
+            top,
+            updater.PROGRAM_NAMES,
+            "neuen Eintrag des Hauptordners in PROGRAM_NAMES (energie/updater.py) ergänzen",
+        )
+
+
+class NameCaseTest(SwapTestCase):
+    """Ein Eintrag, der sich vom Namen im Release nur in der Groß- und Kleinschreibung unterscheidet."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.app, {"Docs/alt.md": "ALT"})
+
+    def docs_release(self):
+        return self.archive(base.program("0.9.1", {"docs/neu.md": "NEU"}))
+
+    def test_the_old_entry_is_part_of_the_plan(self):
+        """Ohne Windows nachgestellt: `normcase` vergleicht ohne Groß- und Kleinschreibung."""
+        # `werkzeug` steht nicht in PROGRAM_NAMES, `readme.md` nicht im Release
+        self.put(self.app, {"werkzeug/alt.py": "ALT", "readme.md": "ALT"})
+        tree = os.path.join(self.tmp, "tree")
+        self.put(tree, {"docs/neu.md": "NEU", "Werkzeug/neu.py": "NEU"})
+        with mock.patch("os.path.normcase", str.lower):
+            _backup, plan = updater._prepare_swap(self.app, tree, self.state, ())
+        self.assertLessEqual({"Docs", "werkzeug", "readme.md"}, set(plan["out"]))
+        self.assertEqual(plan["in"], ["Werkzeug", "docs"])
+
+    def test_an_entry_that_is_old_under_another_spelling_is_not_removed_as_new(self):
+        self.put(self.app, {"neu.txt": "N", "Zwei.txt": "Z"})
+        plan = {"in": ["neu.txt", "Zwei.txt"], "out": ["Neu.txt", "zwei.txt"]}
+        with mock.patch("os.path.normcase", str.lower):
+            self.assertEqual(updater._drop_new_only(self.app, plan, ()), [])
+        self.assertEqual(self.read("neu.txt"), "N")
+        self.assertEqual(self.read("Zwei.txt"), "Z")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "braucht Linux")
+    def test_another_spelling_is_a_foreign_entry_under_linux(self):
+        install(self.docs_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read("Docs/alt.md"), "ALT")
+        self.assertEqual(self.read("docs/neu.md"), "NEU")
+
+    @unittest.skipUnless(os.name == "nt", "braucht ein Dateisystem wie unter Windows")
+    def test_the_update_replaces_the_entry_and_keeps_the_old_one_in_the_backup(self):
+        install(self.docs_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        self.assertEqual(self.read("docs/neu.md"), "NEU")
+        with open(os.path.join(self.backup, "Docs", "alt.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "ALT")
+
+    @unittest.skipUnless(os.name == "nt", "braucht ein Dateisystem wie unter Windows")
+    def test_a_failed_update_brings_the_old_entry_back(self):
+        with stuck(self.path("static")), self.assertRaises(InstallError):
+            install(self.docs_release(), self.app, NEW_TAG)
+        self.assert_program_and_data()
+        self.assertIn("Docs", os.listdir(self.app))
+        self.assertEqual(self.read("Docs/alt.md"), "ALT")
+
+
+class FailedSwapTest(SwapTestCase):
+    """Ein bekannter Programmeintrag lässt sich nicht verschieben."""
+
+    def test_failed_move_restores_and_marks_the_release_as_failed_by_the_watcher(self):
+        with stuck(self.path("static")), self.assertRaises(InstallError):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data()
+        self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_new_top_level_file_is_removed_again_when_the_move_in_fails(self):
+        new = base.program("0.9.1", {"neu.txt": "N"})
+        real_move = updater._move
+        failed = []
+
+        def failing_move(src, dst, *args, **kwargs):
+            # `static` kommt zuletzt: neu.txt liegt dann schon im Programmordner
+            if not failed and dst == self.path("static"):
+                failed.append(src)
+                raise OSError("Platte voll")
+            return real_move(src, dst, *args, **kwargs)
+
+        with (
+            mock.patch("energie.updater._move", failing_move),
+            self.assertRaises(InstallError),
+        ):
+            install(self.archive(new), self.app, NEW_TAG)
+        self.assertFalse(os.path.exists(self.path("neu.txt")))
+        self.assert_program_and_data()
+
+    def test_repeated_attempts_after_a_failure_destroy_nothing(self):
+        for attempt in (1, 2, 3):
+            with stuck(self.path("static")), self.assertRaises(InstallError):
+                install(self.new_release(), self.app, NEW_TAG)
+            self.assert_program_and_data(msg=f"Versuch {attempt}")
+        install(self.new_release(), self.app, NEW_TAG)  # Hindernis weg: klappt
+        self.assert_program_and_data("0.9.1")
+
+    def test_restore_error_keeps_the_backup_and_never_deletes_it_later(self):
+        """Der Rückweg scheitert an `energie`: Backup und app.py bleiben, nichts wird gelöscht."""
+        with (
+            stuck(self.path("static"), os.path.join(self.backup, "energie")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read("app.py"), "import energie.about\n")
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        # zweiter Versuch, Hindernis besteht noch: verweigert, Backup unangetastet
+        with (
+            stuck(os.path.join(self.backup, "energie")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_left_over_backup_is_put_back_before_the_next_update(self):
+        """Selbstheilung: Rest eines gescheiterten Tauschs wird zurückgespielt, dann klappt es."""
+        with (
+            stuck(self.path("static"), os.path.join(self.backup, "energie")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertFalse(os.path.isdir(self.path("energie")))
+        install(self.new_release(), self.app, NEW_TAG)  # Hindernis weg
+        self.assert_program_and_data("0.9.1")
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.state, MARKER_FILE)), "Marke für den Start"
+        )
+
+    def test_left_over_backup_without_swap_state_is_healed_if_the_program_is_gone(self):
+        """Zustand nach einem gescheiterten Tausch der Fassung 0.9.1-rc2 (keine Tauschmarke)."""
+        os.makedirs(self.backup)
+        for name in ("app.py", "energie", "static"):
+            shutil.move(self.path(name), os.path.join(self.backup, name))
+        install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        # erst zurückgespielt, dann getauscht: Das Backup ist die alte Fassung, nicht gelöscht
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+
+    def test_interrupted_swap_with_leftovers_sets_them_aside_after_healing(self):
+        """Die Heilung gelingt, aber eine Datei im Backup ist inzwischen neu angelegt worden."""
+        os.makedirs(self.backup)
+        for name in ("app.py", "energie", "static"):
+            shutil.move(self.path(name), os.path.join(self.backup, name))
+        self.put(self.backup, {"energie.db": "ALT"})
+        self.put(self.state, {SWAP_FILE: '{"state": "swapping", "out": [], "in": []}'})
+        install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        aside = [n for n in os.listdir(self.state) if n.startswith("backup-rest-")]
+        self.assertEqual(len(aside), 1)
+        self.assertEqual(self.read(f".update/{aside[0]}/energie.db"), "ALT")
+
+    def test_names_in_a_tampered_swap_state_cannot_reach_outside_or_delete_data(self):
+        outside = os.path.join(self.tmp, "aussen.txt")
+        self.put(self.tmp, {"aussen.txt": "AUSSEN"})
+        self.put(self.app, {"sub/x": "X", "neu.txt": "NEU"})
+        self.put(self.state, {"backup/app.py": "ALT"})
+        plan = {
+            "state": "swapping",
+            "out": [],
+            "in": ["../aussen.txt", "sub/x", "..", "energie.db", "neu.txt"],
+        }
+        self.put(self.state, {SWAP_FILE: json.dumps(plan)})
+        updater.restore(self.app, self.state, ())
+        self.assertEqual(self.read("app.py"), "ALT")  # aus dem Backup zurückgeholt
+        self.assertTrue(os.path.isfile(outside), "außerhalb des Programmordners")
+        self.assertEqual(self.read("sub/x"), "X")  # Pfad statt Name: ignoriert
+        self.assertEqual(self.read("energie.db"), "DATEN")  # Daten: nie angefasst
+        self.assertFalse(os.path.exists(self.path("neu.txt")))  # echte Neuanlage
+        self.assert_no_discard()
+
+    def test_old_backup_holding_a_database_is_set_aside_not_deleted(self):
+        """Rest von 0.9.1-rc1: die Datenbank liegt im Backup und ist die einzige Kopie."""
+        self.put(self.state, {"backup/energie.db": "ALTE DATEN", "backup/app.py": "x"})
+        install(self.new_release(), self.app, NEW_TAG)
+        aside = [n for n in os.listdir(self.state) if n.startswith("backup-rest-")]
+        self.assertEqual(len(aside), 1)
+        self.assertEqual(self.read(f".update/{aside[0]}/energie.db"), "ALTE DATEN")
+        self.assert_program_and_data("0.9.1")
+
+    def test_old_confirmed_backup_is_replaced_when_the_program_is_intact(self):
+        install(self.new_release("0.9.1"), self.app, NEW_TAG)
+        os.remove(os.path.join(self.state, MARKER_FILE))  # bestätigt
+        os.remove(os.path.join(self.state, SWAP_FILE))
+        install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assertIn("0.9.1", self.read(".update/backup/energie/about.py"))
+
+    def test_new_version_goes_back_into_place_if_the_old_one_cannot_be_returned(self):
+        """Der Rückweg legt die neue Fassung erst beiseite: Scheitert er, fehlt nichts."""
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == MARKER_FILE:
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        with (
+            mock.patch("energie.updater.write_json", write),
+            stuck(os.path.join(self.backup, "static")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read("static/index.html"), "<p>0.9.1</p>")  # nicht weg
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        self.assertEqual(self.read("energie.db"), "DATEN")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
+        )
+        self.assert_no_discard()
+        # Ein Folgeversuch hält das Backup nicht für das einer bestätigten Version
+        # (Programm ist vollständig), löscht es nicht und holt es zurück, bevor er tauscht.
+        with (
+            stuck(os.path.join(self.backup, "static")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        self.assert_no_discard()
+
+    def test_unreadable_swap_state_counts_as_interrupted(self):
+        install(self.new_release("0.9.1"), self.app, NEW_TAG)
+        os.remove(os.path.join(self.state, MARKER_FILE))  # bestätigt
+        self.put(self.state, {SWAP_FILE: "{kaputt"})
+        install(self.new_release("0.9.2"), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        # erst auf die alte Fassung zurück (Heilung), dann getauscht: Backup ist 0.9.0
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+
+    def test_error_while_setting_the_old_backup_aside_is_an_install_error(self):
+        self.put(self.state, {"backup/energie.db": "ALTE DATEN"})
+        with (
+            mock.patch("energie.updater._set_aside", side_effect=OSError("gesperrt")),
+            self.assertRaises(InstallError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read(".update/backup/energie.db"), "ALTE DATEN")
+        self.assert_program_and_data()
+
+    def test_failing_preflight_after_healing_leaves_a_complete_old_program(self):
+        with (
+            stuck(self.path("static"), os.path.join(self.backup, "energie")),
+            self.assertRaises(updater.RestoreError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        with (
+            mock.patch.object(updater, "_preflight", side_effect=denied("static")),
+            self.assertRaises(InstallError),
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assert_program_and_data()  # die Selbstheilung hat die alte Fassung zurückgeholt
+
+    def test_failing_removal_of_the_old_backup_stops_the_update_and_changes_nothing(
+        self,
+    ):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.confirm()
+        with (
+            stuck(self.backup),
+            self.assertRaises(InstallError),
+        ):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.1")
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+
+    def test_interrupted_swap_without_update_marker_is_healed_before_the_next_update(
+        self,
+    ):
+        """Prozess endete zwischen Tausch und Marke: 0.9.1 wurde nie bestätigt, 0.9.0 nicht verlieren."""
+        install(self.new_release(), self.app, NEW_TAG)
+        os.remove(
+            os.path.join(self.state, MARKER_FILE)
+        )  # Abbruch vor dem Schreiben der Marke
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "done"
+        )
+        install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        self.assertIn(
+            "0.9.0",
+            self.read(".update/backup/energie/about.py"),
+            "die zuletzt bestätigte Fassung bleibt gesichert, nicht die unbestätigte",
+        )
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "done"
+        )
+        self.assertEqual(
+            read_json(os.path.join(self.state, MARKER_FILE))["to"], "v0.9.2"
+        )
+
+    def test_confirmed_backup_survives_a_failing_preflight(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.confirm()
+        with (
+            mock.patch.object(
+                updater, "_preflight", side_effect=InstallError("Rechte")
+            ),
+            self.assertRaises(InstallError),
+        ):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+        self.assert_program_and_data("0.9.1")
+
+    def test_legacy_backup_is_kept_if_the_user_interface_folder_is_missing(self):
+        """Ältere Fassung ohne Tauschmarke: app.py und energie/ allein reichen nicht als „heil“."""
+        os.makedirs(self.backup)
+        self.put(self.state, {"backup/static/index.html": "<p>ALT</p>"})
+        shutil.rmtree(self.path("static"))
+        install(self.new_release(), self.app, NEW_TAG)
+        # die alte Oberfläche aus dem Backup kam zurück, bevor sie wieder ins Backup wanderte
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>ALT</p>")
+        self.assertEqual(self.read("static/index.html"), "<p>0.9.1</p>")
+        self.assert_program_and_data("0.9.1")
+
+    @unittest.skipIf(os.name == "nt" or RUNS_AS_ROOT, "braucht Linux-Rechte ohne root")
+    def test_preflight_stops_before_anything_is_moved(self):
+        """Ein Ordner ohne Schreibrecht lässt sich nicht verschieben, wie der Ordner von root."""
+        os.chmod(self.path("static"), 0o555)
+        self.addCleanup(os.chmod, self.path("static"), 0o755)
+        with self.assertRaises(InstallError) as caught:
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertIn("static", str(caught.exception))
+        self.assert_program_and_data()
+        self.assertFalse(
+            os.path.exists(self.backup)
+        )  # nichts angelegt, nichts verschoben
+
+    def test_preflight_with_denied_access_stops_before_anything_is_moved(self):
+        real_access = os.access
+        target = self.path("static")
+
+        def access(path, mode, *args, **kwargs):
+            if os.path.normpath(path) == target and mode & os.W_OK:
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        with (
+            mock.patch("os.access", access),
+            mock.patch(
+                "energie.updater._move", side_effect=AssertionError("verschoben")
+            ),
+            self.assertRaises(InstallError) as caught,
+        ):
+            install(self.new_release(), self.app, NEW_TAG)
+        self.assertIn("static", str(caught.exception))
+        self.assert_program_and_data()
+
+
+class RollbackFailureTest(SwapTestCase):
+    def test_rollback_keeps_what_was_created_in_the_program_folder_since(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.put(self.app, {f"{FOREIGN}/x.txt": "SPÄTER"})
+        for _ in range(updater.MAX_START_ATTEMPTS + 1):
+            startup_guard(self.app)
+        self.assert_program_and_data()
+        self.assertEqual(self.read(f"{FOREIGN}/x.txt"), "SPÄTER")
+
+    def test_rollback_with_a_stuck_new_folder_keeps_the_backup_and_retries_later(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(self.path("static")):
+            self.assertFalse(
+                startup_guard(self.app)
+            )  # Rückfall nicht möglich, läuft weiter
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertTrue(
+            failed["incomplete"], "die Oberfläche warnt vor dem halben Stand"
+        )
+        self.assertTrue(
+            startup_guard(self.app)
+        )  # Hindernis weg: jetzt klappt der Rückfall
+        self.assert_program_and_data()
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertEqual(failed["tag"], NEW_TAG)
+        self.assertNotIn("incomplete", failed)
+
+    def test_new_watcher_after_a_failed_rollback_at_start_does_not_confirm(self):
+        """Der Start scheitert beim Rückfall; der Wächter des neuen Prozesses weiß davon nichts."""
+        install(self.new_release(), self.app, NEW_TAG)
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(self.path("static")):
+            self.assertFalse(startup_guard(self.app))
+            restarts = []
+            watcher = UpdateWatcher(
+                base.FakeStore(), self.app, lambda: restarts.append(1), lambda: True
+            )
+            with self.assertLogs("energie", "ERROR"):
+                self.assertEqual(watcher.tick(), "rollback_failed")  # nicht „confirmed“
+        self.assertTrue(watcher.status()["pending"])
+        self.assertTrue(read_json(os.path.join(self.state, FAILED_FILE))["incomplete"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertEqual(restarts, [])
+        fresh = UpdateWatcher(
+            base.FakeStore(), self.app, lambda: restarts.append(1), lambda: True
+        )
+        self.assertEqual(fresh.tick(), "rolled_back")  # Hindernis weg
+        self.assertEqual(restarts, [1])
+        self.assert_program_and_data()
+        self.assert_no_discard()
+
+    def test_successful_rollback_clears_aside_folders_of_earlier_attempts(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.put(self.state, {"discard-vorher/static/index.html": "<p>NEU</p>"})
+        for _ in range(updater.MAX_START_ATTEMPTS + 1):
+            startup_guard(self.app)
+        self.assert_program_and_data()
+        self.assert_no_discard()
+
+    def test_new_entries_stay_while_the_old_version_is_not_back_yet(self):
+        install(
+            self.archive(base.program("0.9.1", {"extras/x.txt": "X", "neu.py": "N"})),
+            self.app,
+            NEW_TAG,
+        )
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(self.path("static")):
+            self.assertFalse(startup_guard(self.app))
+        self.assertEqual(
+            self.read("neu.py"), "N", "das halbe Programm braucht sie noch"
+        )
+        self.assertTrue(os.path.isdir(self.path("extras")))
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+        marker = read_json(os.path.join(self.state, SWAP_FILE))
+        self.assertEqual(marker["state"], "restoring")
+        self.assertNotIn("old_back", marker, "das Alte ist noch nicht zurück")
+        self.assertTrue(startup_guard(self.app))  # Hindernis weg
+        self.assertFalse(os.path.exists(self.path("neu.py")))
+        self.assertFalse(os.path.exists(self.path("extras")))
+        self.assert_program_and_data()
+
+    def test_leftovers_of_a_failed_swap_are_named_in_the_error(self):
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == SWAP_FILE and data.get("state") == "done":
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        archive = self.archive(base.program("0.9.1", {"extras/x.txt": "X"}))
+        with (
+            mock.patch.object(updater, "write_json", write),
+            stuck(self.path("extras")),
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(
+                updater.InstallError,
+                "Dateien ließen sich nicht ersetzen: .*; Reste der neuen Fassung bleiben liegen: extras",
+            ),
+        ):
+            install(archive, self.app, NEW_TAG)
+        self.assert_program_and_data()
+
+    def test_leftovers_are_named_when_the_update_marker_cannot_be_written(self):
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == MARKER_FILE:
+                raise OSError("Platte voll")
+            return real_write(path, data)
+
+        archive = self.archive(base.program("0.9.1", {"extras/x.txt": "X"}))
+        with (
+            mock.patch.object(updater, "write_json", write),
+            stuck(self.path("extras")),
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(
+                updater.InstallError,
+                "Update-Marke nicht schreibbar: .*; Reste der neuen Fassung bleiben liegen: extras",
+            ),
+        ):
+            install(archive, self.app, NEW_TAG)
+        self.assert_program_and_data()
+
+    def test_a_dangling_link_as_swap_marker_is_an_invalid_marker_not_a_missing_one(
+        self,
+    ):
+        link = os.path.join(self.state, SWAP_FILE)
+        os.makedirs(self.state, exist_ok=True)
+        try:
+            os.symlink(os.path.join(self.state, "gibt-es-nicht"), link)
+        except (OSError, NotImplementedError):
+            self.skipTest("keine Symlinks erlaubt")
+        self.assertEqual(updater._swap_state(self.state), "")
+
+    def test_new_entry_that_cannot_be_removed_is_reported_but_does_not_block_the_rollback(
+        self,
+    ):
+        install(
+            self.archive(base.program("0.9.1", {"extras/x.txt": "X"})),
+            self.app,
+            NEW_TAG,
+        )
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(self.path("extras")):
+            self.assertTrue(startup_guard(self.app))  # die alte Fassung ist ganz zurück
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertTrue(
+            os.path.isdir(self.path("extras")), "bleibt liegen, wird gemeldet"
+        )
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertIn("extras", failed["reason"])
+        self.assertNotIn("incomplete", failed)
+        self.assert_program_and_data()
+
+    def test_leftovers_are_appended_to_the_reason_and_listed_at_most_five_times(self):
+        names = [f"extra{i}" for i in range(7)]
+        install(
+            self.archive(base.program("0.9.1", {f"{n}/x.txt": "X" for n in names})),
+            self.app,
+            NEW_TAG,
+        )
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with stuck(*(self.path(n) for n in names)):
+            self.assertTrue(startup_guard(self.app))
+        reason = read_json(os.path.join(self.state, FAILED_FILE))["reason"]
+        self.assertIn("Reste der neuen Fassung bleiben liegen", reason)
+        self.assertEqual(sum(n in reason for n in names), 5)
+        self.assertGreater(len(reason.split(";")[0]), 0, "der Grund steht davor")
+
+    def test_an_old_entry_that_is_nowhere_any_more_makes_the_restore_fail(self):
+        install(
+            self.archive(base.program("0.9.1", {"extras/x.txt": "X"})),
+            self.app,
+            NEW_TAG,
+        )
+        shutil.rmtree(os.path.join(self.backup, "static"))  # Backup beschädigt
+        shutil.rmtree(self.path("static"))
+        for _ in range(updater.MAX_START_ATTEMPTS):
+            startup_guard(self.app)
+        with self.assertRaisesRegex(
+            updater.RestoreError, "von Hand wiederherstellen: static"
+        ):
+            updater.rollback(self.app, "Test")
+        marker = read_json(os.path.join(self.state, SWAP_FILE))
+        self.assertEqual(marker["state"], "restoring")
+        self.assertNotIn("old_back", marker, "ein alter Eintrag fehlt")
+        self.assertTrue(os.path.isdir(self.backup), "das Backup bleibt")
+        self.assertTrue(
+            os.path.isdir(self.path("extras")), "neue Einträge bleiben, solange es hakt"
+        )
+
+    def test_an_old_entry_that_was_never_moved_is_not_reported_missing(self):
+        """Tausch abgebrochen, bevor der Eintrag verschoben wurde: er liegt noch im Programm."""
+        plan = {"out": ["static", "energie"], "in": []}
+        self.assertEqual(updater._missing_old(self.app, plan, ()), [])
+        self.assertEqual(
+            updater._missing_old(self.app, {"out": ["gibt-es-nicht"]}, ()),
+            ["gibt-es-nicht: fehlt im Backup und im Programm"],
+        )
+
+    def test_hidden_names_are_never_part_of_a_plan(self):
+        os.makedirs(self.state, exist_ok=True)
+        self.assertEqual(updater._plain_names([".update", "x", ".git"]), ["x"])
+        plan = {"in": [".update", "extras"], "out": []}
+        self.assertEqual(updater._drop_new_only(self.app, plan, ()), [])
+        self.assertTrue(os.path.isdir(self.state), "`.update` bleibt")
+
+    def test_a_marker_with_a_null_state_is_present_but_invalid(self):
+        os.makedirs(self.state, exist_ok=True)
+        self.assertIsNone(updater._swap_state(self.state))
+        for content in ('{"state": null}', '{"state": 3}', "kaputt"):
+            with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+                fh.write(content)
+            self.assertEqual(updater._swap_state(self.state), "", content)
+
+    def test_hidden_helper_entries_in_the_backup_are_not_put_back(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.put(
+            self.backup, {".gone-1-static/x.txt": "REST", ".part-2-app.py": "TEIL"}
+        )
+        for _ in range(updater.MAX_START_ATTEMPTS + 1):
+            startup_guard(self.app)
+        self.assert_program_and_data()
+        self.assertFalse(os.path.exists(self.path(".gone-1-static")))
+        self.assertFalse(os.path.exists(self.path(".part-2-app.py")))
+
+    def test_the_new_version_is_not_put_back_over_an_old_entry_that_is_in_place(self):
+        """`_move` scheitert nach vollständigem Zurückholen: die Beiseitegelegte bleibt weg."""
+        os.makedirs(self.backup)
+        self.put(self.backup, {"neuer-name.txt": "ALT"})
+        self.put(self.app, {"neuer-name.txt": "NEU"})
+        real_move = updater._move
+
+        def move(src, dst):
+            real_move(src, dst)
+            if os.path.dirname(src) == self.backup:
+                raise denied(src)  # der Eintrag liegt, der Fehler kommt trotzdem
+
+        aside_dir = os.path.join(self.state, "discard-test")
+        os.makedirs(aside_dir)
+        problems = []
+        with (
+            mock.patch.object(updater, "_move", move),
+            mock.patch.object(updater, "_undo_aside") as undo,
+        ):
+            updater._put_back(
+                self.app, self.backup, aside_dir, "neuer-name.txt", (), problems
+            )
+        self.assertEqual(len(problems), 1)
+        undo.assert_not_called()
+        self.assertEqual(self.read("neuer-name.txt"), "ALT")
+
+    def test_names_with_a_null_character_or_a_drive_are_not_plain_names(self):
+        self.assertEqual(updater._plain_names(["a", "b\0c", "d/e", ".."]), ["a"])
+        if os.name == "nt":
+            self.assertEqual(updater._plain_names(["D:wichtig.dat", "x"]), ["x"])
+
+    def test_confirmed_version_drops_the_swap_state(self):
+        install(self.new_release(), self.app, NEW_TAG)
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        watcher = UpdateWatcher(base.FakeStore(), self.app, lambda: None, lambda: True)
+        self.assertEqual(watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+
+class WatcherSwapFailureTest(SwapTestCase):
+    """Der Wächter versucht ein gescheitertes Update nicht im Minutentakt neu."""
+
+    def setUp(self):
+        super().setUp()
+        self.restarts = []
+        self.healthy = True
+        self.download_calls = []
+        self.watcher = UpdateWatcher(
+            base.FakeStore(),
+            self.app,
+            lambda: self.restarts.append(1),
+            lambda: self.healthy,
+        )
+        self.watcher.save(
+            {"enabled": True, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
+        )
+
+        def fake_download(_repo, tag, _token, target):
+            self.download_calls.append(tag)
+            base.make_archive(target, base.program(tag.lstrip("v")))
+
+        for name, fn in (
+            ("fetch_releases", lambda *_a, **_k: ([base.release(NEW_TAG)], "etag-1")),
+            ("download", fake_download),
+        ):
+            patcher = mock.patch(f"energie.updater.{name}", fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def failing_swap(self):
+        return stuck(self.path("static"))
+
+    def test_failed_swap_is_not_retried_and_is_shown_as_warning(self):
+        with self.failing_swap():
+            self.watcher.tick()
+            self.assertEqual(len(self.download_calls), 1)
+            self.assertEqual(self.restarts, [])
+            self.watcher._last_run = float("-inf")  # nächster Takt
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG], "kein zweiter Versuch")
+        self.assertEqual(
+            read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assertIn(NEW_TAG, self.watcher.warning())
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_failing_failure_marker_does_not_hide_the_reason(self):
+        with (
+            self.failing_swap(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+        ):
+            self.watcher.tick()
+        error = self.watcher.status()["error"]
+        self.assertIn("Dateien ließen sich nicht ersetzen", error)
+        self.assertNotIn("Interner Fehler", error)
+
+    def test_incomplete_program_after_a_failed_restore_is_called_by_name(self):
+        with (
+            stuck(
+                self.path("static"),
+                os.path.join(self.app, STATE_DIR, "backup", "energie"),
+            ),
+        ):
+            self.watcher.tick()
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertTrue(failed["incomplete"])
+        warning = self.watcher.warning()
+        self.assertIn("unvollständig", warning)
+        self.assertNotIn("wiederhergestellt (", warning)
+        self.assertEqual(self.restarts, [])
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+
+    def test_failed_rollback_does_not_restart_and_waits_before_the_next_try(self):
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        now = 1000.0
+        with (
+            mock.patch("energie.updater.time.monotonic", return_value=now),
+            stuck(self.path("static")),
+            self.assertLogs("energie", "ERROR"),
+            mock.patch.object(updater, "rollback", wraps=updater.rollback) as spy,
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+            restarts = len(self.restarts)
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+            self.assertEqual(spy.call_count, 1, "zu früh: kein neuer Versuch")
+        self.assertEqual(len(self.restarts), restarts)
+        self.assertEqual(self.read(".update/backup/static/index.html"), "<p>0.9.0</p>")
+        self.assertIn(
+            "Rückfall auf die alte Version nicht möglich", self.watcher.warning()
+        )
+        self.healthy = True  # das halbe Programm antwortet: trotzdem nicht bestätigen
+        with mock.patch("energie.updater.time.monotonic", return_value=now):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher.status()["pending"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        later = now + updater.ROLLBACK_RETRY_S + 1
+        with mock.patch("energie.updater.time.monotonic", return_value=later):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertNotIn("nicht möglich", self.watcher.warning())  # der Rückfall gelang
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_failed_rollback_without_swap_state_is_not_confirmed_either(self):
+        """Die Tauschmarke ließ sich nicht schreiben: der Merker des Wächters hält allein."""
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            mock.patch.object(updater, "_begin_restore"),  # Marke bleibt auf „done“
+            stuck(self.path("static")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "done"
+        )
+        self.healthy = True  # das halbe Programm antwortet: trotzdem nicht bestätigen
+        self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher.status()["pending"])
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_rollback_does_not_run_while_an_update_check_is_running(self):
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            self.watcher._lock,
+            mock.patch.object(updater, "rollback") as spy,
+        ):
+            self.assertEqual(self.watcher.tick(), "busy")
+            self.assertEqual(self.watcher.tick(), "busy")
+        spy.assert_not_called()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+
+    def test_new_watcher_does_not_confirm_after_a_failed_rollback_even_without_swap_state(
+        self,
+    ):
+        """Die Tauschmarke ließ sich nicht schreiben; die Fehlmarke „incomplete“ hält allein."""
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            mock.patch.object(updater, "_begin_restore"),  # Marke bleibt auf „done“
+            stuck(self.path("static")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+            self.assertTrue(
+                read_json(os.path.join(self.state, FAILED_FILE))["incomplete"]
+            )
+            fresh = UpdateWatcher(
+                base.FakeStore(), self.app, lambda: None, lambda: True
+            )
+            self.assertEqual(fresh.tick(), "rollback_failed")  # nicht „confirmed“
+        self.assertTrue(fresh.status()["pending"])
+        self.assertEqual(self.read("energie.db"), "DATEN")
+        later = UpdateWatcher(base.FakeStore(), self.app, lambda: None, lambda: True)
+        self.assertEqual(later.tick(), "rolled_back")  # Hindernis weg
+        self.assert_program_and_data()
+
+    def test_confirmation_keeps_the_update_marker_if_the_swap_state_stays(self):
+        self.watcher.tick()
+        real_remove = os.remove
+
+        def remove(path):
+            if os.path.basename(path) == SWAP_FILE:
+                raise denied(path)
+            return real_remove(path)
+
+        with mock.patch("os.remove", remove), self.assertRaises(PermissionError):
+            self.watcher.tick()
+        self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        self.assert_program_and_data("0.9.1")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_failed_swap_is_not_retried_even_if_the_failure_marker_cannot_be_written(
+        self,
+    ):
+        with (
+            self.failing_swap(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+        ):
+            self.watcher.tick()
+            self.watcher._last_run = float("-inf")  # nächster Takt
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG], "kein zweiter Versuch")
+        self.assertTrue(os.path.isfile(self.path("app.py")))
+        self.assertEqual(self.read("energie.db"), "DATEN")
+
+    def test_incomplete_flag_of_another_release_or_without_the_flag_does_not_block_confirmation(
+        self,
+    ):
+        self.watcher.tick()
+        for failed in (
+            {"tag": "v0.0.1", "reason": "alt", "incomplete": True},
+            {"tag": NEW_TAG, "reason": "alt"},
+        ):
+            with self.subTest(failed=failed):
+                with open(
+                    os.path.join(self.state, FAILED_FILE), "w", encoding="utf-8"
+                ) as fh:
+                    json.dump(failed, fh)
+                self.assertEqual(self.watcher.tick(), "confirmed")
+                self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+                with open(
+                    os.path.join(self.state, MARKER_FILE), "w", encoding="utf-8"
+                ) as fh:  # nächster Durchlauf: wieder unbestätigt
+                    json.dump({"to": NEW_TAG, "attempts": 0}, fh)
+        self.assert_program_and_data("0.9.1")
+
+    def test_an_unreadable_swap_state_is_dropped_on_confirmation(self):
+        self.watcher.tick()
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            fh.write("{kaputt")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assert_program_and_data("0.9.1")
+
+    def test_confirmation_keeps_the_update_marker_if_the_failure_marker_stays(self):
+        self.watcher.tick()
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
+        real_remove = os.remove
+
+        def remove(path):
+            if os.path.basename(path) == FAILED_FILE:
+                raise denied(path)
+            return real_remove(path)
+
+        with mock.patch("os.remove", remove), self.assertRaises(PermissionError):
+            self.watcher.tick()
+        self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+        self.assert_program_and_data("0.9.1")
+
+    def test_confirmation_removes_the_update_marker_last(self):
+        self.watcher.tick()
+        real_remove = os.remove
+
+        def remove(path):
+            if os.path.basename(path) == MARKER_FILE:
+                raise denied(path)
+            return real_remove(path)
+
+        with mock.patch("os.remove", remove), self.assertRaises(PermissionError):
+            self.watcher.tick()
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertEqual(self.watcher.tick(), "confirmed")  # ohne Tauschmarke
+        self.assert_program_and_data("0.9.1")
+
+    def test_a_rollback_error_that_leaves_the_program_whole_does_not_block_confirmation(
+        self,
+    ):
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            mock.patch.object(updater, "rollback", side_effect=UpdateError("kaputt")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertIn("kaputt", self.watcher.warning())
+        self.healthy = True  # die neue Fassung antwortet doch: bestätigen, Warnung weg
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertIsNone(self.watcher.warning())
+        self.assert_program_and_data("0.9.1")
+
+    def test_a_half_finished_swap_without_marker_is_finished_by_the_watcher(self):
+        with (
+            stuck(self.path("static"), os.path.join(self.backup, "energie")),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.tick()  # Tausch und Rückweg scheitern
+        self.assertFalse(os.path.isdir(self.path("energie")))
+        self.assertIn("Rückweg ist unvollständig", self.watcher.warning())
+        self.assertEqual(self.watcher.tick(), "rolled_back")  # Hindernis weg
+        self.assert_program_and_data()
+        self.assertEqual(self.restarts, [1])
+        self.assertIn("vorherige Version ist wiederhergestellt", self.watcher.warning())
+        self.assertNotIn("Programm ist unvollständig", self.watcher.warning())
+        self.assertNotIn("incomplete", read_json(os.path.join(self.state, FAILED_FILE)))
+
+    def test_a_stale_restoring_state_without_backup_is_dropped(self):
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": []}, fh)
+        self.watcher.tick()
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_failed_failure_marker_does_not_free_older_failed_releases(self):
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.9.1"})})
+        releases = [base.release("v0.9.1"), base.release("v0.9.2")]
+        with (
+            mock.patch(
+                "energie.updater.fetch_releases",
+                return_value=(releases, "etag-2"),
+            ),
+            self.failing_swap(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+        ):
+            self.watcher.tick()
+            self.watcher._last_run = float("-inf")  # nächster Takt
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, ["v0.9.2"], "v0.9.1 bleibt gesperrt")
+        self.assert_program_and_data()
+
+    def test_busy_check_leaves_the_health_counter_alone_and_a_rollback_holds_the_lock(
+        self,
+    ):
+        self.watcher.tick()
+        self.healthy = False
+        self.watcher.tick()
+        with self.watcher._lock:
+            self.assertEqual(self.watcher.tick(), "busy")
+        self.assertEqual(self.watcher._unhealthy, 1)
+        seen = []
+
+        def spy(app_dir, reason):
+            seen.append(self.watcher._lock.locked())
+            with self.assertRaisesRegex(
+                UpdateError, "läuft bereits"
+            ):  # kein Update dazwischen
+                self.watcher.run()
+            raise UpdateError("nur zum Test")
+
+        self.watcher.tick()
+        with (
+            mock.patch.object(updater, "rollback", spy),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.watcher._lock.locked(), "Sperre nach dem Fehler frei")
+
+    def break_both_ways(self):
+        """Tausch und Rückweg scheitern: das Programm ist halb alt, halb neu, keine Update-Marke."""
+        return stuck(self.path("static"), os.path.join(self.backup, "energie"))
+
+    def test_a_failing_way_back_without_marker_waits_before_the_next_try(self):
+        clock = mock.Mock(return_value=1000.0)  # vom Test geführte Uhr, fester Start
+        with (
+            mock.patch.object(updater.time, "monotonic", clock),
+            self.break_both_ways(),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.tick()
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
+        )
+        with (
+            mock.patch.object(updater.time, "monotonic", clock),
+            mock.patch.object(updater, "restore", wraps=updater.restore) as spy,
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+            spy.assert_not_called()  # noch in der Wartezeit
+            clock.return_value = 1000.0 + updater.ROLLBACK_RETRY_S + 1
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+            spy.assert_called_once()
+        self.assert_program_and_data()
+        self.assertIsNone(self.watcher._rollback_error)
+        self.assertFalse(self.watcher._rollback_half)
+
+    def test_the_way_back_is_finished_even_with_auto_update_off(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.watcher.save(
+            {"enabled": False, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
+        )
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assert_program_and_data()
+
+    def test_the_way_back_without_marker_does_not_run_beside_another_check(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        with (
+            self.watcher._lock,
+            mock.patch.object(updater, "restore") as spy,
+        ):
+            self.assertEqual(self.watcher.tick(), "busy")
+        spy.assert_not_called()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assert_program_and_data()
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_after_the_way_back_a_newer_release_is_confirmed_not_rolled_back(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+        newer = [base.release("v0.9.2")]
+        with mock.patch("energie.updater.fetch_releases", return_value=(newer, "e")):
+            self.watcher._last_run = float("-inf")
+            self.watcher.tick()
+        self.assertEqual(self.download_calls[-1], "v0.9.2")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assert_program_and_data("0.9.2")
+
+    def test_a_later_successful_install_clears_the_flags_of_a_failed_way_back(self):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertTrue(self.watcher._rollback_half)
+        newer = [base.release("v0.9.2")]
+        with mock.patch("energie.updater.fetch_releases", return_value=(newer, "e")):
+            self.watcher.run(
+                force=True
+            )  # das Hindernis ist weg: der Rückweg gelingt zuerst
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+        self.assertEqual(self.watcher.tick(), "confirmed", "gesund: kein Rückfall")
+        self.assert_program_and_data("0.9.2")
+
+    def test_a_failed_way_back_is_shown_even_if_the_failure_marker_cannot_be_written(
+        self,
+    ):
+        with (
+            self.break_both_ways(),
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.watcher.tick()
+            self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+            self.watcher._last_run = float("-inf")
+            self.watcher.tick()
+        self.assertTrue(
+            self.watcher.warning().startswith(
+                "Rückfall auf die alte Version nicht möglich"
+            )
+        )
+        self.assertEqual(self.download_calls, [NEW_TAG], "kein zweiter Versuch")
+
+    def test_a_failure_marker_that_cannot_be_updated_after_the_way_back_still_blocks_the_tag(
+        self,
+    ):
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        with (
+            mock.patch(
+                "energie.updater.mark_failed", side_effect=OSError("Platte voll")
+            ),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertIn(("kayl-codes/Energy-Monitor", NEW_TAG), self.watcher._skipped)
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG], "nicht erneut geladen")
+
+    def test_leftovers_of_the_way_back_without_marker_are_added_to_the_reason(self):
+        self.put(self.app, {"extras/x.txt": "X"})
+        with self.break_both_ways(), self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        swap = read_json(os.path.join(self.state, SWAP_FILE))
+        swap["in"] = [*swap.get("in", []), "extras"]
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump(swap, fh)
+        with stuck(self.path("extras")), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertIn(
+            "Reste der neuen Fassung bleiben liegen: extras", failed["reason"]
+        )
+        self.assertNotIn("incomplete", failed)
+
+    def test_a_skipped_tag_ignores_the_case_of_the_repo_name(self):
+        self.watcher._skipped.add(("KAYL-codes/energy-MONITOR", NEW_TAG))
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [])
+        self.watcher._skipped.clear()
+
+    def test_leftovers_go_into_an_existing_failure_marker_without_a_leading_separator(
+        self,
+    ):
+        self.put(self.app, {"extras/x.txt": "X"})
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": ["extras"]}, fh)
+        self.put(self.backup, {"alt.txt": "alt"})  # etwas, das noch zurückzuholen ist
+        with stuck(self.path("extras")), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        reason = read_json(os.path.join(self.state, FAILED_FILE))["reason"]
+        self.assertEqual(reason, "Reste der neuen Fassung bleiben liegen: extras")
+
+    def put_swap_state(self, state):
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": state, "out": [], "in": []}, fh)
+
+    def test_an_emptied_backup_beside_a_leftover_restoring_marker_is_stale(self):
+        """`restore()` lässt den leeren Backup-Ordner stehen; ist die Marke geblieben, ist sie veraltet."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.restarts, [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def put_plan(self, plan_in, plan_out=(), old_back=True):
+        os.makedirs(self.state, exist_ok=True)
+        plan = {"state": "restoring", "out": list(plan_out), "in": list(plan_in)}
+        if old_back:
+            plan["old_back"] = True
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+
+    def test_a_stale_marker_still_removes_the_new_only_entries(self):
+        """Der Prozess endete nach dem Zurückholen, vor dem Entfernen der neuen Einträge."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py", "app.py"], ["app.py"])
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertFalse(os.path.exists(os.path.join(self.app, "neu.py")))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "app.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_stale_marker_without_the_old_back_note_keeps_the_running_program(self):
+        """Backup von Hand geleert, die neue Fassung läuft: ohne Vermerk bleibt alles liegen."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"], old_back=False)
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertTrue(os.path.exists(os.path.join(self.app, "neu.py")))
+
+    def test_a_stale_marker_reports_new_only_entries_that_stay(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        updater.mark_failed(self.app, "v0.9.1", "kaputt", incomplete=True)
+        with (
+            mock.patch.object(updater, "_remove", side_effect=OSError("gesperrt")),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            self.assertIsNone(self.watcher.tick())
+        self.assertIn("neu.py", " ".join(logs.output))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "neu.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertIn(
+            "kaputt; Reste der neuen Fassung bleiben liegen: neu.py", failed["reason"]
+        )
+        self.assertFalse(failed.get("incomplete"))
+
+    def test_a_stale_marker_leaves_protected_names_alone(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"meine.db": "Daten"})
+        self.put_plan(["meine.db"])
+        self.watcher.keep = mock.Mock(return_value=["meine.db"])
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.read("meine.db"), "Daten")
+
+    def test_restore_notes_that_the_old_version_is_back_before_it_drops_the_new_entries(
+        self,
+    ):
+        self.put(self.backup, {"app.py": "alt"})
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py", "app.py"], ["app.py"], old_back=False)
+        with (
+            mock.patch.object(
+                updater, "_drop_new_only", side_effect=OSError("Abbruch")
+            ),
+            self.assertRaises(OSError),
+        ):
+            updater.restore(self.app, self.state, ())
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE)),
+            {
+                "state": "restoring",
+                "in": ["neu.py", "app.py"],
+                "out": ["app.py"],
+                "old_back": True,
+            },
+        )
+
+    def test_a_failed_new_attempt_drops_an_earlier_old_back_note(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_plan(["neu.py"], ["gibt-es-nicht"])
+        with self.assertRaises(updater.RestoreError):
+            updater.restore(self.app, self.state, ())
+        self.assertNotIn("old_back", read_json(os.path.join(self.state, SWAP_FILE)))
+
+    def test_restore_with_an_invalid_marker_still_puts_the_backup_back(self):
+        self.put(self.backup, {"app.py": "alt"})
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            fh.write('["x"]')
+        with self.assertLogs("energie", "WARNING") as logs:
+            self.assertEqual(updater.restore(self.app, self.state, ()), [])
+        self.assertIn("ohne Plan", " ".join(logs.output))
+        self.assertEqual(self.read("app.py"), "alt")
+
+    def test_a_marker_that_cannot_be_removed_does_not_grow_the_reason(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        updater.mark_failed(self.app, "v0.9.1", "kaputt", incomplete=True)
+        with (
+            mock.patch.object(updater, "_remove", side_effect=OSError("gesperrt")),
+            mock.patch.object(updater, "_forget_swap"),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.watcher.tick()
+            self.watcher.tick()
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["reason"],
+            "kaputt; Reste der neuen Fassung bleiben liegen: neu.py",
+        )
+
+    def test_an_old_back_note_removes_nothing_while_the_program_is_incomplete(self):
+        shutil.rmtree(self.path("static"))
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(self.read("neu.py"), "N")
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_marker_that_is_no_json_object_is_present_but_invalid(self):
+        os.makedirs(self.state, exist_ok=True)
+        for content in ('["x"]', '"text"', "42"):
+            with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+                fh.write(content)
+            self.assertEqual(updater._swap_state(self.state), "", content)
+            self.assertEqual(updater._read_plan(self.state), {}, content)
+
+    def test_an_unreadable_keep_setting_makes_the_way_back_fail_visibly(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_swap_state("restoring")
+        self.watcher.keep = mock.Mock(side_effect=OSError("gesperrt"))
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertIn("Geschützte Pfade", self.watcher.warning())
+        self.assertEqual(self.restarts, [])
+
+    def test_an_empty_backup_with_a_planned_entry_gone_is_not_called_stale(self):
+        os.makedirs(self.backup, exist_ok=True)
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": ["gibt-es-nicht"], "in": []}, fh)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(self.watcher._rollback_half)
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertIn("gibt-es-nicht", self.watcher.warning())
+
+    def test_data_that_is_already_in_the_program_does_not_keep_the_way_back_running(
+        self,
+    ):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"config.json": "{}"})
+        self.put(self.backup, {"config.json": "{}", ".part-x": "Hilfe"})
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.restarts, [])
+
+    def test_the_way_back_is_not_resumed_when_another_run_has_finished_it(self):
+        """Der Takt sah „restoring“; bis zur Sperre hat ein Update fertig eingespielt."""
+        self.watcher.tick()  # Update eingespielt: Tauschmarke „done“, Update-Marke da
+        self.assertTrue(self.watcher.status()["pending"])
+        restarts = len(self.restarts)
+        with mock.patch.object(updater, "restore") as spy:
+            self.assertIsNone(self.watcher._finish_restore(self.state))
+        spy.assert_not_called()
+        self.assertEqual(len(self.restarts), restarts, "kein weiterer Neustart")
+        self.assertIn("0.9.1", self.read("energie/about.py"), "die neue Fassung bleibt")
+
+    def test_the_way_back_is_not_resumed_once_the_marker_is_no_longer_restoring(self):
+        self.put_swap_state("done")
+        with mock.patch.object(updater, "restore") as spy:
+            self.assertIsNone(self.watcher._finish_restore(self.state))
+        spy.assert_not_called()
+
+    def test_a_skipped_tag_does_not_block_the_same_tag_in_another_repo(self):
+        self.watcher._skipped.add(("andere/Repo", NEW_TAG))
+        self.watcher._last_run = float("-inf")
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG])
+        self.watcher._skipped.clear()
+
+    def test_a_stale_restoring_state_also_clears_a_persisted_incomplete_flag(self):
+        updater.mark_failed(self.app, NEW_TAG, "Test", None, True)
+        self.put_plan([])  # mit dem Vermerk, dass das Alte zurück war
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertNotIn("incomplete", failed)
+        self.assertNotIn("unvollständig", self.watcher.warning())
+
+    def test_a_stale_state_without_the_old_back_note_keeps_the_incomplete_warning(self):
+        updater.mark_failed(self.app, NEW_TAG, "Test", None, True)
+        self.put_swap_state("restoring")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertTrue(read_json(os.path.join(self.state, FAILED_FILE))["incomplete"])
+        self.assertIn("unvollständig", self.watcher.warning())
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_stale_restoring_state_clears_the_flags_of_the_failed_way_back(self):
+        self.watcher._rollback_half = True
+        self.watcher._rollback_error = "alt"
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": []}, fh)
+        self.assertIsNone(self.watcher.tick())
+        self.assertFalse(self.watcher._rollback_half)
+        self.assertIsNone(self.watcher._rollback_error)
+
+    def test_a_restoring_state_without_backup_and_without_program_is_not_forgotten(
+        self,
+    ):
+        shutil.rmtree(self.path("static"))
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"state": "restoring", "out": [], "in": []}, fh)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        self.assertIn("Backup fehlt", self.watcher.warning())
+        self.assertTrue(self.watcher._rollback_half)
+
+    def test_update_is_refused_while_the_last_one_is_unconfirmed(self):
+        self.watcher.tick()
+        self.assertTrue(self.watcher.status()["pending"])
+        with self.assertRaises(UpdateError):
+            install(self.new_unconfirmed_archive(), self.app, "v0.9.2")
+        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+
+    def new_unconfirmed_archive(self):
+        return self.archive(base.program("0.9.2"))
+
+
+class MoveTest(unittest.TestCase):
+    """Verschieben ist Umbenennen: Es gelingt ganz oder ändert nichts, nie eine Teilkopie."""
+
+    def test_a_failed_rename_does_not_fall_back_to_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+            os.makedirs(src)
+            with (
+                mock.patch("os.rename", side_effect=denied(src)) as rename,
+                mock.patch("shutil.move", side_effect=AssertionError("kopiert")),
+                self.assertRaises(PermissionError),
+            ):
+                updater._move(src, dst)
+            rename.assert_called_once_with(src, dst)
+            self.assertTrue(os.path.isdir(src))
+            self.assertFalse(os.path.lexists(dst))
+
+    def across_drives(self):
+        """`os.rename` meldet zwischen den Ordnern „anderes Laufwerk“, innerhalb eines gelingt es."""
+        real_rename = os.rename
+        exdev = OSError(errno.EXDEV, "Invalid cross-device link")
+
+        def rename(src, dst):
+            if os.path.basename(src) == "quelle" and os.path.basename(dst) == "ziel":
+                raise exdev
+            return real_rename(src, dst)
+
+        return mock.patch("os.rename", rename)
+
+    def test_across_drives_it_copies_a_folder_completely_and_removes_the_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(os.path.join(src, "sub"))
+            for rel in ("a.txt", os.path.join("sub", "b.txt")):
+                with open(os.path.join(src, rel), "w", encoding="utf-8") as fh:
+                    fh.write(rel)
+            with self.across_drives():
+                updater._move(src, dst)
+            self.assertFalse(os.path.exists(src))
+            with open(os.path.join(dst, "sub", "b.txt"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), os.path.join("sub", "b.txt"))
+            self.assertEqual(os.listdir(tmp), ["ziel"], "keine Teilkopie übrig")
+
+    def test_across_drives_it_copies_a_single_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write("A")
+            with self.across_drives():
+                updater._move(src, dst)
+            with open(dst, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "A")
+            self.assertEqual(os.listdir(tmp), ["ziel"])
+
+    @unittest.skipIf(os.name == "nt", "Verknüpfungen brauchen unter Windows Rechte")
+    def test_across_drives_a_link_stays_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(os.path.join(tmp, "woanders"))
+            os.symlink("woanders", src)
+            with self.across_drives():
+                updater._move(src, dst)
+            self.assertEqual(os.readlink(dst), "woanders")
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "woanders")))
+
+    def test_across_drives_a_source_that_cannot_be_removed_leaves_a_whole_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(src)
+            with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+                fh.write("A")
+            real_remove = updater._remove
+
+            def remove(path):
+                if ".gone-" in os.path.basename(path):
+                    raise denied(path)
+                return real_remove(path)
+
+            with (
+                self.across_drives(),
+                mock.patch.object(updater, "_remove", remove),
+                self.assertLogs("energie", "WARNING"),
+            ):
+                updater._move(src, dst)  # die Quelle war schon atomar weg: kein Fehler
+            self.assertFalse(os.path.exists(src))
+            self.assertTrue(os.path.isfile(os.path.join(dst, "a.txt")))
+            hidden = [n for n in os.listdir(tmp) if n.startswith(".gone-")]
+            self.assertEqual(len(hidden), 1, "der Rest trägt einen versteckten Namen")
+
+    def test_across_drives_a_source_that_cannot_be_set_aside_stays_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(src)
+            with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+                fh.write("A")
+            real_rename = os.rename
+
+            def rename(a, b):
+                if os.path.basename(a) == "quelle":
+                    if os.path.basename(b) == "ziel":
+                        raise OSError(errno.EXDEV, "Invalid cross-device link")
+                    raise denied(a)  # die Quelle lässt sich nicht beiseiteschieben
+                return real_rename(a, b)
+
+            with mock.patch("os.rename", rename), self.assertRaises(PermissionError):
+                updater._move(src, dst)
+            self.assertEqual(os.listdir(tmp), ["quelle"], "kein volles Ziel daneben")
+            self.assertTrue(os.path.isfile(os.path.join(src, "a.txt")))
+
+    def test_across_drives_a_target_that_cannot_be_discarded_is_logged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(src)
+            with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+                fh.write("A")
+            real_rename = os.rename
+
+            def rename(a, b):
+                if os.path.basename(a) in ("quelle", "ziel"):
+                    if os.path.basename(b) == "ziel":
+                        raise OSError(errno.EXDEV, "Invalid cross-device link")
+                    raise denied(
+                        a
+                    )  # weder Quelle noch Ziel lassen sich beiseiteschieben
+                return real_rename(a, b)
+
+            with (
+                mock.patch("os.rename", rename),
+                self.assertRaises(PermissionError),
+                self.assertLogs("energie", "WARNING") as logs,
+            ):
+                updater._move(src, dst)
+            self.assertIn("ließ sich nicht wegräumen", logs.output[0])
+            self.assertTrue(os.path.isdir(src))
+            with open(os.path.join(dst, "a.txt"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "A", "das Ziel bleibt als ganze Kopie")
+
+    def test_across_drives_a_failed_copy_leaves_no_partial_target_and_keeps_the_source(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "quelle"), os.path.join(tmp, "ziel")
+            os.makedirs(src)
+            with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+                fh.write("A")
+            real_copytree = shutil.copytree
+
+            def broken(source, target, *args, **kwargs):
+                real_copytree(source, target, *args, **kwargs)  # fast fertig ...
+                raise denied(source)  # ... dann der Fehler
+
+            with (
+                self.across_drives(),
+                mock.patch("shutil.copytree", broken),
+                self.assertRaises(PermissionError),
+            ):
+                updater._move(src, dst)
+            self.assertEqual(os.listdir(tmp), ["quelle"])
+            self.assertTrue(os.path.isfile(os.path.join(src, "a.txt")))
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())

@@ -64,13 +64,24 @@ Geprüft gegen den Code am 02.12.2026.
 18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
     fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
     (`BackupManager.tick` in `energie/backup.py`).
-19. Update: `swap()` in `energie/updater.py` verschiebt Ordner mit `shutil.move`. Auf demselben
-    Laufwerk ist das ein Umbenennen, über Laufwerksgrenzen ein Kopieren, bei dem `static/` kurz
-    unvollständig sichtbar ist (etwa `index.html` schon da, der Rest noch nicht). Der Server prüft
-    nur `index.html` und kann dann einen halben Service Worker ausliefern. Lösung im Updater:
-    den neuen Baum unter einem Hilfsnamen im selben Laufwerk aufbauen und umbenennen. Nicht
-    geprüft, ob die Sicherung im Betrieb je auf einem anderen Laufwerk liegt.
-20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+19. **Auto-Update: Abbruch mitten im Dateitausch** (Stromausfall, Prozess beendet): Der Tausch
+    ist wiederholbar und `.update/swap.json` hält den Stand, aber `app.py` liegt dann womöglich
+    schon im Backup, und beim Start läuft kein Code, der es zurückholt. Ideen: `app.py` als
+    letzten Eintrag aus dem Programmordner nehmen und als ersten zurückbringen, oder ein
+    kleiner Starter, der vor dem Import einen unfertigen Tausch zurückspielt. Zuerst prüfen,
+    ob der Aufwand für den Fall gerechtfertigt ist. Gleiche Klasse: Absturz zwischen dem
+    Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke. Beim Start fällt das nicht
+    auf, die neue Fassung läuft ohne Rückfallschutz; erst das nächste Update erkennt den Tausch
+    als unterbrochen und spielt ihn zurück. Auch hier hilft erst das nächste Update, wenn sich der
+    Stand „restoring“ nicht schreiben lässt und der Rückweg zugleich scheitert (die Warnung auf
+    der Seite zeigt das unvollständige Programm). Ebenso: Bleibt `energie/` nach einem
+    gescheiterten Rückweg im Backup und der Rechner startet vor dem nächsten Versuch neu, kann
+    `app.py` es nicht importieren; die Dateien sind dann von Hand zurückzukopieren.
+20. **Auto-Update: mehrere gescheiterte Releases:** `.update/failed.json` merkt nur den zuletzt
+    gescheiterten Tag. Scheitern nacheinander zwei neuere Releases, ist der ältere wieder
+    freigegeben und wird erneut geladen. Eine Liste der Tags braucht ein geändertes Format der
+    Marke, das die alte Version nach einem Rückfall weiter lesen muss (nur ergänzen).
+21. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.
