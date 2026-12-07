@@ -375,6 +375,9 @@ EN = {
         "Update marker damaged: protected paths unreadable"
     ),
     "Update-Marke unlesbar": "Update marker unreadable",
+    "Rückfall gelungen, aber die Update-Marke lässt sich nicht löschen: {}": (
+        "Rollback done, but the update marker cannot be removed: {}"
+    ),
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",

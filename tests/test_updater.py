@@ -738,6 +738,7 @@ class RollbackTest(TempDirTest):
     def locked_marker(self, writable=True):
         """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben."""
         real_remove, real_open = os.remove, open
+        self.addCleanup(updater._STUCK_MARKERS.clear)
 
         def remove(path, *args, **kwargs):
             if os.path.basename(path) == MARKER_FILE:
@@ -762,7 +763,11 @@ class RollbackTest(TempDirTest):
         self.assertEqual(
             starts, [False, False, True, False, False]
         )  # ein Neustart, dann Ruhe
-        self.assertIs(read_json(self.pending())[updater.MARKER_RETIRED], True)
+        retired = read_json(self.pending())
+        self.assertIs(retired[updater.MARKER_RETIRED], True)
+        # die Felder bleiben: Eine ältere Fassung liest die Marke weiter und kennt die Namen
+        self.assertEqual(retired["to"], NEW_TAG)
+        self.assertIn("keep", retired)
         self.assertIn("0.9.0", self.read("energie/about.py"))
         failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
         self.assertEqual(failed["tag"], NEW_TAG)
@@ -786,6 +791,7 @@ class RollbackTest(TempDirTest):
             starts, [False, False, False]
         )  # sonst startete jeder Start neu
         self.assertTrue(any("bleibt liegen" in r.getMessage() for r in logs.records))
+        self.assertIn(self.pending(), updater._STUCK_MARKERS)  # der Wächter erfährt es
         self.assertIn(
             "0.9.0", self.read("energie/about.py")
         )  # der Rückfall selbst gelang
@@ -817,17 +823,39 @@ class RollbackTest(TempDirTest):
     def test_unreadable_failed_marker_is_logged_once(self):
         self.installed()
         path = os.path.join(self.app, STATE_DIR, FAILED_FILE)
+        self.addCleanup(updater._UNREADABLE_REPORTED.clear)
         self.assertIsNone(updater.read_failed(self.app))  # keine Marke: kein Eintrag
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("{")
+
+        def damage():
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{")
+
+        damage()
         with self.assertLogs(updater.LOG, "ERROR"):
             self.assertIsNone(updater.read_failed(self.app))
         with self.assertNoLogs(updater.LOG, "ERROR"):
             self.assertIsNone(updater.read_failed(self.app))
+        write_json(path, {"tag": NEW_TAG})  # wieder lesbar, danach erneut beschädigt
+        self.assertEqual(updater.read_failed(self.app), {"tag": NEW_TAG})
+        damage()
+        with self.assertLogs(updater.LOG, "ERROR"):
+            self.assertIsNone(updater.read_failed(self.app))
+        os.remove(path)
+        self.assertIsNone(updater.read_failed(self.app))
+        damage()  # nach dem Löschen und neuem Schaden steht es wieder im Log
+        with self.assertLogs(updater.LOG, "ERROR"):
+            self.assertIsNone(updater.read_failed(self.app))
+        write_json(path, {})  # leer, aber lesbar: kein Fehlalarm
+        with self.assertNoLogs(updater.LOG, "ERROR"):
+            self.assertEqual(updater.read_failed(self.app), {})
 
     def test_rollback_works_with_the_marker_it_is_given(self):
         self.installed()
         marker = updater.read_marker(self.app)
+        with open(self.pending(), "w", encoding="utf-8") as fh:
+            fh.write(
+                "{"
+            )  # nach dem Lesen beschädigt: der Rückfall darf es nicht merken
         real = updater.read_json
 
         def no_second_read(path):
@@ -837,9 +865,11 @@ class RollbackTest(TempDirTest):
             return real(path)
 
         with mock.patch.object(updater, "read_json", no_second_read):
-            updater.rollback(self.app, "Test", marker)
+            self.assertTrue(updater.rollback(self.app, "Test", marker))
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.assertFalse(os.path.lexists(self.pending()))
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(failed["tag"], NEW_TAG)
 
     def test_read_marker_tells_missing_from_unreadable(self):
         self.assertIsNone(updater.read_marker(self.app))
@@ -851,6 +881,8 @@ class RollbackTest(TempDirTest):
                     fh.write(content)
                 with self.assertRaisesRegex(UpdateError, "unlesbar"):
                     updater.read_marker(self.app)
+        write_json(self.pending(), {updater.MARKER_RETIRED: True})
+        self.assertIsNone(updater.read_marker(self.app), "erledigt gilt als beendet")
 
 
 class FakeStore:

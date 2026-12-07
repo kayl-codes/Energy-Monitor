@@ -408,7 +408,7 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   unbestätigt: Antwortet sie, bestätigt er sie, sonst meldet die Seite, dass der Rückfall nicht
   möglich ist (ohne die Marke kennt er die geschützten Namen nicht). Lässt sich die Marke nach
   Rückfall oder Bestätigung nicht löschen, vermerkt der Server sie als erledigt (`"retired"`) und
-  löscht sie beim nächsten Start; sonst nähme jeder Start die Fassung erneut zurück. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  löscht sie beim nächsten Start; sonst nähme jeder Start die Fassung erneut zurück. Geht auch das Vermerken nicht, entfällt der Neustart nach dem Rückfall und die Seite meldet es. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
   einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
   `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
