@@ -27,6 +27,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Changed
 
+- Einstellungen aufgeteilt, damit die Tab-Leiste nicht überläuft: Neuer Knopf „Einrichtung“
+  (Schieberegler-Symbol) mit Gruppen, Kreise und Preise; „Einstellungen“ (Zahnrad) behält
+  Konnektoren, Quellen, Alarme, Push, Export, System, Info und Konto.
 - Statische Dateien tragen einen ETag: Der Browser fragt nur nach, ob sich eine Datei geändert
   hat, statt sie bei jedem Aufruf neu zu laden.
 - Hinter einem Proxy zählt für die Prüfung auf fremde Seiten auch `X-Forwarded-Host`.
@@ -47,6 +50,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   Fehlversuchen zählt je Gerät statt für alle gemeinsam, nach dem letzten Eintrag von
   `X-Forwarded-For`. Von anderen Adressen wird der Kopf ignoriert, die Sperre bleibt also nicht
   umgehbar. Vorher sperrten fünf Fehlversuche eines Geräts die Anmeldung aller.
+- Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz oder am Rand (z. B. „Neues Passwort für  gespeichert.“
+  oder „ (Gruppe)“) übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
   der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
   Updater rollte ohne Grund zurück.
@@ -69,6 +74,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
   letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
 - Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
+- Auto-Update: Ein fehlgeschlagener Dateitausch verliert nie mehr Programm oder Daten. Auf einer
+  VM scheiterte das Update an einem Ordner im Programmordner, der root gehörte; der Rückweg
+  scheiterte am selben Ordner, und der nächste Versuch löschte die einzige Kopie des Programms.
+  Jetzt: Ein vorhandenes Backup wird nie überschrieben (ein Rest eines gescheiterten Tauschs
+  wird zuerst zurückgespielt, sonst bricht das Update ab); der Rückweg arbeitet Eintrag für
+  Eintrag, löscht das Backup nie und meldet, was nicht ging; vor dem ersten Verschieben prüft
+  das Update die Rechte und bricht ab, bevor etwas verändert ist; getauscht werden nur die
+  Namen des Releases und die bekannten Programmnamen, fremde Einträge im Programmordner bleiben
+  liegen. Ein gescheiterter Tausch sperrt das Release (keine Wiederholung im Minutentakt, Warnung
+  oben); ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten wiederholt.
+  Gilt für Updates, die von dieser Fassung aus laufen.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
   mit Traceback im Log.
