@@ -705,16 +705,6 @@ class RollbackTest(TempDirTest):
                 self.assertEqual(self.read(f"{STATE_DIR}/{MARKER_FILE}"), content)
         self.assertIn("0.9.1", self.read("energie/about.py"))
 
-    def test_marker_nested_too_deeply_is_unreadable_and_does_not_stop_the_start(self):
-        self.installed()
-        # ab welcher Tiefe der Decoder aufgibt, hängt von der Python-Version ab
-        with (
-            mock.patch.object(updater.json, "load", side_effect=RecursionError),
-            self.assertLogs(updater.LOG, "ERROR"),
-        ):
-            self.assertFalse(startup_guard(self.app))
-        self.assertEqual(read_json(self.pending())["attempts"], 0)
-
     def test_negative_start_counter_does_not_postpone_the_rollback(self):
         self.installed()
         self.set_counter(-50)

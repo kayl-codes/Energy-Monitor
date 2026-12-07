@@ -933,7 +933,7 @@ def read_json(path):
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError, RecursionError):  # letzteres: zu tief verschachtelt
+    except (OSError, ValueError):
         return None
 
 
