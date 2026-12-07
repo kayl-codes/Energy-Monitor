@@ -2216,11 +2216,13 @@ class HttpTest(unittest.TestCase):
 
     def test_lock_over_a_local_proxy_leaves_direct_access_alone(self):
         phone = {"X-Forwarded-For": "100.64.0.7"}
-        for _ in range(MAX_FAILURES + 1):
+        for _ in range(MAX_FAILURES):
             self.failed_setup(phone)
-        self.assertNotIn(
-            "Zu viele", self.failed_setup(None)[1]
-        )  # ohne Kopf: eigener Zähler
+        # erst belegen, dass das Telefon gesperrt ist: sonst bewiese der Rest nichts
+        self.assertIn("Zu viele", self.failed_setup(phone)[1])
+        status, error = self.failed_setup(None)  # ohne Kopf: eigener Zähler
+        self.assertEqual(status, 403)
+        self.assertNotIn("Zu viele", error)
 
     def test_lock_cannot_be_dodged_with_a_made_up_first_address(self):
         # das Gerät wechselt bei jedem Versuch den vorangestellten Wert

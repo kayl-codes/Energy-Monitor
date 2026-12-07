@@ -48,8 +48,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Anmeldung hinter einem Proxy auf demselben Rechner (etwa `tailscale serve`): Die Sperre nach
   Fehlversuchen zählt je Gerät statt für alle gemeinsam, nach dem letzten Eintrag von
-  `X-Forwarded-For`. Von anderen Adressen wird der Kopf ignoriert, die Sperre bleibt also nicht
-  umgehbar. Vorher sperrten fünf Fehlversuche eines Geräts die Anmeldung aller.
+  `X-Forwarded-For`; der Proxy muss ihn setzen oder ergänzen (siehe README). Von anderen Adressen
+  wird der Kopf ignoriert. Vorher sperrten fünf Fehlversuche eines Geräts die Anmeldung aller.
 - Englische Oberfläche: Meldungen mit leerem Wert mitten im Satz oder am Rand (z. B. „Neues Passwort für  gespeichert.“
   oder „ (Gruppe)“) übersetzt die Seite jetzt wie der Server, statt sie deutsch zu lassen.
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
