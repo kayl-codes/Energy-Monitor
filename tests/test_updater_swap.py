@@ -699,7 +699,7 @@ class RollbackFailureTest(SwapTestCase):
         with self.assertRaisesRegex(
             updater.RestoreError, "von Hand wiederherstellen: static"
         ):
-            updater.rollback(self.app, "Test")
+            updater.rollback(self.app, "Test", updater.read_marker(self.app))
         marker = read_json(os.path.join(self.state, SWAP_FILE))
         self.assertEqual(marker["state"], "restoring")
         self.assertNotIn("old_back", marker, "ein alter Eintrag fehlt")
@@ -1043,11 +1043,78 @@ class WatcherSwapFailureTest(SwapTestCase):
                 raise denied(path)
             return real_remove(path)
 
-        with mock.patch("os.remove", remove), self.assertRaises(PermissionError):
+        real_open = open
+
+        def no_write(
+            path, mode="r", *args, **kwargs
+        ):  # auch der Vermerk „erledigt“ scheitert
+            if os.path.basename(str(path)) == MARKER_FILE and "w" in mode:
+                raise denied(path)
+            return real_open(path, mode, *args, **kwargs)
+
+        with (
+            mock.patch("os.remove", remove),
+            mock.patch("builtins.open", no_write),
+            self.assertRaises(PermissionError),
+        ):
             self.watcher.tick()
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
         self.assertEqual(self.watcher.tick(), "confirmed")  # ohne Tauschmarke
         self.assert_program_and_data("0.9.1")
+
+    def damage_marker(self, content="{"):
+        with open(os.path.join(self.state, MARKER_FILE), "w", encoding="utf-8") as fh:
+            fh.write(content)
+
+    def test_unreadable_marker_counts_as_pending_and_a_healthy_start_confirms_it(self):
+        self.watcher.tick()
+        for content in ("", "{", "[1]", "{}"):
+            with self.subTest(content=content):
+                self.damage_marker(content)
+                self.assertTrue(self.watcher.status()["pending"])
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+        self.assertFalse(self.watcher.status()["pending"])
+
+    def test_unreadable_marker_stops_the_rollback_instead_of_guessing(self):
+        self.watcher.tick()
+        self.damage_marker()
+        self.healthy = False
+        with self.assertLogs("energie", "ERROR"):
+            results = [self.watcher.tick() for _ in range(updater.HEALTH_FAILURES)]
+        self.assertEqual(results[-1], "rollback_failed")
+        self.assertIn("unlesbar", self.watcher.warning())
+        self.assertEqual(len(self.restarts), 1, "nur der Neustart der Installation")
+        self.assert_program_and_data("0.9.1")  # nichts zurückgespielt, nichts gelöscht
+
+    def locked_marker(self):
+        real_remove = os.remove
+
+        def remove(path, *args, **kwargs):
+            if os.path.basename(path) == MARKER_FILE:
+                raise denied(path)
+            return real_remove(path, *args, **kwargs)
+
+        return mock.patch("os.remove", remove)
+
+    def test_confirmation_retires_a_marker_that_cannot_be_removed(self):
+        self.watcher.tick()
+        with self.locked_marker():
+            self.assertEqual(self.watcher.tick(), "confirmed")
+            marker = read_json(os.path.join(self.state, MARKER_FILE))
+            self.assertIs(marker[updater.MARKER_RETIRED], True)
+            self.assertFalse(self.watcher.status()["pending"])
+            self.assertIsNone(self.watcher.tick(), "kein zweites Bestätigen")
+            # Der dritte Start darf die bestätigte Fassung nicht zurücknehmen
+            self.assertEqual([startup_guard(self.app) for _ in range(4)], [False] * 4)
+        self.assert_program_and_data("0.9.1")
+
+    def test_retired_marker_does_not_block_the_next_update(self):
+        self.watcher.tick()
+        with self.locked_marker():
+            self.watcher.tick()
+        install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
 
     def test_a_rollback_error_that_leaves_the_program_whole_does_not_block_confirmation(
         self,
@@ -1119,7 +1186,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertEqual(self.watcher._unhealthy, 1)
         seen = []
 
-        def spy(app_dir, reason):
+        def spy(app_dir, reason, marker):
             seen.append(self.watcher._lock.locked())
             with self.assertRaisesRegex(
                 UpdateError, "läuft bereits"

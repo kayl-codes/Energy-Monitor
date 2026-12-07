@@ -1,3 +1,4 @@
+import contextlib
 import functools
 import io
 import json
@@ -733,6 +734,123 @@ class RollbackTest(TempDirTest):
         failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
         self.assertEqual(failed["tag"], NEW_TAG)
         self.assertFalse(os.path.exists(self.pending()))
+
+    def locked_marker(self, writable=True):
+        """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben."""
+        real_remove, real_open = os.remove, open
+
+        def remove(path, *args, **kwargs):
+            if os.path.basename(path) == MARKER_FILE:
+                raise PermissionError(13, "Permission denied", path)
+            return real_remove(path, *args, **kwargs)
+
+        def opener(path, mode="r", *args, **kwargs):
+            if os.path.basename(str(path)) == MARKER_FILE and "w" in mode:
+                raise PermissionError(13, "Permission denied", path)
+            return real_open(path, mode, *args, **kwargs)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("os.remove", remove))
+        if not writable:
+            stack.enter_context(mock.patch("builtins.open", opener))
+        return stack
+
+    def test_marker_that_cannot_be_removed_is_retired_and_does_not_loop(self):
+        self.installed()
+        with self.locked_marker(), self.assertLogs(updater.LOG, "WARNING"):
+            starts = [startup_guard(self.app) for _ in range(5)]
+        self.assertEqual(
+            starts, [False, False, True, False, False]
+        )  # ein Neustart, dann Ruhe
+        self.assertIs(read_json(self.pending())[updater.MARKER_RETIRED], True)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(failed["tag"], NEW_TAG)
+
+    def test_retired_marker_is_removed_at_the_next_start_when_possible(self):
+        self.installed()
+        with self.locked_marker(), self.assertLogs(updater.LOG, "WARNING"):
+            for _ in range(3):
+                startup_guard(self.app)
+        self.assertFalse(startup_guard(self.app))
+        self.assertFalse(os.path.lexists(self.pending()))
+
+    def test_marker_that_can_neither_be_removed_nor_retired_does_not_restart(self):
+        self.installed()
+        with (
+            self.locked_marker(writable=False),
+            self.assertLogs(updater.LOG, "ERROR") as logs,
+        ):
+            starts = [startup_guard(self.app) for _ in range(3)]
+        self.assertEqual(
+            starts, [False, False, False]
+        )  # sonst startete jeder Start neu
+        self.assertTrue(any("bleibt liegen" in r.getMessage() for r in logs.records))
+        self.assertIn(
+            "0.9.0", self.read("energie/about.py")
+        )  # der Rückfall selbst gelang
+
+    def test_marker_fields_of_the_wrong_type_do_not_reach_the_failed_marker(self):
+        self.installed()
+        write_json(
+            self.pending(), {**read_json(self.pending()), "repo": ["x"], "to": 5}
+        )
+        for _ in range(3):
+            startup_guard(self.app)
+        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
+        self.assertEqual(failed["tag"], "?")
+        self.assertNotIn("repo", failed)
+        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), "?")
+
+    def test_failed_marker_of_the_wrong_type_still_allows_the_release_check(self):
+        cases = (
+            ({"tag": ["x"], "repo": 5}, None),
+            ({"tag": "v1", "repo": 5}, "v1"),
+            ({"tag": "v1", "repo": None}, "v1"),
+            ({"tag": "v1", "repo": "KAYL-codes/A"}, "v1"),
+            ({"tag": "v1", "repo": "kayl-codes/b"}, None),
+        )
+        for failed, expected in cases:
+            with self.subTest(failed=failed):
+                self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), expected)
+
+    def test_unreadable_failed_marker_is_logged_once(self):
+        self.installed()
+        path = os.path.join(self.app, STATE_DIR, FAILED_FILE)
+        self.assertIsNone(updater.read_failed(self.app))  # keine Marke: kein Eintrag
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{")
+        with self.assertLogs(updater.LOG, "ERROR"):
+            self.assertIsNone(updater.read_failed(self.app))
+        with self.assertNoLogs(updater.LOG, "ERROR"):
+            self.assertIsNone(updater.read_failed(self.app))
+
+    def test_rollback_works_with_the_marker_it_is_given(self):
+        self.installed()
+        marker = updater.read_marker(self.app)
+        real = updater.read_json
+
+        def no_second_read(path):
+            self.assertNotEqual(
+                os.path.basename(path), MARKER_FILE, "Marke zweimal gelesen"
+            )
+            return real(path)
+
+        with mock.patch.object(updater, "read_json", no_second_read):
+            updater.rollback(self.app, "Test", marker)
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertFalse(os.path.lexists(self.pending()))
+
+    def test_read_marker_tells_missing_from_unreadable(self):
+        self.assertIsNone(updater.read_marker(self.app))
+        self.installed()
+        self.assertEqual(updater.read_marker(self.app)["to"], NEW_TAG)
+        for content in ("", "{", "[1]", "{}"):
+            with self.subTest(content=content):
+                with open(self.pending(), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                with self.assertRaisesRegex(UpdateError, "unlesbar"):
+                    updater.read_marker(self.app)
 
 
 class FakeStore:

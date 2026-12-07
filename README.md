@@ -403,8 +403,12 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
   wiederholt. Ist nur der Startzähler in `.update/pending.json` unlesbar, wird neu gezählt. Lässt
   er sich nicht speichern, startet die neue Fassung trotzdem, und ein Fehler steht im Log. Solche
-  Starts zählen nicht: Bleibt das so, greift der Rückfall nach Fehlstarts nicht. Dasselbe gilt,
-  wenn die ganze Datei unlesbar ist. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  Starts zählen nicht: Bleibt das so, greift der Rückfall nach Fehlstarts nicht. Dasselbe gilt
+  beim Start, wenn die ganze Datei unlesbar ist; der Wächter behandelt die Fassung dann als
+  unbestätigt: Antwortet sie, bestätigt er sie, sonst meldet die Seite, dass der Rückfall nicht
+  möglich ist (ohne die Marke kennt er die geschützten Namen nicht). Lässt sich die Marke nach
+  Rückfall oder Bestätigung nicht löschen, vermerkt der Server sie als erledigt (`"retired"`) und
+  löscht sie beim nächsten Start; sonst nähme jeder Start die Fassung erneut zurück. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
   einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
   `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM

@@ -85,6 +85,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   verhindert nicht mehr den Start der neuen Fassung. Der Zähler beginnt dann neu bzw. der Start
   zählt nicht (solange das Speichern scheitert, greift kein Rückfall nach Fehlstarts); eine ganz
   unlesbare Marke steht jetzt als Fehler im Log.
+- Auto-Update: Die Update-Marke (`.update/pending.json`) und die Fehlmarke (`.update/failed.json`)
+  halten jetzt auch beschädigt oder festsitzend. Eine unlesbare Update-Marke gilt als „noch nicht
+  bestätigt“: Antwortet die neue Fassung, bestätigt der Server sie; sonst bricht der Rückfall ab
+  und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Lässt sich die Marke
+  nach einem Rückfall oder einer Bestätigung nicht löschen, vermerkt der Server sie als erledigt:
+  Vorher startete er endlos neu bzw. nahm die bestätigte Fassung nach drei Starts zurück. Der
+  Rückfall liest die Marke nur einmal. Felder mit falschem Typ (`repo`, `to`, `tag`) gelangen nicht
+  mehr in die Fehlmarke und stören die Prüfung auf neue Releases nicht; eine unlesbare Fehlmarke
+  steht einmal im Log. Gilt für Updates, die von dieser Fassung aus laufen.
 - Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
   das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
   alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.

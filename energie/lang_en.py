@@ -374,6 +374,7 @@ EN = {
     "Update-Marke beschädigt: geschützte Pfade unlesbar": (
         "Update marker damaged: protected paths unreadable"
     ),
+    "Update-Marke unlesbar": "Update marker unreadable",
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",

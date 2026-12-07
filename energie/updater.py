@@ -67,6 +67,9 @@ SWAP_DONE = "done"
 SWAP_RESTORING = "restoring"
 SWAP_OLD_BACK = "old_back"  # Vermerk von `restore()`: Das Alte liegt wieder im Programm
 SWAP_FILE = "swap.json"  # Plan und Stand des Dateitauschs, Grundlage für Rückweg und Selbstheilung
+MARKER_RETIRED = (
+    "retired"  # Eintrag einer Update-Marke, die sich nicht löschen ließ: erledigt
+)
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
 APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
 
@@ -573,7 +576,7 @@ def _settle_backup(app_dir, state_dir, keep):
     if not (os.path.isdir(backup) and os.listdir(backup)):
         return False
     state = _swap_state(state_dir)
-    has_marker = os.path.isfile(os.path.join(state_dir, MARKER_FILE))
+    has_marker = _marker_pending(state_dir)
     interrupted = state is not None and (state != SWAP_DONE or not has_marker)
     if interrupted or not _program_intact(app_dir):
         LOG.warning("Rest eines gescheiterten Dateitauschs gefunden, spiele ihn zurück")
@@ -948,14 +951,93 @@ def _state_path(app_dir, name):
     return os.path.join(app_dir, STATE_DIR, name)
 
 
+_UNREADABLE_REPORTED = (
+    set()
+)  # unlesbare Fehlmarken, die schon im Log stehen (je Pfad einmal)
+
+
+def read_failed(app_dir):
+    """Fehlmarke (`failed.json`); None, wenn es keine gibt oder sie unlesbar ist.
+
+    Eine unlesbare Marke steht einmal im Log: Ohne sie entfallen die Sperre des gescheiterten
+    Release und die Warnung auf der Seite. Scheitert dasselbe Release erneut, schreibt der
+    Rückfall die Marke neu.
+    """
+    path = _state_path(app_dir, FAILED_FILE)
+    failed = read_json(path)
+    if failed:
+        _UNREADABLE_REPORTED.discard(path)
+    elif os.path.lexists(path) and path not in _UNREADABLE_REPORTED:
+        _UNREADABLE_REPORTED.add(path)
+        LOG.error("Fehlmarke unlesbar, Sperre und Warnung entfallen: %s", path)
+    return failed
+
+
+def read_marker(app_dir):
+    """Update-Marke als Dict; None ohne Marke, UpdateError, wenn sie da, aber unlesbar ist."""
+    path = _state_path(app_dir, MARKER_FILE)
+    if marker := read_json(path):
+        return marker
+    if os.path.lexists(path):
+        raise UpdateError("Update-Marke unlesbar")
+    return None
+
+
+def _marker_pending(state_dir):
+    """True, wenn eine Fassung auf ihre Bestätigung wartet: Marke da und nicht als erledigt vermerkt.
+
+    Auch eine unlesbare Marke zählt: Die neue Fassung wurde nie bestätigt.
+    """
+    path = os.path.join(state_dir, MARKER_FILE)
+    if not os.path.lexists(path):
+        return False
+    marker = read_json(path)
+    return not (marker and marker.get(MARKER_RETIRED))
+
+
+def _marker_target(marker):
+    """Tag und Repo der Marke; was kein Text ist (von Hand geändert), gilt als unbekannt."""
+    tag, repo = marker.get("to"), marker.get("repo")
+    return (tag if isinstance(tag, str) else "?"), (
+        repo if isinstance(repo, str) else None
+    )
+
+
+def _drop_marker(state_dir):
+    """Update-Marke beenden: löschen, sonst als erledigt vermerken.
+
+    Eine Marke, die bleibt, ließe jeden Start die Fassung erneut zurücknehmen (Endlosschleife)
+    oder eine bestätigte Fassung nach drei Starts verwerfen. Der Vermerk schreibt in die Datei
+    selbst, nicht über eine Zwischendatei: Das geht auch, wenn der Ordner das Löschen verbietet.
+    OSError, wenn beides misslingt.
+    """
+    path = os.path.join(state_dir, MARKER_FILE)
+    try:
+        os.remove(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        LOG.warning(
+            "Update-Marke ließ sich nicht löschen, sie wird als erledigt vermerkt: %s",
+            exc,
+        )
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({MARKER_RETIRED: True}, fh)
+
+
 def mark_failed(app_dir, tag, reason, repo=None, incomplete=False):
     """Release als gescheitert merken; mit `repo` gilt die Sperre nur für dieses Repo.
 
     `incomplete`: Der Rückweg ist gescheitert, das Programm ist nicht vollständig.
     """
     os.makedirs(os.path.join(app_dir, STATE_DIR), exist_ok=True)
-    marker = {"tag": tag, "reason": reason, "ts": int(time.time())}
-    if repo:
+    marker = {
+        "tag": tag if isinstance(tag, str) else "?",
+        "reason": reason,
+        "ts": int(time.time()),
+    }
+    if repo and isinstance(repo, str):
         marker["repo"] = repo
     if incomplete:
         marker["incomplete"] = True
@@ -976,16 +1058,20 @@ def _try_mark_failed(app_dir, tag, reason, repo=None, incomplete=False):
 
 
 def _same_repo(marked, repo):
-    """Gilt eine Sperre für dieses Repo? Ohne Repo in der Sperre gilt sie für jedes."""
-    return marked is None or marked.casefold() == repo.casefold()
+    """Gilt eine Sperre für dieses Repo? Ohne (lesbares) Repo in der Sperre gilt sie für jedes."""
+    return not isinstance(marked, str) or marked.casefold() == repo.casefold()
 
 
 def skipped_tag(failed, repo):
     """Tag, den die Fehlmarke für dieses Repo sperrt (ohne Repo in der Marke: für jedes).
 
-    GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung.
+    GitHub unterscheidet bei Repo-Namen nicht zwischen Groß- und Kleinschreibung. Ein Tag, der
+    kein Text ist (von Hand geändert), sperrt nichts.
     """
-    return failed.get("tag") if _same_repo(failed.get("repo"), repo) else None
+    tag = failed.get("tag")
+    return (
+        tag if isinstance(tag, str) and _same_repo(failed.get("repo"), repo) else None
+    )
 
 
 def _marker_keep(marker):
@@ -1004,20 +1090,25 @@ def _marker_keep(marker):
     return tuple(keep)
 
 
-def rollback(app_dir, reason):
-    """Alte Fassung wiederherstellen, Marke löschen, das Release als gescheitert merken."""
-    marker = read_json(_state_path(app_dir, MARKER_FILE)) or {}
-    leftovers = restore(app_dir, os.path.join(app_dir, STATE_DIR), _marker_keep(marker))
+def rollback(app_dir, reason, marker):
+    """Alte Fassung wiederherstellen, Marke beenden, das Release als gescheitert merken.
+
+    `marker` ist die Marke, die der Aufrufer schon gelesen hat (`read_marker`): Ein zweites Lesen
+    könnte scheitern, und der Rückfall liefe dann ohne die geschützten Namen.
+    """
+    state_dir = os.path.join(app_dir, STATE_DIR)
+    leftovers = restore(app_dir, state_dir, _marker_keep(marker))
     if leftovers:
         names = ", ".join(leftovers[:5])
         reason = f"{reason}; Reste der neuen Fassung bleiben liegen: {names}"
+    tag, repo = _marker_target(marker)
     # Ab hier ist die alte Fassung wieder da: Fehler hier dürfen den Rückfall nicht abbrechen
-    _try_mark_failed(app_dir, marker.get("to", "?"), reason, marker.get("repo"))
+    _try_mark_failed(app_dir, tag, reason, repo)
     try:
-        os.remove(_state_path(app_dir, MARKER_FILE))
+        _drop_marker(state_dir)
     except OSError:
-        LOG.warning("Update-Marke ließ sich nicht löschen")
-    LOG.error("Update auf %s zurückgenommen: %s", marker.get("to"), reason)
+        LOG.exception("Update-Marke weder gelöscht noch als erledigt vermerkt")
+    LOG.error("Update auf %s zurückgenommen: %s", tag, reason)
 
 
 def _next_attempt(marker):
@@ -1044,6 +1135,12 @@ def startup_guard(app_dir):
         if os.path.lexists(path):
             LOG.error("Update-Marke unlesbar, kein Rückfall beim Start: %s", path)
         return False
+    if marker.get(
+        MARKER_RETIRED
+    ):  # erledigt, nur noch nicht gelöscht: nichts zu zählen
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        return False
     marker["attempts"] = _next_attempt(marker)
     if marker["attempts"] <= MAX_START_ATTEMPTS:
         try:
@@ -1054,15 +1151,18 @@ def startup_guard(app_dir):
             )
         return False
     try:
-        rollback(app_dir, "Neue Version startete nicht stabil")
+        rollback(app_dir, "Neue Version startete nicht stabil", marker)
     except (UpdateError, OSError) as exc:
         LOG.error("Rückfall nicht möglich: %s", exc)
         if isinstance(
             exc, RestoreError
         ):  # Programm halb alt, halb neu: die Oberfläche warnt
-            _try_mark_failed(
-                app_dir, marker.get("to", "?"), str(exc), marker.get("repo"), True
-            )
+            tag, repo = _marker_target(marker)
+            _try_mark_failed(app_dir, tag, str(exc), repo, True)
+        return False
+    if _marker_pending(os.path.join(app_dir, STATE_DIR)):
+        # Der nächste Start nähme die Fassung erneut zurück und startete wieder neu: eine Schleife
+        LOG.error("Update-Marke bleibt liegen, der Neustart entfällt: %s", path)
         return False
     return True
 
@@ -1166,11 +1266,11 @@ class UpdateWatcher:
         self.state.update(latest=None, checked=None, error=None)
 
     def status(self):
-        failed = read_json(_state_path(self.app_dir, FAILED_FILE))
+        failed = read_failed(self.app_dir)
         return {
             **self.public_settings(),
             "version": VERSION,
-            "pending": bool(read_json(_state_path(self.app_dir, MARKER_FILE))),
+            "pending": _marker_pending(os.path.join(self.app_dir, STATE_DIR)),
             "failed": failed,
             **self.state,
         }
@@ -1181,7 +1281,7 @@ class UpdateWatcher:
             return (
                 f"Rückfall auf die alte Version nicht möglich: {self._rollback_error}"
             )
-        failed = read_json(_state_path(self.app_dir, FAILED_FILE))
+        failed = read_failed(self.app_dir)
         if failed and failed.get("incomplete"):
             return (
                 f"Update auf {failed.get('tag')} fehlgeschlagen, das Programm ist unvollständig: "
@@ -1210,9 +1310,9 @@ class UpdateWatcher:
 
     def tick(self):
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
-        if read_json(_state_path(self.app_dir, MARKER_FILE)):
-            return self._confirm_or_roll_back()
         state_dir = os.path.join(self.app_dir, STATE_DIR)
+        if _marker_pending(state_dir):
+            return self._confirm_or_roll_back()
         if _swap_state(state_dir) == SWAP_RESTORING:
             return self._finish_restore(state_dir)
         revision, cfg = self._snapshot()
@@ -1249,7 +1349,7 @@ class UpdateWatcher:
         if _swap_state(state_dir) == SWAP_RESTORING:
             return True
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
-        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        failed = read_failed(self.app_dir) or {}
         return bool(failed.get("incomplete")) and failed.get("tag") == marker.get("to")
 
     def _confirm_or_roll_back_locked(self):
@@ -1266,21 +1366,21 @@ class UpdateWatcher:
                 return "waiting"
         if time.monotonic() < self._rollback_retry_at:
             return "rollback_failed"
+        marker = None
         try:
-            rollback(self.app_dir, "Neue Version antwortet nicht")
+            marker = read_marker(
+                self.app_dir
+            )  # einmal lesen: `rollback` bekommt genau diese
+            if marker is None:  # inzwischen beendet
+                return None
+            rollback(self.app_dir, "Neue Version antwortet nicht", marker)
         except (UpdateError, OSError) as exc:
             # nicht im Minutentakt wiederholen; das Backup bleibt, der nächste Versuch macht weiter
             LOG.exception("Rückfall auf die alte Version nicht möglich")
             self._rollback_half = isinstance(exc, RestoreError)
             if self._rollback_half:  # auch dauerhaft merken, nicht nur im Wächter
-                marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
-                _try_mark_failed(
-                    self.app_dir,
-                    marker.get("to", "?"),
-                    str(exc),
-                    marker.get("repo"),
-                    True,
-                )
+                tag, repo = _marker_target(marker)
+                _try_mark_failed(self.app_dir, tag, str(exc), repo, True)
             self._rollback_error = str(exc)
             self._rollback_retry_at = time.monotonic() + ROLLBACK_RETRY_S
             return "rollback_failed"
@@ -1297,10 +1397,7 @@ class UpdateWatcher:
         try:
             # Ein anderer Lauf (manuelles Update) kann den Rückweg inzwischen erledigt und eine
             # neue Fassung eingespielt haben: Dann gehört das Backup nicht mehr zu diesem Rückweg.
-            if (
-                read_json(_state_path(self.app_dir, MARKER_FILE))
-                or _swap_state(state_dir) != SWAP_RESTORING
-            ):
+            if _marker_pending(state_dir) or _swap_state(state_dir) != SWAP_RESTORING:
                 LOG.info("Rückweg: Der Stand hat sich geändert, nichts mehr zu tun")
                 return None
             if time.monotonic() < self._rollback_retry_at:
@@ -1328,7 +1425,7 @@ class UpdateWatcher:
 
     def _note_restored(self, leftovers):
         """Fehlmarke nach gelungenem Rückweg nachziehen: nicht mehr „incomplete“, Reste vermerkt."""
-        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        failed = read_failed(self.app_dir) or {}
         reason = old_reason = failed.get("reason", "")
         if leftovers:
             names = ", ".join(leftovers[:5])
@@ -1388,7 +1485,8 @@ class UpdateWatcher:
             os.remove(_swap_path(state_dir))
         if os.path.isfile(_state_path(self.app_dir, FAILED_FILE)):
             os.remove(_state_path(self.app_dir, FAILED_FILE))
-        os.remove(_state_path(self.app_dir, MARKER_FILE))
+        # Bleibt die Marke liegen, nähme der dritte Start die bestätigte Fassung wieder zurück
+        _drop_marker(state_dir)
         self._rollback_error = None
         self._rollback_half = False
         LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
@@ -1471,7 +1569,7 @@ class UpdateWatcher:
         )
         if releases is not None:
             self._releases = releases
-        failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
+        failed = read_failed(self.app_dir) or {}
         release = pick_release(
             self._releases,
             VERSION,
