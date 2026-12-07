@@ -941,7 +941,9 @@ def _service_worker_reply(static_dir):
     try:
         body = _build_service_worker(static_dir)
     except ShellChanging as exc:
-        LOG.warning("sw.js: Dateiliste in %s wechselt noch, später erneut fragen", exc)
+        LOG.warning(
+            "sw.js: Oberfläche in %s ändert sich noch, später erneut fragen", exc
+        )
         return _retry_reply()
     except (OSError, ValueError) as exc:
         # ValueError: kaputte Vorlage, das bleibt ein Fehler; OSError ohne Oberfläche: Tausch
