@@ -33,7 +33,7 @@ Geprüft gegen den Code am 02.12.2026.
 
 ## Release und Betrieb
 
-9. Erstes Release (0.9.1) als erster echter Test des Auto-Updates.
+9. Erstes stabiles Release (0.9.1).
 10. SonarCloud: Altbestand der ersten Fassung abbauen. Teil 1 (Backend und Tests) ist gemergt
    (PR #8); Stand 04.12.2026 auf `main`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
    betrifft `app.py`, `server.py`, Store, Export, Notify, Updater, die statischen JS/CSS-Dateien
@@ -51,8 +51,11 @@ Geprüft gegen den Code am 02.12.2026.
 
 14. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
     `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
-15. **Auto-Update:** nur mit Attrappen getestet, noch kein echtes GitHub-Release eingespielt
-    (siehe Punkt 9).
+15. **Auto-Update unter echten Bedingungen:** Das erste Update aus einem echten GitHub-Release
+    (0.9.1-rc1 → rc2, Linux-VM, 05.12.2026) scheiterte am Dateitausch. Der überarbeitete Tausch ist
+    nur per Test abgedeckt: weder eine Probe unter echten Linux-Rechten noch ein Update mit ihm aus
+    einem Release ist gelaufen. Die Probe gehört vor das nächste Release. Den Wechsel von rc2 auf
+    die nächste Fassung führt noch der alte Updater aus.
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
 17. **Web-App:** „Zum Home-Bildschirm“, Service Worker und Anmeldung über `tailscale serve` auf
     einem echten iPhone nicht geprüft (nur Edge am PC über `localhost`). Dabei prüfen, ob
@@ -85,3 +88,17 @@ Geprüft gegen den Code am 02.12.2026.
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.
+22. **Auto-Update: beschädigte oder festsitzende Update-Marke** (`.update/pending.json`), alles
+    seltene Fälle:
+    - Ganz unlesbar (leer, abgeschnitten): kein Rückfall, und solange `.update/backup` nicht leer
+      ist, bricht jedes weitere Update mit „noch nicht bestätigt“ ab. Die Datei allein zu löschen
+      reicht nicht: Das nächste Update spielt dann die alte Fassung zurück.
+    - Nach einem Rückfall nicht löschbar: Jeder Start meldet erneut „zurückgerollt“ und startet
+      neu, eine Endlosschleife (am 07.12.2026 mit gesperrtem Löschen nachgestellt).
+    - `repo` mit falschem Typ wandert beim Rückfall nach `failed.json`; danach scheitert die
+      Prüfung auf neue Releases.
+    - Unlesbare `failed.json`: Die Sperre des gescheiterten Release und die Warnung auf der Seite
+      entfallen ohne Eintrag im Log.
+    - `rollback` liest die Marke ein zweites Mal. Scheitert genau dieses Lesen, läuft der Rückfall
+      ohne die geschützten Namen und ohne Eintrag im Log (aus dem Code gelesen, Folgen nicht
+      nachgestellt).

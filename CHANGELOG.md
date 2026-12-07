@@ -81,6 +81,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   liegen. Ein gescheiterter Tausch sperrt das Release (keine Wiederholung im Minutentakt, Warnung
   oben); ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten wiederholt.
   Gilt für Updates, die von dieser Fassung aus laufen.
+- Auto-Update: Ein unlesbarer Startzähler in der Update-Marke oder ein Schreibfehler beim Zählen
+  verhindert nicht mehr den Start der neuen Fassung. Der Zähler beginnt dann neu bzw. der Start
+  zählt nicht (solange das Speichern scheitert, greift kein Rückfall nach Fehlstarts); eine ganz
+  unlesbare Marke steht jetzt als Fehler im Log.
 - Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
   das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
   alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.
