@@ -31,7 +31,8 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | Datei | Aufgabe |
 |---|---|
 | `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
-| `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`) |
+| `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`, ETag/304) |
+| `energie/pwa.py`, `static/sw.js`, `static/pwa.js` | Web-App: Service Worker mit Dateiliste und Version aus den Dateiständen |
 | `energie/auth.py`, `auth_http.py` | Konten, Sitzungen, Notfall-Token; Rechte je Adresse |
 | `energie/i18n.py`, `lang_en.py` | Sprache, `tr()`/`fmt()`; englische Texte des Backends |
 | `energie/collector.py` | liest zyklisch, integriert Leistung zu Wh, speichert |

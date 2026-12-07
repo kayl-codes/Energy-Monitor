@@ -3,9 +3,11 @@ import contextlib
 import hashlib
 import http.client
 import io
+import itertools
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -13,7 +15,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import app as program
@@ -31,6 +33,7 @@ from energie.auth import (
     SCRYPT_SLOT_COUNT,
     SCRYPT_SLOTS,
     SESSION_S,
+    SETUP_CODE_BYTES,
     USER,
     Auth,
     AuthError,
@@ -42,6 +45,7 @@ from energie.auth import (
     clean_password,
     hash_secret,
     new_emergency_token,
+    new_setup_code,
     normalize_token,
     verify_secret,
 )
@@ -58,6 +62,18 @@ HERE = "192.168.1.5"
 STATIC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"
 )
+
+
+def squashed(text):
+    """Nur die Großbuchstaben und Ziffern des Textes, alle Trenner (Leerraum, Bindestriche, Punkte,
+    Kommas, ...) entfernt. Ein Code, der in irgendeiner Schreibweise mit Trennern im Text steht,
+    steht auch hier. Die Einrichtung selbst nimmt nur Leerraum und Bindestriche an: Das ist enger."""
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+def wrong_code(code):
+    """Ein Einrichtungscode, der sicher nicht der gültige ist (der echte ist zufällig)."""
+    return f"{'B' if code[0] == 'A' else 'A'}{code[1:]}"
 
 
 def setUpModule():
@@ -168,7 +184,12 @@ class StoreCase(unittest.TestCase):
         )
 
     def admin(self):  # NOSONAR S5899: Hilfsmethode, die Unterklassen aufrufen
-        return self.auth.setup("Chef", PW)
+        return self.first_admin("Chef")
+
+    def first_admin(self, name, client=HERE, auth=None):  # NOSONAR S5899: Hilfsmethode
+        """Erstes Konto mit dem Einrichtungscode, den der Server ins Protokoll schreibt."""
+        auth = auth or self.auth
+        return auth.setup(name, PW, auth.setup_code, client)
 
     def assert_signed_in(self, session, name):  # NOSONAR S5899: Hilfsmethode
         """Die gelieferte Sitzung gilt wirklich und gehört zu diesem Konto."""
@@ -190,7 +211,196 @@ class SetupAndLoginTest(StoreCase):
         self.assertTrue(verify_secret(normalize_token(token), stored))
         self.assertNotIn(normalize_token(token), stored)
         with self.assertRaises(AuthError):
-            self.auth.setup("Zweiter", PW)
+            self.first_admin("Zweiter")
+
+    def test_setup_needs_the_code_from_the_server_log(self):
+        code = self.auth.setup_code
+        for wrong in (None, "", wrong_code(code), "x" * 500):
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, wrong, HERE)
+        self.assertTrue(self.auth.setup_required())
+        self.assertIsNone(self.store.setting("auth_emergency"))
+        # Schreibweise, Bindestrich und Leerzeichen sind egal; das Konto entsteht
+        typed = f" {code.lower().replace('-', ' ')} "
+        session, _token = self.auth.setup("Chef", PW, typed, HERE)
+        self.assert_signed_in(session, "Chef")
+
+    def test_near_misses_of_the_code_are_refused(self):
+        code = self.auth.setup_code
+        other_last = "B" if code[-1] == "A" else "A"
+        flipped = f"{code[:-1]}{other_last}"
+        for wrong in (code[:-1], code[:4], f"{code}A", flipped):
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, wrong, HERE)
+        self.assert_signed_in(self.auth.setup("Chef", PW, code, HERE)[0], "Chef")
+
+    def test_finished_setup_answers_done_and_costs_no_attempt(self):
+        self.admin()
+        for _ in range(MAX_PER_CLIENT + 1):
+            with self.assertRaisesRegex(AuthError, "bereits"):
+                self.auth.setup("Zweiter", PW, "AAAA-AAAA-AAAA-AAAA", HERE)
+        self.assert_signed_in(self.auth.login("Chef", PW, HERE), "Chef")
+
+    def test_log_never_shows_the_code(self):
+        code = self.auth.setup_code
+        wrong = wrong_code(
+            code
+        )  # sicher falsch, auch wenn der echte Code zufällig "ZZZZ-ZZZZ" wäre
+        # auch eine Meldung unterhalb von INFO darf den Code nicht verraten
+        with self.assertLogs("energie", "DEBUG") as logged:
+            with self.assertRaises(AuthError):
+                self.auth.setup("Chef", PW, wrong, HERE)
+            self.auth.setup("Chef", PW, code, HERE)
+        text = "\n".join(logged.output)
+        self.assertIn(HERE, text)
+        self.assertNotIn(normalize_token(code), squashed(text))
+        self.assertNotIn(
+            normalize_token(wrong), squashed(text)
+        )  # auch ein Fehlversuch bleibt draußen
+
+    def test_setup_code_comes_from_the_secure_source(self):
+        # zwei verschiedene Byte-Folgen, je mit dem Base32-Ergebnis: ein Code, der sie ignoriert
+        # (auch einer mit fester Zeichenfolge), besteht höchstens eine der beiden Prüfungen.
+        # Geprüft wird der Code, den der Server ausgibt (Auth.setup_code), nicht nur der Helfer.
+        # Auth() holt selbst Zufall (Salz des Blindhashs): die Server vor dem Patch anlegen.
+        first, second = Auth(self.store, Throttle()), Auth(self.store, Throttle())
+        with mock.patch(
+            "energie.auth.secrets.token_bytes", return_value=bytes(range(1, 11))
+        ) as source:
+            self.assertEqual(first.setup_code, "AEBA-GBAF-AYDQ-QCIK")
+        source.assert_called_once_with(SETUP_CODE_BYTES)
+        with mock.patch(
+            "energie.auth.secrets.token_bytes",
+            return_value=bytes(range(246, 256)),
+        ):
+            self.assertEqual(second.setup_code, "6337-R6P2-7P6P-37X7")
+
+    def test_setup_code_is_long_random_and_gone_after_setup(self):
+        code = self.auth.setup_code
+        self.assertRegex(code, r"^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$")
+        self.assertEqual(self.auth.setup_code, code)  # bleibt, bis es ein Konto gibt
+        self.assertNotEqual(code, new_setup_code())
+        self.admin()
+        self.assertIsNone(self.auth.setup_code)
+        # nach einem Neustart gibt es mit Konto keinen Code mehr
+        self.assertIsNone(Auth(self.store, Throttle()).setup_code)
+
+    def test_used_code_is_not_valid_again_when_the_accounts_vanish(self):
+        old = self.auth.setup_code
+        self.admin()
+        # etwa eine ausgetauschte Datenbank: ohne Neustart wieder ohne Konto
+        with self.store._lock, self.store._db:
+            self.store._db.execute("DELETE FROM account")
+        self.assertTrue(self.auth.setup_required())
+        self.assertNotEqual(self.auth.setup_code, old)
+        with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+            self.auth.setup("Neu", PW, old, HERE)
+
+    def empty_accounts(self):
+        with self.store._lock, self.store._db:
+            self.store._db.execute("DELETE FROM account")
+
+    def test_code_is_dropped_when_another_process_created_the_account(self):
+        old = self.auth.setup_code
+        self.store.create_first_admin(
+            ("Anderer", ADMIN, hash_secret(PW), 1.0), ("x", "y"), ("k", "Anderer", 9.0)
+        )
+        with self.assertRaisesRegex(AuthError, "bereits"):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.empty_accounts()
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_code_is_dropped_when_the_account_appears_during_the_check(self):
+        old = self.auth.setup_code
+        real = self.auth.setup_required
+        # Vorprüfung und Holen des Codes sehen noch kein Konto, das Anlegen schon
+        calls = iter([True, True, False])
+        with (
+            mock.patch.object(
+                self.auth, "setup_required", side_effect=lambda: next(calls, real())
+            ),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_code_is_dropped_when_another_process_wins_the_race(self):
+        old = self.auth.setup_code
+        with (
+            mock.patch.object(self.store, "create_first_admin", return_value=False),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Neu", PW, old, HERE)
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_every_start_has_its_own_code(self):
+        codes = {Auth(self.store, Throttle()).setup_code for _ in range(5)}
+        self.assertEqual(len(codes), 5)
+
+    def test_guessing_the_setup_code_is_locked_out(self):
+        wrong = wrong_code(self.auth.setup_code)
+        for _ in range(
+            MAX_FAILURES
+        ):  # bis zur Grenze zählt jeder Versuch nur als falsch
+            with self.assertRaisesRegex(AuthError, "Einrichtungscode"):
+                self.auth.setup("Chef", PW, wrong, HERE)
+        with self.assertRaisesRegex(AuthError, "Zu viele"):  # jetzt auch der richtige
+            self.auth.setup("Chef", PW, self.auth.setup_code, HERE)
+        self.assertTrue(self.auth.setup_required())
+        self.assert_signed_in(self.first_admin("Chef", "192.168.1.6")[0], "Chef")
+
+    def test_database_error_while_reading_the_code_costs_no_attempt(self):
+        # setup() liest zweimal: erst die Vorprüfung (vor der Sperre), dann beim Holen des
+        # Codes (nach dem Zählen des Versuchs); nur die zweite Abfrage schlägt fehl
+        reads = itertools.cycle([[], sqlite3.OperationalError("locked")])
+        with mock.patch.object(self.store, "accounts", side_effect=reads) as accounts:
+            for _ in range(MAX_FAILURES + 1):  # wäre sonst eine Sperre
+                with self.assertRaises(sqlite3.Error):
+                    self.auth.setup("Chef", PW, "AAAA-AAAA-AAAA-AAAA", HERE)
+        # beide Abfragen je Versuch liefen: der Fehler kam nach dem Zählen, nicht schon in der
+        # Vorprüfung (dort bliebe ein fehlender Refund unsichtbar)
+        self.assertEqual(accounts.call_count, 2 * (MAX_FAILURES + 1))
+        self.assert_signed_in(self.admin()[0], "Chef")
+
+    def test_account_created_meanwhile_is_reported_as_done_and_costs_no_attempt(self):
+        code = self.auth.setup_code
+        real = self.auth.setup_required
+        calls = iter([True])  # die erste Prüfung sieht noch kein Konto
+        with mock.patch.object(
+            self.auth, "setup_required", side_effect=lambda: next(calls, real())
+        ):
+            self.store.create_first_admin(
+                ("Anderer", ADMIN, hash_secret(PW), 1.0),
+                ("x", "y"),
+                ("k", "Anderer", 9.0),
+            )
+            for _ in range(MAX_FAILURES + 1):
+                with self.assertRaisesRegex(AuthError, "bereits"):
+                    self.auth.setup("Chef", PW, code, HERE)
+        self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
+
+    def test_wrong_code_is_reported_as_done_when_setup_finished_during_the_check(self):
+        old = self.auth.setup_code
+        wrong = wrong_code(old)
+        real = self.auth.setup_required
+        # Vorprüfung und Holen des Codes sehen noch kein Konto, der Vergleich danach schon
+        calls = iter([True, True, False])
+        with (
+            mock.patch.object(
+                self.auth, "setup_required", side_effect=lambda: next(calls, real())
+            ),
+            self.assertRaisesRegex(AuthError, "bereits"),
+        ):
+            self.auth.setup("Chef", PW, wrong, HERE)
+        self.assertNotIn((HERE, "setup"), self.auth.throttle._tries)
+        # verbraucht: wird die Kontentabelle später ohne Neustart leer, gilt der alte Code nicht
+        self.assertNotEqual(self.auth.setup_code, old)
+
+    def test_wrong_code_type_is_a_type_error_and_not_counted(self):
+        for _ in range(MAX_FAILURES + 1):
+            with self.assertRaises(TypeError):
+                self.auth.setup("Chef", PW, 12345678, HERE)
+        self.assert_signed_in(self.admin()[0], "Chef")
 
     def test_second_setup_loses_even_if_it_passed_the_check(self):
         self.admin()
@@ -199,20 +409,20 @@ class SetupAndLoginTest(StoreCase):
             mock.patch.object(other, "setup_required", return_value=True),
             self.assertRaisesRegex(AuthError, "bereits"),
         ):
-            other.setup("Zweiter", PW)
+            self.first_admin("Zweiter", auth=other)
         self.assertEqual([a["name"] for a in self.store.accounts()], ["Chef"])
 
     def test_invalid_input_creates_nothing(self):
         for name, password in (("", PW), ("a/b", PW), ("ok", "kurz"), ("ok", None)):
             with self.assertRaises(ValueError):
-                self.auth.setup(name, password)
+                self.auth.setup(name, password, self.auth.setup_code, HERE)
         self.assertTrue(self.auth.setup_required())
         self.assertIsNone(self.store.setting("auth_emergency"))
 
     def test_wrong_field_types_are_a_type_error_not_a_coerced_value(self):
         for name, password in ((123, PW), ("ok", 12345678), (["a"], PW)):
             with self.assertRaises(TypeError):
-                self.auth.setup(name, password)
+                self.auth.setup(name, password, self.auth.setup_code, HERE)
         self.assertTrue(self.auth.setup_required())
 
     def test_oversized_token_is_refused_without_a_hash_check(self):
@@ -1151,7 +1361,88 @@ class BusyTest(StoreCase):
                 call(*args)
 
 
+class AnnouncementTest(StoreCase):
+    def test_log_names_the_code_while_there_is_no_account(self):
+        with self.assertLogs("energie", "WARNING") as logged:
+            program.announce_setup(self.auth)
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn(self.auth.setup_code, logged.output[0])
+
+    def test_log_is_silent_once_an_account_exists(self):
+        self.admin()
+        # auch unterhalb von WARNING darf nichts stehen
+        with self.assertNoLogs("energie", "DEBUG"):
+            program.announce_setup(self.auth)
+
+
 class CommandLineTest(unittest.TestCase):
+    # alles, was main() beim Serverstart baut oder startet und der Test nicht braucht
+    SERVER_PARTS = (
+        "ConnectorManager",
+        "Collector",
+        "make_reader",
+        "Notifier",
+        "AlarmMonitor",
+        "BackupManager",
+        "MdnsResponder",
+        "ReportScheduler",
+        "BackupScheduler",
+        "make_handler",
+        "MdnsWatchdog",
+        "UpdateWatcher",
+        "write_pidfile",  # sonst schriebe der Test eine echte PID-Datei
+        "restart_process",  # nur nach request_restart(), das der Test nie auslöst
+    )
+
+    def start_server(self, bind_error=None):
+        """main() als Serverstart mit Attrappen; `self.order` hält Binden und Ankündigung."""
+        self.order = order = mock.Mock()
+        order.bind.side_effect = bind_error
+        order.bind.return_value.serve_forever.side_effect = KeyboardInterrupt
+        cfg = self.config() | {
+            "poll_seconds": 1,
+            "retention_days": 1,
+            "backup_dir": "sicherung",
+            "port": 8099,
+            "source": "sim",
+        }
+        with (
+            mock.patch.object(sys, "argv", ["app.py"]),
+            mock.patch.object(program.logging, "basicConfig"),
+            mock.patch.object(program, "load_config", return_value=cfg),
+            mock.patch.object(program, "startup_guard", return_value=False),
+            mock.patch.object(program, "Store"),
+            mock.patch.multiple(
+                program,
+                announce_setup=order.announce,
+                ThreadingHTTPServer=order.bind,
+                App=order.App,
+                respawn=mock.Mock(
+                    side_effect=AssertionError
+                ),  # kein Neustart des Tests
+                **dict.fromkeys(self.SERVER_PARTS, mock.DEFAULT),
+            ),
+        ):
+            program.main()
+
+    def announce_and_bind_calls(self):
+        return [n for n, _a, _k in self.order.mock_calls if n in ("bind", "announce")]
+
+    def test_server_start_announces_the_setup_code_after_binding(self):
+        # ohne diese Zeile im Protokoll käme niemand mehr an die Ersteinrichtung; und erst
+        # nach dem Binden, sonst nennt ein am belegten Port scheiternder zweiter Prozess
+        # einen Code, den der laufende Server nicht kennt
+        self.start_server()
+        self.assertEqual(self.announce_and_bind_calls(), ["bind", "announce"])
+        # der Code gehört zur Auth des laufenden Servers, nicht zu irgendeinem Objekt
+        self.order.announce.assert_called_once_with(self.order.App.return_value.auth)
+
+    def test_failed_bind_announces_no_setup_code(self):
+        occupied = OSError("Port belegt")
+        with self.assertRaises(OSError):
+            self.start_server(occupied)
+        self.assertEqual(self.announce_and_bind_calls(), ["bind"])
+
     @staticmethod
     def config():
         return {"db_path": "daten/a.db", "channels": [], "default_price": 0.3}
@@ -1435,6 +1726,76 @@ class RuleTest(unittest.TestCase):
         # Schema ohne Standardport, und ein Name, der nur auf „80“ endet
         self.assertTrue(foreign("energymonitor.local:8097", "ws://boese.example"))
         self.assertTrue(foreign("energymonitor", "http://energymonitor80"))
+        # dasselbe für https und in beide Richtungen: nur „:443“ mit Doppelpunkt ist ein Port
+        self.assertTrue(foreign("energymonitor", "https://energymonitor443"))
+        self.assertTrue(foreign("energymonitor443", "https://energymonitor"))
+
+    def test_origin_behind_a_proxy_counts_the_forwarded_host(self):
+        # tailscale serve: Host kann die Adresse des Servers sein, der Name kommt mitgegeben
+        proxied = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.tail1.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(proxied | {"Origin": "https://em.tail1.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(proxied | {"Origin": "https://boese.example"})
+        )
+        # mehrere Proxys hintereinander: jeder genannte Name zählt
+        chain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "a.example, em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://a.example"})
+        )
+        self.assertFalse(
+            auth_http.foreign_origin(chain | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(chain | {"Origin": "https://boese.example"})
+        )
+        # ohne beide Köpfe gibt es nichts, womit ein Origin übereinstimmen könnte
+        self.assertTrue(auth_http.foreign_origin({"Origin": "https://em.tail1.ts.net"}))
+        # nur Kommas und Leerzeichen zählen nicht als Name
+        empty = {"Host": "", "X-Forwarded-Host": " , ,"}
+        self.assertTrue(
+            auth_http.foreign_origin(empty | {"Origin": "https://em.ts.net"})
+        )
+
+    def test_http_origin_is_foreign_when_the_proxy_reports_https(self):
+        secure = {
+            "Host": "127.0.0.1:8097",
+            "X-Forwarded-Host": "em.ts.net",
+            "X-Forwarded-Proto": "https",
+        }
+        self.assertFalse(
+            auth_http.foreign_origin(secure | {"Origin": "https://em.ts.net"})
+        )
+        # dieselbe Adresse über http ist eine andere Herkunft
+        self.assertTrue(
+            auth_http.foreign_origin(secure | {"Origin": "http://em.ts.net"})
+        )
+        # ohne die Meldung des Proxys kennt der Server das Schema nicht und vergleicht es nicht
+        plain = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(plain | {"Origin": "http://em.ts.net"})
+        )
+
+    def test_forwarded_host_alone_is_enough(self):
+        # der Proxy nennt den Namen, ein Host-Kopf fehlt
+        only = {"X-Forwarded-Host": "em.ts.net"}
+        self.assertFalse(
+            auth_http.foreign_origin(only | {"Origin": "https://em.ts.net"})
+        )
+        self.assertTrue(
+            auth_http.foreign_origin(only | {"Origin": "https://boese.example"})
+        )
+
+    def test_forwarded_host_ignores_case_and_default_port(self):
+        upper = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "EM.TS.NET:443"}
+        self.assertFalse(
+            auth_http.foreign_origin(upper | {"Origin": "https://em.ts.net"})
+        )
+        other_port = {"Host": "127.0.0.1:8097", "X-Forwarded-Host": "em.ts.net:8443"}
+        self.assertTrue(
+            auth_http.foreign_origin(other_port | {"Origin": "https://em.ts.net"})
+        )
 
 
 class HttpTest(unittest.TestCase):
@@ -1492,6 +1853,10 @@ class HttpTest(unittest.TestCase):
         is_json = found.get("Content-Type", "").startswith("application/json")
         return status, json.loads(raw) if is_json else raw, found.get("Set-Cookie")
 
+    def chef(self):
+        """Anfragetext der Ersteinrichtung mit dem Einrichtungscode aus dem Protokoll."""
+        return {"name": "Chef", "password": PW, "code": self.app.auth.setup_code}
+
     def signed_in(self, path, body):
         status, answer, cookie = self.call(path, body)
         self.assertEqual(status, 200, answer)
@@ -1514,10 +1879,53 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/system/restart", {})[0], 401)
 
     def test_update_health_check_works_with_password_protection(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
-        loopback = {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
-        with mock.patch.dict(os.environ, loopback):  # Proxy der Umgebung umgehen
+        self.signed_in("/api/auth/setup", self.chef())
+        self.assert_health_check_reaches_server()
+
+    def assert_health_check_reaches_server(self):
+        """Die Prüfung meldet "lebt" und der Server hat ihre Anfrage wirklich bekommen."""
+        with mock.patch.object(
+            self.server, "finish_request", wraps=self.server.finish_request
+        ) as served:
             self.assertTrue(server_answers(self.port))
+        served.assert_called_once()
+
+    def test_update_health_check_ignores_a_proxy_in_the_environment(self):
+        # ein Proxy der Umgebung erreicht den Loopback nicht: ginge die Prüfung dorthin, gälte
+        # der Server als tot und der Updater rollte ohne Grund zurück
+        asked = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_error(500)
+
+            def log_message(self, *args):
+                pass
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        # no_proxy leeren: sonst führte ein no_proxy der Umgebung den Loopback am Proxy vorbei
+        # und der Test bliebe auch mit proxy-fähigem Code grün
+        env = {
+            name: f"http://127.0.0.1:{proxy.server_port}"
+            for name in ("http_proxy", "HTTP_PROXY")
+        } | {"no_proxy": "", "NO_PROXY": ""}
+        # urlopen baut seinen Standard-Opener einmal je Prozess: frisch bauen lassen, sonst
+        # hinge das Ergebnis davon ab, ob davor schon ein Test urlopen benutzt hat
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(urllib.request, "_opener", None),
+        ):
+            # Vorbedingung: die Umgebung wirkt wirklich als Proxy, sonst prüfte der Test nichts
+            self.assertEqual(
+                urllib.request.getproxies().get("http"),
+                f"http://127.0.0.1:{proxy.server_port}",
+            )
+            self.assert_health_check_reaches_server()
+        self.assertEqual(asked, [])
 
     def answer_headers(self, method, path, cookie=None, body=None):
         """(Status, Kopfzeilen der Antwort)"""
@@ -1535,7 +1943,7 @@ class HttpTest(unittest.TestCase):
                 return exc.code, exc.headers
 
     def test_no_answer_may_be_framed(self):
-        cookie, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        cookie, _ = self.signed_in("/api/auth/setup", self.chef())
         wrong = {"name": "Chef", "password": "falsch-000"}
         cases = (
             ("GET", "/", None, None, 200),
@@ -1558,9 +1966,7 @@ class HttpTest(unittest.TestCase):
             )
 
     def test_setup_cookie_roles_and_logout(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         self.assertIn("emergency_token", answer)
         self.assertTrue(admin.startswith(f"em_session_{self.port}="))
         not_set_up = ("/api/backup", "/api/update")  # hier nicht eingerichtet: 400
@@ -1614,9 +2020,7 @@ class HttpTest(unittest.TestCase):
     )
 
     def two_accounts(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         new_user = {"name": "Gast", "role": USER, "password": PW}
         self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
         guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
@@ -1649,9 +2053,7 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(status, 200, path)
 
     def test_setup_works_only_once_over_http(self):
-        admin, answer = self.signed_in(
-            "/api/auth/setup", {"name": "Chef", "password": PW}
-        )
+        admin, answer = self.signed_in("/api/auth/setup", self.chef())
         self.assertIn("emergency_token", answer)
         second = {"name": "Zweiter", "password": PW}
         for cookie in (None, admin):
@@ -1691,10 +2093,37 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/connectors", cookie=cookie)[0], 200)
 
     def test_cookie_is_hidden_from_scripts_and_other_sites(self):
-        _s, _a, cookie = self.call("/api/auth/setup", {"name": "Chef", "password": PW})
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef())
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
         self.assertIn(f"Max-Age={SESSION_S}", cookie)
+
+    def test_cookie_has_no_secure_flag_over_plain_http(self):
+        # sonst schickte der Browser das Cookie über http nie mit, die Anmeldung ginge verloren
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef())
+        self.assertNotIn("; Secure", cookie)
+
+    def test_cookie_is_secure_behind_an_https_proxy(self):
+        # tailscale serve: der Browser spricht https, der Proxy den Server http
+        proxied = {"X-Forwarded-Proto": "https"}
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
+        self.assertIn("; Secure", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+    def test_deleting_the_cookie_behind_an_https_proxy_stays_secure(self):
+        # ein Cookie ohne Secure kann ein Secure-Cookie nicht überschreiben (Chrome)
+        proxied = {"X-Forwarded-Proto": "https"}
+        _s, _a, cookie = self.call("/api/auth/setup", self.chef(), headers=proxied)
+        _s, _a, cleared = self.call(
+            "/api/auth/logout", {}, cookie.split(";")[0], headers=proxied
+        )
+        self.assertIn("Max-Age=0; HttpOnly; SameSite=Strict; Secure", cleared)
+
+    def test_https_is_taken_from_the_first_forwarded_protocol(self):
+        self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": "HTTPS, http"}))
+        self.assertTrue(auth_http.is_https({"X-Forwarded-Proto": " https , http"}))
+        self.assertFalse(auth_http.is_https({"X-Forwarded-Proto": "http, https"}))
+        self.assertFalse(auth_http.is_https({}))
 
     def test_every_sign_in_sets_a_cookie_that_lasts(self):
         _admin, _guest, token = self.two_accounts()
@@ -1708,7 +2137,7 @@ class HttpTest(unittest.TestCase):
             self.assertIn("Path=/", cookie, path)
 
     def test_wrong_password_is_refused_without_cookie(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.signed_in("/api/auth/setup", self.chef())
         status, answer, cookie = self.call(
             "/api/auth/login", {"name": "Chef", "password": "falsch-000"}
         )
@@ -1746,7 +2175,7 @@ class HttpTest(unittest.TestCase):
         self.assertIn(
             "UNIQUE constraint", "\n".join(logs.output)
         )  # Einzelheiten im Log
-        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _a = self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch.object(
                 self.app.collector,
@@ -1760,7 +2189,7 @@ class HttpTest(unittest.TestCase):
         self.assertIn("interne Pfade", "\n".join(logs.output))
 
     def test_scrypt_failure_over_http_is_an_internal_error_not_a_bad_request(self):
-        self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch(
                 "energie.auth.hashlib.scrypt", side_effect=ValueError("OpenSSL maxmem")
@@ -1773,7 +2202,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((status, answer["error"], cookie), (500, INTERNAL_ERROR, None))
 
     def test_key_and_type_errors_of_a_route_reach_the_log(self):
-        admin, _a = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _a = self.signed_in("/api/auth/setup", self.chef())
         with (
             mock.patch.object(
                 self.app.collector, "snapshot", side_effect=KeyError("x")
@@ -1792,10 +2221,57 @@ class HttpTest(unittest.TestCase):
         )
         self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
 
+    def test_setup_over_http_needs_the_code_and_never_shows_it(self):
+        code = self.app.auth.setup_code
+        shown = json.dumps(self.call("/api/auth")[1])
+        self.assertNotIn(normalize_token(code), squashed(shown))
+        body = self.chef()
+        for sent in (None, "", wrong_code(code)):
+            status, answer, cookie = self.call("/api/auth/setup", body | {"code": sent})
+            self.assertEqual(status, 403, answer)
+            self.assertIn("Einrichtungscode", answer["error"])
+            self.assertNotIn(normalize_token(code), squashed(json.dumps(answer)))
+            self.assertIsNone(cookie)
+        self.assertTrue(self.app.auth.setup_required())
+        status, answer, cookie = self.call("/api/auth/setup", body)
+        self.assertEqual(status, 200, answer)
+        self.assertIn("emergency_token", answer)
+        # auch die erfolgreiche Antwort gibt den eingesandten Code nicht zurück
+        self.assertNotIn(normalize_token(code), squashed(json.dumps(answer)))
+        self.assertIsNotNone(cookie)
+        self.assertNotIn(
+            normalize_token(code), squashed(cookie)
+        )  # auch nicht im Cookie
+
+    def test_setup_over_http_is_locked_per_client_and_names_it(self):
+        body = self.chef()
+        wrong = wrong_code(body["code"])
+        for _ in range(MAX_FAILURES):
+            self.assertEqual(
+                self.call("/api/auth/setup", body | {"code": wrong})[0], 403
+            )
+        status, answer, _c = self.call("/api/auth/setup", body)
+        self.assertEqual(status, 403)
+        self.assertIn("Zu viele", answer["error"])
+        self.assertTrue(self.app.auth.setup_required())
+        with mock.patch.object(self.app.auth, "setup") as setup:
+            setup.side_effect = AuthError("x")
+            self.call("/api/auth/setup", body)
+        self.assertEqual(setup.call_args.args[3], "127.0.0.1")
+
+    def test_finished_setup_answers_done_over_http(self):
+        self.signed_in("/api/auth/setup", self.chef())
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            {"name": "Zweiter", "password": PW, "code": "AAAA-AAAA-AAAA-AAAA"},
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("bereits", answer["error"])
+
     def test_same_site_post_reaches_its_route(self):
         status, answer, _cookie = self.call(
             "/api/auth/setup",
-            {"name": "Chef", "password": PW},
+            self.chef(),
             headers={"Origin": f"http://127.0.0.1:{self.port}"},
         )
         self.assertEqual(status, 200, answer)
@@ -1813,6 +2289,24 @@ class HttpTest(unittest.TestCase):
             )
         self.assertTrue(self.app.auth.setup_required())
 
+    def test_http_page_cannot_post_to_the_https_app(self):
+        # der Proxy meldet https; dieselbe Adresse über http ist eine fremde Seite
+        authority = f"127.0.0.1:{self.port}"
+        data = {"name": "x", "password": PW}
+        status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"http://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual((status, answer["error"]), (403, auth_http.FOREIGN_ORIGIN))
+        # die https-Seite derselben Adresse wird nicht als fremd abgewiesen
+        _status, answer, _c = self.call(
+            "/api/auth/setup",
+            data,
+            headers={"Origin": f"https://{authority}", "X-Forwarded-Proto": "https"},
+        )
+        self.assertNotEqual(answer.get("error"), auth_http.FOREIGN_ORIGIN)
+
     def test_ingest_needs_its_secret_but_no_login(self):
         status, answer, _c = self.call(
             "/api/ingest", {"secret": "falsch", "values": {}}
@@ -1822,7 +2316,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/ingest", good)[0], 200)
 
     def test_foreign_cookies_of_the_same_host_do_not_log_out(self):
-        admin, _ = self.signed_in("/api/auth/setup", {"name": "Chef", "password": PW})
+        admin, _ = self.signed_in("/api/auth/setup", self.chef())
         cookies = f'x=hello world; a={{"b":1}}; bad@key=1; {admin}'
         self.assertEqual(self.call("/api/summary", cookie=cookies)[0], 200)
 

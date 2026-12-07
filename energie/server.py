@@ -1,6 +1,7 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """HTTP-Schicht: JSON-API und Auslieferung der statischen Oberfläche."""
 
+import hashlib
 import hmac
 import json
 import logging
@@ -39,6 +40,7 @@ from .auth_http import (
     FOREIGN_ORIGIN,
     AuthApi,
     foreign_origin,
+    is_https,
     read_session,
     refusal,
     session_cookie,
@@ -68,6 +70,7 @@ from .flows import (
 )
 from .mdns import DEFAULT_HOSTNAME, clean_hostname
 from .notify import DEFAULTS, Notifier, split_topic_url
+from .pwa import SW_URL, service_worker
 from .sources import PushReader, to_watts
 from .units import entity_hints
 from .updater import InternalUpdateError, UpdateError
@@ -882,6 +885,120 @@ def _static_path(static_dir, url_path):
     return full, CONTENT_TYPES[ext]
 
 
+def _etag_matches(header, tag):
+    """True, wenn If-None-Match den ETag nennt (auch in einer Liste oder als schwacher W/)."""
+    if not header:
+        return False
+    tags = {part.strip().removeprefix("W/") for part in header.split(",")}
+    return tag in tags or "*" in tags
+
+
+def _static_reply(path, ctype, if_none_match):
+    """(Status, Kopfzeilen, Inhalt); kennt der Browser den Stand schon, „304“ ohne Inhalt."""
+    with open(path, "rb") as fh:
+        body = fh.read()
+    # aus dem Inhalt, nicht aus Größe und Zeit: auch eine Änderung gleicher Länge fällt auf
+    tag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+    # jedes Mal nachfragen: nach einem Update gilt sofort die neue Datei
+    headers = {"ETag": tag, "Cache-Control": "no-cache"}
+    if _etag_matches(if_none_match, tag):
+        return 304, headers, b""
+    return (
+        200,
+        headers | {"Content-Type": ctype, "Content-Length": str(len(body))},
+        body,
+    )
+
+
+def _fresh_reply(status, body, ctype, extra=None):
+    """Antwort, die nie zwischengespeichert wird."""
+    headers = {
+        "Content-Type": ctype,
+        "Content-Length": str(len(body)),
+        "Cache-Control": "no-store",
+    }
+    return status, headers | (extra or {}), body
+
+
+def _build_service_worker(static_dir):
+    """Inhalt von /sw.js. Verschwindet eine Datei der Liste, während sie gelesen wird (der
+    Tausch durch das Update kam nach dem Durchlaufen des Ordners), liest ein zweiter Versuch
+    den neuen Stand; erst ein erneuter Fehler zählt."""
+    try:
+        return service_worker(static_dir, CONTENT_TYPES)
+    except FileNotFoundError as exc:
+        LOG.debug("sw.js: Datei verschwunden (%s), zweiter Versuch", exc)
+        return service_worker(static_dir, CONTENT_TYPES)
+
+
+def _service_worker_reply(static_dir):
+    """Antwort für /sw.js. Fehlt die Vorlage oder ist sie kaputt: 500 und Eintrag im Log.
+
+    Kein 404: das Handy behält dann seinen bisherigen Worker und dessen Oberfläche. Ist die
+    Oberfläche erst während des Lesens verschwunden (Tausch durch das Update), gilt wie bei
+    den anderen Dateien: 503, später noch einmal fragen.
+    """
+    try:
+        body = _build_service_worker(static_dir)
+    except (OSError, ValueError) as exc:
+        # ValueError: kaputte Vorlage, das bleibt ein Fehler; OSError ohne Oberfläche: Tausch
+        if not isinstance(exc, ValueError) and _shell_missing(static_dir):
+            return _retry_reply()
+        LOG.error("Service Worker nicht auslieferbar", exc_info=exc)
+        return _fresh_reply(500, b"service worker unavailable", TEXT_TYPE)
+    return _fresh_reply(200, body, CONTENT_TYPES[".js"])
+
+
+def _retry_reply():
+    """503 mit Wartezeit: kurz darauf noch einmal fragen."""
+    return _fresh_reply(503, b"try again", TEXT_TYPE, {"Retry-After": "2"})
+
+
+def _shell_missing(static_dir):
+    """True, wenn die Oberfläche fehlt: Ohne index.html gibt es keine.
+
+    Das ist der Tausch durch das Update (der alte Ordner ist weg, der neue noch nicht da oder
+    noch nicht vollständig) oder eine beschädigte Installation.
+    """
+    if os.path.isfile(os.path.join(static_dir, "index.html")):
+        return False
+    LOG.warning(
+        "Oberfläche in %s fehlt (Update im Gang oder Installation beschädigt)",
+        static_dir,
+    )
+    return True
+
+
+def _read_error_reply(static_dir, path, exc):
+    """Antwort auf einen Lesefehler: 503, wenn die Datei beim Tausch durch das Update verschwand
+    (oder die Oberfläche fehlt), sonst ein echter Fehler mit Eintrag im Log (z. B. Rechte)."""
+    if isinstance(exc, FileNotFoundError) or _shell_missing(static_dir):
+        LOG.warning(
+            "Datei %s nicht lesbar: %s", path, exc
+        )  # mit der Ursache, auch ohne Ordner
+        return _retry_reply()
+    LOG.error("Datei %s nicht lesbar", path, exc_info=exc)
+    return _fresh_reply(500, b"file unreadable", TEXT_TYPE)
+
+
+def _file_reply(static_dir, url_path, if_none_match):
+    """(Status, Kopfzeilen, Inhalt) für alles außerhalb von /api/; None heißt 404."""
+    if url_path == SW_URL:
+        if _shell_missing(static_dir):
+            return _retry_reply()
+        return _service_worker_reply(static_dir)
+    if url_path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
+        found = (LICENSE_FILE, TEXT_TYPE)
+    else:
+        found = _static_path(static_dir, url_path)
+    if found is None:
+        return _retry_reply() if _shell_missing(static_dir) else None
+    try:
+        return _static_reply(*found, if_none_match)
+    except OSError as exc:
+        return _read_error_reply(static_dir, found[0], exc)
+
+
 def _content_length(headers):
     """Länge des Anfragetexts; None, wenn die Angabe unbrauchbar ist."""
     try:
@@ -939,14 +1056,17 @@ def make_handler(app, static_dir):
             if parsed.path.startswith(API_PREFIX):
                 qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
                 return self._api("GET", parsed.path, qs)
-            if parsed.path == LICENSE_URL and os.path.isfile(LICENSE_FILE):
-                found = (LICENSE_FILE, TEXT_TYPE)
-            else:
-                found = _static_path(static_dir, parsed.path)
-            if found is None:
+            reply = _file_reply(
+                static_dir, parsed.path, self.headers.get("If-None-Match")
+            )
+            if reply is None:
                 return self._send_json({"error": NOT_FOUND}, 404)
-            with open(found[0], "rb") as fh:
-                return self._respond(200, fh.read(), found[1])
+            status, headers, body = reply
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_POST(self):
             length = _content_length(self.headers)
@@ -1022,7 +1142,9 @@ def make_handler(app, static_dir):
             if port is None:
                 return self._send_json(result)
             payload, session = result
-            cookie = None if session is None else session_cookie(port, session)
+            cookie = None
+            if session is not None:
+                cookie = session_cookie(port, session, is_https(self.headers))
             return self._send_json(payload, cookie=cookie)
 
         def _drain(self, length):

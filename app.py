@@ -88,8 +88,10 @@ def restart_process(server, mdns):
 def server_answers(port):
     """True, wenn der eigene Server auf Port `port` antwortet (Bestätigung nach Update)."""
     url = f"http://127.0.0.1:{port}/api/health"  # NOSONAR S5332: nur Loopback
+    # ohne Proxy: ein Proxy der Umgebung erreicht den Loopback nicht, der Server gälte als tot
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with opener.open(url, timeout=5) as resp:
             return resp.status == 200
     except OSError:
         return False
@@ -140,6 +142,17 @@ def not_reset(exc):
         f"Das Passwort wurde nicht geändert ({exc}). Erneut versuchen, "
         "notfalls den Server vorher anhalten."
     )
+
+
+def announce_setup(auth):
+    """Ohne Konto steht der Einrichtungscode im Protokoll: nur wer den Server lesen kann,
+    richtet ihn ein, nicht der erste Besucher im Netz."""
+    if code := auth.setup_code:
+        LOG.warning(
+            "Es gibt noch kein Konto. Einrichtungscode für die Ersteinrichtung "
+            "im Browser: %s (gilt bis zum nächsten Start)",
+            code,
+        )
 
 
 def reset_command(config_path, cfg, name):
@@ -254,6 +267,9 @@ def main():
     server = ThreadingHTTPServer(
         ("0.0.0.0", cfg["port"]), make_handler(app, STATIC_DIR)
     )  # NOSONAR S5332: nur lokales Netz, kein TLS vorgesehen
+    # erst nach dem Binden: ein zweiter Prozess, der am belegten Port scheitert, nennt sonst
+    # einen Code, den der laufende Server nicht kennt
+    announce_setup(app.auth)
     restarting = threading.Event()
 
     def request_restart():

@@ -149,6 +149,19 @@ class CatalogueTest(unittest.TestCase):
             self.assertEqual(german.count("{}"), english.count("{}"), german)
             self.assertTrue(english.strip(), german)
 
+    def test_every_input_label_of_the_validators_has_an_english_one(self):
+        # Die Bezeichnung eines Eingabefelds läuft in auth.py durch tr(): ohne Eintrag
+        # mischt die Fehlermeldung "Einrichtungscode: Text erwartet" Deutsch und Englisch
+        source = pathlib.Path("energie", "auth.py").read_text(encoding="utf-8")
+        labels = set(
+            re.findall(
+                r'(?:_expect_text|normalize_token)\([^,()]+,\s*"([^"]+)"', source
+            )
+        )
+        labels |= set(re.findall(r'label="([^"]+)"', source))
+        self.assertIn("Einrichtungscode", labels)  # sonst prüft der Test nichts
+        self.assertEqual([label for label in sorted(labels) if label not in EN], [])
+
     def test_no_english_text_is_just_the_german_one(self):
         # Wörter, die in beiden Sprachen gleich lauten; sonst fiele ein kopierter deutscher Text nie auf
         same_word = {"Alarm {}", "Name"}
@@ -438,6 +451,14 @@ NOT_SHOWN = {
     "März",
     "Englischer Katalog nicht ladbar, die Oberfläche bleibt deutsch",
     "Sprache lässt sich in diesem Browser nicht merken",
+    # Warnungen der Web-App in der Konsole; der Service Worker kennt den Katalog der Seite nicht
+    "Web-App: Service Worker nicht angemeldet",
+    "Web-App: Speicher nicht aufzählbar",
+    "Web-App: Speicher nicht lesbar",
+    "Web-App: halber Speicher nicht gelöscht",
+    "Web-App: keine Update-Prüfung",
+    "Web-App: neue Oberfläche nicht installiert",
+    "Web-App: nicht gespeichert",
 }
 
 
