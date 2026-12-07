@@ -536,9 +536,9 @@ class RollbackFailureTest(SwapTestCase):
         self.assertTrue(os.path.isdir(self.path("extras")))
         self.assertTrue(os.path.isfile(self.path("app.py")))
         self.assertEqual(self.read("energie.db"), "DATEN")
-        self.assertEqual(
-            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
-        )
+        marker = read_json(os.path.join(self.state, SWAP_FILE))
+        self.assertEqual(marker["state"], "restoring")
+        self.assertNotIn("old_back", marker, "das Alte ist noch nicht zurück")
         self.assertTrue(startup_guard(self.app))  # Hindernis weg
         self.assertFalse(os.path.exists(self.path("neu.py")))
         self.assertFalse(os.path.exists(self.path("extras")))
@@ -648,9 +648,9 @@ class RollbackFailureTest(SwapTestCase):
             updater.RestoreError, "von Hand wiederherstellen: static"
         ):
             updater.rollback(self.app, "Test")
-        self.assertEqual(
-            read_json(os.path.join(self.state, SWAP_FILE))["state"], "restoring"
-        )
+        marker = read_json(os.path.join(self.state, SWAP_FILE))
+        self.assertEqual(marker["state"], "restoring")
+        self.assertNotIn("old_back", marker, "ein alter Eintrag fehlt")
         self.assertTrue(os.path.isdir(self.backup), "das Backup bleibt")
         self.assertTrue(
             os.path.isdir(self.path("extras")), "neue Einträge bleiben, solange es hakt"
@@ -1250,6 +1250,136 @@ class WatcherSwapFailureTest(SwapTestCase):
             self.assertIsNone(self.watcher.tick())
         self.assertEqual(self.restarts, [])
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def put_plan(self, plan_in, plan_out=(), old_back=True):
+        os.makedirs(self.state, exist_ok=True)
+        plan = {"state": "restoring", "out": list(plan_out), "in": list(plan_in)}
+        if old_back:
+            plan["old_back"] = True
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+
+    def test_a_stale_marker_still_removes_the_new_only_entries(self):
+        """Der Prozess endete nach dem Zurückholen, vor dem Entfernen der neuen Einträge."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py", "app.py"], ["app.py"])
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertFalse(os.path.exists(os.path.join(self.app, "neu.py")))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "app.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_stale_marker_without_the_old_back_note_keeps_the_running_program(self):
+        """Backup von Hand geleert, die neue Fassung läuft: ohne Vermerk bleibt alles liegen."""
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"], old_back=False)
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertTrue(os.path.exists(os.path.join(self.app, "neu.py")))
+
+    def test_a_stale_marker_reports_new_only_entries_that_stay(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        updater.mark_failed(self.app, "v0.9.1", "kaputt", incomplete=True)
+        with (
+            mock.patch.object(updater, "_remove", side_effect=OSError("gesperrt")),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            self.assertIsNone(self.watcher.tick())
+        self.assertIn("neu.py", " ".join(logs.output))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "neu.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertIn(
+            "kaputt; Reste der neuen Fassung bleiben liegen: neu.py", failed["reason"]
+        )
+        self.assertFalse(failed.get("incomplete"))
+
+    def test_a_stale_marker_leaves_protected_names_alone(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"meine.db": "Daten"})
+        self.put_plan(["meine.db"])
+        self.watcher.keep = mock.Mock(return_value=["meine.db"])
+        with self.assertLogs("energie", "WARNING"):
+            self.assertIsNone(self.watcher.tick())
+        self.assertEqual(self.read("meine.db"), "Daten")
+
+    def test_restore_notes_that_the_old_version_is_back_before_it_drops_the_new_entries(
+        self,
+    ):
+        self.put(self.backup, {"app.py": "alt"})
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py", "app.py"], ["app.py"], old_back=False)
+        with (
+            mock.patch.object(
+                updater, "_drop_new_only", side_effect=OSError("Abbruch")
+            ),
+            self.assertRaises(OSError),
+        ):
+            updater.restore(self.app, self.state, ())
+        self.assertEqual(
+            read_json(os.path.join(self.state, SWAP_FILE)),
+            {
+                "state": "restoring",
+                "in": ["neu.py", "app.py"],
+                "out": ["app.py"],
+                "old_back": True,
+            },
+        )
+
+    def test_a_failed_new_attempt_drops_an_earlier_old_back_note(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put_plan(["neu.py"], ["gibt-es-nicht"])
+        with self.assertRaises(updater.RestoreError):
+            updater.restore(self.app, self.state, ())
+        self.assertNotIn("old_back", read_json(os.path.join(self.state, SWAP_FILE)))
+
+    def test_restore_with_an_invalid_marker_still_puts_the_backup_back(self):
+        self.put(self.backup, {"app.py": "alt"})
+        with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+            fh.write('["x"]')
+        with self.assertLogs("energie", "WARNING") as logs:
+            self.assertEqual(updater.restore(self.app, self.state, ()), [])
+        self.assertIn("ohne Plan", " ".join(logs.output))
+        self.assertEqual(self.read("app.py"), "alt")
+
+    def test_a_marker_that_cannot_be_removed_does_not_grow_the_reason(self):
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        updater.mark_failed(self.app, "v0.9.1", "kaputt", incomplete=True)
+        with (
+            mock.patch.object(updater, "_remove", side_effect=OSError("gesperrt")),
+            mock.patch.object(updater, "_forget_swap"),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.watcher.tick()
+            self.watcher.tick()
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["reason"],
+            "kaputt; Reste der neuen Fassung bleiben liegen: neu.py",
+        )
+
+    def test_an_old_back_note_removes_nothing_while_the_program_is_incomplete(self):
+        shutil.rmtree(self.path("static"))
+        os.makedirs(self.backup, exist_ok=True)
+        self.put(self.app, {"neu.py": "N"})
+        self.put_plan(["neu.py"])
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(self.read("neu.py"), "N")
+        self.assertTrue(os.path.exists(os.path.join(self.state, SWAP_FILE)))
+
+    def test_a_marker_that_is_no_json_object_is_present_but_invalid(self):
+        os.makedirs(self.state, exist_ok=True)
+        for content in ('["x"]', '"text"', "42"):
+            with open(os.path.join(self.state, SWAP_FILE), "w", encoding="utf-8") as fh:
+                fh.write(content)
+            self.assertEqual(updater._swap_state(self.state), "", content)
+            self.assertEqual(updater._read_plan(self.state), {}, content)
 
     def test_an_unreadable_keep_setting_makes_the_way_back_fail_visibly(self):
         os.makedirs(self.backup, exist_ok=True)

@@ -70,9 +70,11 @@ Geprüft gegen den Code am 02.12.2026.
     letzten Eintrag aus dem Programmordner nehmen und als ersten zurückbringen, oder ein
     kleiner Starter, der vor dem Import einen unfertigen Tausch zurückspielt. Zuerst prüfen,
     ob der Aufwand für den Fall gerechtfertigt ist. Gleiche Klasse: Absturz zwischen dem
-    Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke; der Start erkennt den
-    fertigen Tausch dann ohne Marke als unterbrochen und räumt ihn auf, der Update-Versuch
-    geht verloren, aber kein Programm und keine Daten.
+    Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke. Beim Start fällt das nicht
+    auf, die neue Fassung läuft ohne Rückfallschutz; erst das nächste Update erkennt den Tausch
+    als unterbrochen und spielt ihn zurück. Auch hier hilft erst das nächste Update, wenn sich der
+    Stand „restoring“ nicht schreiben lässt und der Rückweg zugleich scheitert (die Warnung auf
+    der Seite zeigt das unvollständige Programm).
 20. **Auto-Update: mehrere gescheiterte Releases:** `.update/failed.json` merkt nur den zuletzt
     gescheiterten Tag. Scheitern nacheinander zwei neuere Releases, ist der ältere wieder
     freigegeben und wird erneut geladen. Eine Liste der Tags braucht ein geändertes Format der

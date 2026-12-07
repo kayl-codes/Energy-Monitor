@@ -65,6 +65,7 @@ SWAP_STATE = "state"
 SWAP_RUNNING = "swapping"
 SWAP_DONE = "done"
 SWAP_RESTORING = "restoring"
+SWAP_OLD_BACK = "old_back"  # Vermerk von `restore()`: Das Alte liegt wieder im Programm
 SWAP_FILE = "swap.json"  # Plan und Stand des Dateitauschs, Grundlage für Rückweg und Selbstheilung
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
 APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
@@ -418,12 +419,18 @@ def _swap_path(state_dir):
     return os.path.join(state_dir, SWAP_FILE)
 
 
+def _read_plan(state_dir):
+    """Inhalt der Tauschmarke als Dict; leer, wenn sie fehlt oder kein JSON-Objekt ist."""
+    data = read_json(_swap_path(state_dir))
+    return data if isinstance(data, dict) else {}
+
+
 def _swap_state(state_dir):
     """Stand des letzten Tauschs: None ohne Tauschmarke, "" bei unlesbarer Marke."""
-    path = _swap_path(state_dir)
-    if not os.path.lexists(path):  # auch ein hängender Link ist eine (kaputte) Marke
+    # auch ein hängender Link ist eine (kaputte) Marke
+    if not os.path.lexists(_swap_path(state_dir)):
         return None
-    state = (read_json(path) or {}).get(SWAP_STATE)
+    state = _read_plan(state_dir).get(SWAP_STATE)
     return state if isinstance(state, str) else ""  # auch null, Zahl, Liste: ungültig
 
 
@@ -674,7 +681,7 @@ def _nothing_to_restore(app_dir, backup, plan, keep):
     und kein geplanter alter Eintrag fehlt (sonst muss `restore()` das als Fehler melden).
     `restore()` lässt den leeren Ordner stehen; ohne diese Prüfung liefe der Rückweg bei einer
     Tauschmarke, die sich nicht löschen ließ, bei jedem Takt mit Neustart von vorn. Reste der
-    neuen Fassung, die dann noch liegen, werden hier nicht mehr entfernt (die alte ist ganz).
+    neuen Fassung entfernt dann nur noch `_stale_restore`, und nur mit `SWAP_OLD_BACK`.
     """
     try:
         names = os.listdir(backup)
@@ -795,7 +802,13 @@ def _sweep_discards(state_dir):
 
 
 def _begin_restore(state_dir, plan):
-    """Tauschmarke auf „restoring“: Bleibt der Rückweg stecken, gilt das Backup nicht als bestätigt."""
+    """Tauschmarke auf „restoring“: Bleibt der Rückweg stecken, gilt das Backup nicht als bestätigt.
+
+    Mit `SWAP_OLD_BACK` im Plan vermerkt sie zudem, dass die alte Fassung wieder im Programm liegt.
+    Erst damit darf ein späterer Takt Einträge der neuen Fassung wegräumen (`_stale_restore`):
+    Ohne den Vermerk sähe ein von Hand geleertes Backup, hinter dem die neue Fassung läuft,
+    genauso aus wie eine kurz vor dem Ende abgebrochene Rückkehr.
+    """
     try:
         write_json(_swap_path(state_dir), {**plan, SWAP_STATE: SWAP_RESTORING})
     except OSError as exc:
@@ -814,7 +827,10 @@ def restore(app_dir, state_dir, keep=()):
     backup = os.path.join(state_dir, BACKUP_DIR)
     if not os.path.isdir(backup):
         raise UpdateError("Keine gesicherte Fassung vorhanden")
-    plan = read_json(_swap_path(state_dir)) or {}
+    plan = _read_plan(state_dir)
+    if not plan and os.path.lexists(_swap_path(state_dir)):
+        LOG.warning("Tauschmarke unlesbar, der Rückweg läuft ohne Plan")
+    plan.pop(SWAP_OLD_BACK, None)  # gilt nur für den Lauf, der ihn selbst setzt
     _begin_restore(state_dir, plan)
     problems = []
     aside_dir = None
@@ -828,7 +844,10 @@ def restore(app_dir, state_dir, keep=()):
     # ein Eintrag, der nirgends mehr liegt, ist kein gelungener Rückfall
     missing = [] if problems else _missing_old(app_dir, plan, keep)
     # Solange die alte Fassung nicht ganz zurück ist, braucht das Programm die neuen Einträge
-    leftovers = [] if problems or missing else _drop_new_only(app_dir, plan, keep)
+    leftovers = []
+    if not (problems or missing):
+        _begin_restore(state_dir, {**plan, SWAP_OLD_BACK: True})
+        leftovers = _drop_new_only(app_dir, plan, keep)
     if aside_dir:
         _clear_aside(app_dir, aside_dir)
     if missing:
@@ -1256,9 +1275,9 @@ class UpdateWatcher:
             try:
                 keep = _keep_names(self.keep)
                 backup = os.path.join(state_dir, BACKUP_DIR)
-                plan = read_json(_swap_path(state_dir)) or {}
+                plan = _read_plan(state_dir)
                 if _nothing_to_restore(self.app_dir, backup, plan, keep):
-                    return self._stale_restore(state_dir)
+                    return self._stale_restore(state_dir, plan, keep)
                 leftovers = restore(self.app_dir, state_dir, keep)
             except (UpdateError, OSError) as exc:
                 LOG.exception("Rückweg des gescheiterten Updates nicht möglich")
@@ -1277,29 +1296,34 @@ class UpdateWatcher:
     def _note_restored(self, leftovers):
         """Fehlmarke nach gelungenem Rückweg nachziehen: nicht mehr „incomplete“, Reste vermerkt."""
         failed = read_json(_state_path(self.app_dir, FAILED_FILE)) or {}
-        reason = failed.get("reason", "")
+        reason = old_reason = failed.get("reason", "")
         if leftovers:
             names = ", ".join(leftovers[:5])
             text = f"Reste der neuen Fassung bleiben liegen: {names}"
-            reason = f"{reason}; {text}" if reason else text
-        if failed and (failed.get("incomplete") or leftovers):
+            if (
+                text not in reason
+            ):  # die Tauschmarke kann bleiben, dann folgt ein zweiter Takt
+                reason = f"{reason}; {text}" if reason else text
+        if failed and (failed.get("incomplete") or reason != old_reason):
             # incomplete: das Programm ist wieder vollständig, die Marke sagt es auch
             tag, repo = failed.get("tag", "?"), failed.get("repo")
             if not _try_mark_failed(self.app_dir, tag, reason, repo):
                 self._skipped.add(
                     (repo, tag)
                 )  # nicht erneut laden, bis die Marke stimmt
-        elif leftovers:
+        elif leftovers and not failed:
             LOG.warning(
                 "Rückweg beendet, %d Reste der neuen Fassung bleiben liegen",
                 len(leftovers),
             )
 
-    def _stale_restore(self, state_dir):
+    def _stale_restore(self, state_dir, plan, keep):
         """Tauschmarke „restoring“ ohne (oder mit leerem) Backup: veraltet, wenn das Programm ganz ist.
 
         Fehlt zugleich ein Teil des Programms (Backup von Hand oder durch ein Virenprogramm
         entfernt), bleibt die Marke stehen und die Warnung zeigt es: Hier hilft nur Handarbeit.
+        Vermerkt die Marke, dass `restore()` die alten Einträge schon zurückgeholt hatte und vor
+        dem Entfernen der neuen stehen blieb, holt diese Funktion das nach.
         """
         if not _program_intact(self.app_dir):
             if not self._rollback_error:
@@ -1309,8 +1333,11 @@ class UpdateWatcher:
             self._rollback_error = "Das Backup fehlt und das Programm ist unvollständig"
             self._rollback_half = True
             return "rollback_failed"
-        LOG.warning("Veraltete Tauschmarke ohne Backup entfernt")
-        self._note_restored([])  # eine „incomplete“-Fehlmarke gilt nicht mehr
+        LOG.warning("Veraltete Tauschmarke ohne Backup, wird entfernt")
+        # `restore()` hatte alles Alte schon zurück
+        old_back = plan.get(SWAP_OLD_BACK) is True
+        leftovers = _drop_new_only(self.app_dir, plan, keep) if old_back else []
+        self._note_restored(leftovers)  # eine „incomplete“-Fehlmarke gilt nicht mehr
         _forget_swap(state_dir)
         self._rollback_error = None
         self._rollback_half = False
