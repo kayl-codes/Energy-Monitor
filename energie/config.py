@@ -2,7 +2,10 @@
 """Konfiguration: Standardkanäle des Vue 3 und Laden der config.json."""
 
 import json
+import logging
 import os
+
+LOG = logging.getLogger("energie")
 
 HOLIDAY_STATES = (
     "BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV",
@@ -61,6 +64,8 @@ DEFAULTS = {
     "retention_days": 35,
     "ha_url": "http://homeassistant.local:8123",  # NOSONAR S5332: HA läuft im lokalen Netz ohne TLS, bewusst
     "ha_token_env": "HA_TOKEN",
+    # nur einschalten, wenn ein Proxy auf diesem Rechner X-Forwarded-For selbst setzt (README)
+    "trust_proxy": False,
 }
 
 
@@ -95,6 +100,13 @@ def load_config(path, base_dir):
         with open(path, encoding="utf-8") as fh:
             cfg |= json.load(fh)
     cfg["channels"] = cfg.get("channels") or default_channels()
+    if not isinstance(cfg["trust_proxy"], bool):
+        # "false" in Anführungszeichen darf nicht als eingeschaltet gelten
+        LOG.warning(
+            "config.json: trust_proxy muss true oder false sein (ohne Anführungszeichen), "
+            "gilt als false"
+        )
+        cfg["trust_proxy"] = False
     cfg["ha_token"] = os.environ.get(cfg["ha_token_env"], "")
     cfg["ingest_secret"] = os.environ.get(
         "ENERGIE_INGEST_SECRET", cfg.get("ingest_secret", "")
