@@ -2157,16 +2157,26 @@ class HttpTest(unittest.TestCase):
         unusable = ((), ("",), ("unbekannt",), ("100.64.0.7,",), ("a" * 5000,))
         # eine gültige Zeile davor ersetzt die ungültige letzte nicht
         unusable += (("100.64.0.7", "unbekannt"),)
+        # mit Port oder Klammern ist es keine reine Adresse
+        unusable += (("100.64.0.7:51234",), ("[fd7a::1]:443",))
         for lines in unusable:
-            self.assertEqual(own("127.0.0.1", self.forwarded(*lines)), "127.0.0.1")
+            for peer in ("127.0.0.1", "::1"):  # es bleibt die jeweilige Gegenstelle
+                self.assertEqual(own(peer, self.forwarded(*lines)), peer)
 
     def test_unusable_forwarded_address_is_logged_short_and_quoted(self):
+        own = auth_http.client_address
         with self.assertLogs("energie", "WARNING") as logged:
-            auth_http.client_address("127.0.0.1", self.forwarded("x" * 500))
+            own("127.0.0.1", self.forwarded("x" * 500))
         self.assertLess(len(logged.output[0]), 250)
         self.assertIn("'xxx", logged.output[0])  # als Darstellung mit Anführungszeichen
-        with self.assertNoLogs("energie", "WARNING"):  # ohne Kopf ist es kein Fehler
-            auth_http.client_address("127.0.0.1", self.forwarded())
+        for empty in ("", "100.64.0.7,"):  # auch ein leerer letzter Eintrag fällt auf
+            with self.assertLogs("energie", "WARNING"):
+                own("127.0.0.1", self.forwarded(empty))
+        # kein Fehler: kein Kopf, gültige Adresse, Unsinn von einem anderen Rechner
+        with self.assertNoLogs("energie", "WARNING"):
+            own("127.0.0.1", self.forwarded())
+            own("127.0.0.1", self.forwarded("100.64.0.7"))
+            own("192.168.0.20", self.forwarded("unbekannt"))
 
     def test_one_device_has_one_address_in_any_spelling(self):
         own = auth_http.client_address

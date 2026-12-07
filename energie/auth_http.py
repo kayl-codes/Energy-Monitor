@@ -165,7 +165,7 @@ def client_address(peer, headers):
         # Freitext des Geräts: gekürzt und als Darstellung, nie roh ins Protokoll
         LOG.warning(
             "X-Forwarded-For vom Proxy ohne Adresse am Ende: %.64r, die Sperre zählt für alle "
-            "Geräte hinter ihm gemeinsam",
+            "Geräte hinter ihm gemeinsam (reine IP ohne Port nötig, siehe README)",
             last,
         )
         return peer
