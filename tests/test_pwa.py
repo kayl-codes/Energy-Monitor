@@ -133,7 +133,7 @@ class ShellTest(unittest.TestCase):
 
         with (
             mock.patch("energie.pwa.shell_version", side_effect=always_changes),
-            self.assertRaises(FileNotFoundError),
+            self.assertRaises(pwa.ShellChanging),
         ):
             pwa.service_worker(self.dir, CONTENT_TYPES)
         self.assertEqual(len(changes), pwa.HASH_TRIES)
@@ -463,6 +463,26 @@ class ServedTest(unittest.TestCase):
         self.assertNotEqual(calls[0], calls[1])
         self.assertEqual(version, real_version(pwa.static_files(folder, CONTENT_TYPES)))
         self.assertEqual(precache, ["/", "/neu.js"])
+
+    def test_worker_asks_to_retry_when_the_file_list_keeps_changing(self):
+        folder = self.tmp_folder()
+        write(folder, "index.html", "")
+        write(folder, pwa.SW_FILE, TEMPLATE)
+        server = self.start(folder)
+        count = []
+
+        def listing(*_args):
+            count.append(1)
+            return [(f"/n{len(count)}.js", os.path.join(folder, "index.html"))]
+
+        with (
+            mock.patch("energie.pwa.static_files", side_effect=listing),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            response, _body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(response.headers["Retry-After"], "2")
+        self.assertEqual([entry.split(":")[0] for entry in logs.output], ["WARNING"])
 
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = self.tmp_folder()

@@ -21,6 +21,10 @@ LAZY_EXTENSIONS = (".png",)
 HASH_TRIES = 3
 
 
+class ShellChanging(OSError):
+    """Die Oberfläche ändert sich noch (Tausch durch das Update): gleich noch einmal fragen."""
+
+
 def _raise(exc):
     raise exc
 
@@ -69,14 +73,16 @@ def _listed_and_hashed(static_dir, extensions):
     """(Dateiliste, Version); die Liste gilt erst, wenn sie nach dem Hashen noch dieselbe ist.
 
     Tauscht das Update den Ordner dazwischen, passte die Liste zum alten und der Inhalt zum neuen
-    Stand: der Worker lüde dann nicht alle neuen Dateien vor. Darum einmal neu lesen.
+    Stand: der Worker lüde dann nicht alle neuen Dateien vor. Darum einmal neu lesen. Erfasst
+    sind neue und verschwundene Dateien; bleiben die Namen gleich und ändert sich nur der
+    Inhalt, steht eine Mischversion im Worker, die der nächste Abruf durch die richtige ersetzt.
     """
     for _attempt in range(HASH_TRIES):
         files = static_files(static_dir, extensions)
         version = shell_version(files)
         if static_files(static_dir, extensions) == files:
             return files, version
-    raise FileNotFoundError(f"{static_dir}: Dateiliste ändert sich noch")
+    raise ShellChanging(static_dir)
 
 
 def service_worker(static_dir, extensions):

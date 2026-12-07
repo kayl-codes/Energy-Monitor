@@ -396,12 +396,16 @@ def swap(app_dir, tree, state_dir, keep=()):
 
 
 def _discard(path):
-    """Eintrag samt Inhalt entfernen, falls vorhanden; ein Rest, der bleibt, ist nur Platz."""
-    if os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path, ignore_errors=True)
-    else:
-        with contextlib.suppress(OSError):
+    """Eintrag samt Inhalt entfernen, falls vorhanden; was bleibt, steht als Warnung im Log."""
+    if not os.path.lexists(path):
+        return
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
             os.remove(path)
+    except OSError as exc:
+        LOG.warning("Update: Rest %s nicht entfernbar: %s", path, exc)
 
 
 def _place(src, dst):
@@ -415,9 +419,12 @@ def _place(src, dst):
     try:
         os.rename(src, dst)
         return
-    except OSError:
+    except OSError as exc:
         if os.path.lexists(dst) or not os.path.lexists(src):
             raise
+        LOG.info(
+            "Update: Umbenennen %s nach %s ging nicht (%s), kopiere", src, dst, exc
+        )
     staged = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.neu")
     _discard(staged)  # Rest eines abgebrochenen Versuchs
     try:
@@ -453,7 +460,7 @@ def restore(app_dir, state_dir, keep=()):
                 name,
             )
             continue
-        shutil.move(os.path.join(backup, name), target)
+        _place(os.path.join(backup, name), target)
 
 
 def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()):
