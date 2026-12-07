@@ -85,6 +85,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   verhindert nicht mehr den Start der neuen Fassung. Der Zähler beginnt dann neu bzw. der Start
   zählt nicht (solange das Speichern scheitert, greift kein Rückfall nach Fehlstarts); eine ganz
   unlesbare Marke steht jetzt als Fehler im Log.
+- Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
+  das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
+  alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht
   mit Traceback im Log.

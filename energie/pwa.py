@@ -17,6 +17,12 @@ VERSION_MARK = '"__VERSION__"'
 PRECACHE_MARK = "[/* __PRECACHE__ */]"
 # Icons holt der Service Worker erst, wenn sie gebraucht werden (zusammen ~300 KB)
 LAZY_EXTENSIONS = (".png",)
+# So oft wird neu gelesen, wenn sich der Ordner dabei ändert (Tausch im Update)
+HASH_TRIES = 3
+
+
+class ShellChanging(OSError):
+    """Die Oberfläche ändert sich noch (Tausch durch das Update): gleich noch einmal fragen."""
 
 
 def _raise(exc):
@@ -63,13 +69,39 @@ def precache_urls(files):
     ]
 
 
+def _snapshot(static_dir, extensions):
+    """(Dateiliste, Stand je Datei) zum Vergleich: Kennung, Größe und Änderungszeit."""
+    files = static_files(static_dir, extensions)
+    stamps = []
+    for _url, path in files:
+        info = os.stat(path)
+        stamps.append((info.st_ino, info.st_size, info.st_mtime_ns))
+    return files, stamps
+
+
+def _unchanged_shell(static_dir, extensions):
+    """(Dateiliste, Version, Vorlage) aus einem Stand, der sich beim Lesen nicht geändert hat.
+
+    Tauscht das Update den Ordner dazwischen, passten sonst Liste, Version und Vorlage nicht
+    zusammen, und der Worker lüde nicht die Dateien seiner Version vor. Darum zählt nur ein
+    Durchgang, bei dem Namen und Stand jeder Datei vorher und nachher gleich sind.
+    """
+    for _attempt in range(HASH_TRIES):
+        before = _snapshot(static_dir, extensions)
+        files = before[0]
+        version = shell_version(files)
+        with open(os.path.join(static_dir, SW_FILE), encoding="utf-8") as fh:
+            source = fh.read()
+        if _snapshot(static_dir, extensions) == before:
+            return files, version, source
+    raise ShellChanging(static_dir)
+
+
 def service_worker(static_dir, extensions):
     """Inhalt von /sw.js mit eingesetzter Version und Dateiliste."""
-    files = static_files(static_dir, extensions)
-    with open(os.path.join(static_dir, SW_FILE), encoding="utf-8") as fh:
-        source = fh.read()
+    files, version, source = _unchanged_shell(static_dir, extensions)
     if VERSION_MARK not in source or PRECACHE_MARK not in source:
         raise ValueError(f"{SW_FILE}: Platzhalter für Version oder Dateiliste fehlt")
-    source = source.replace(VERSION_MARK, json.dumps(shell_version(files)))
+    source = source.replace(VERSION_MARK, json.dumps(version))
     source = source.replace(PRECACHE_MARK, json.dumps(precache_urls(files)))
     return source.encode("utf-8")

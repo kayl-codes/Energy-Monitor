@@ -1,5 +1,6 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 import http.client
+import io
 import json
 import os
 import re
@@ -99,6 +100,120 @@ class ShellTest(unittest.TestCase):
         self.assertNotEqual(icon, added)
         os.remove(os.path.join(self.dir, "extra.css"))
         self.assertEqual(icon, pwa.shell_version(self.files()))
+
+    def test_list_is_read_again_when_the_folder_changes_while_hashing(self):
+        # Tausch durch das Update zwischen Aufzählen und Hashen: die Liste des alten Stands darf
+        # nicht mit der Version des neuen im Worker landen
+        real_version = pwa.shell_version
+        calls = []
+
+        def swapped_after_hashing(files):
+            calls.append([url for url, _path in files])
+            version = real_version(files)
+            if len(calls) == 1:
+                write(self.dir, "neu.js", "export {};")
+            return version
+
+        with mock.patch("energie.pwa.shell_version", side_effect=swapped_after_hashing):
+            body = pwa.service_worker(self.dir, CONTENT_TYPES)
+        version, precache = worker_values(body)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("/neu.js", calls[0])
+        self.assertIn("/neu.js", calls[1])
+        self.assertIn("/neu.js", precache)
+        self.assertEqual(version, real_version(self.files()))
+
+    def test_a_folder_that_keeps_changing_is_an_error_not_a_mixed_worker(self):
+        real_version = pwa.shell_version
+        changes = []
+
+        def always_changes(files):
+            version = real_version(files)
+            changes.append(write(self.dir, f"neu{len(changes)}.js", ""))
+            return version
+
+        with (
+            mock.patch("energie.pwa.shell_version", side_effect=always_changes),
+            self.assertRaises(pwa.ShellChanging),
+        ):
+            pwa.service_worker(self.dir, CONTENT_TYPES)
+        self.assertEqual(len(changes), pwa.HASH_TRIES)
+
+    def worker_after_change_while_hashing(self, change):
+        """`change` läuft nach dem ersten Hashen → (Version je Durchgang, Version im Worker)."""
+        real_version = pwa.shell_version
+        calls = []
+
+        def changed_after_hashing(files):
+            version = real_version(files)
+            calls.append(version)
+            if len(calls) == 1:
+                change()
+            return version
+
+        with mock.patch("energie.pwa.shell_version", changed_after_hashing):
+            body = pwa.service_worker(self.dir, CONTENT_TYPES)
+        return calls, worker_values(body)[0]
+
+    def assert_read_again(self, change):
+        calls, version = self.worker_after_change_while_hashing(change)
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0], calls[1])
+        self.assertEqual(version, calls[1])
+
+    def test_replaced_files_under_the_same_names_are_read_again(self):
+        # wie beim Tausch: andere Datei am selben Namen, gleiche Größe und Zeit
+        path = os.path.join(self.dir, "main.js")
+
+        def replace():
+            old = os.stat(path)
+            new = write(self.dir, "main.neu", "export 12;")
+            os.utime(new, ns=(old.st_atime_ns, old.st_mtime_ns))
+            os.replace(new, path)
+            info = os.stat(path)
+            # allein die Kennung verrät den Austausch
+            self.assertEqual(
+                (info.st_size, info.st_mtime_ns), (old.st_size, old.st_mtime_ns)
+            )
+            self.assertNotEqual(info.st_ino, old.st_ino)
+
+        self.assert_read_again(replace)
+
+    def rewrite_in_place(self, text, shift_ns):
+        """Dieselbe Datei neu beschreiben, Änderungszeit um `shift_ns` verschoben."""
+        path = os.path.join(self.dir, "main.js")
+        old = os.stat(path)
+        write(self.dir, "main.js", text)
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns + shift_ns))
+
+    def test_a_longer_file_with_the_old_time_is_read_again(self):
+        self.assert_read_again(
+            lambda: self.rewrite_in_place("export const neu = 1;", 0)
+        )
+
+    def test_a_new_time_with_the_old_size_is_read_again(self):
+        self.assert_read_again(
+            lambda: self.rewrite_in_place("export 12;", 1_000_000_000)
+        )
+
+    def test_a_template_changed_while_it_is_read_is_read_again(self):
+        # nur die Vorlage ändert sich: ihr alter Text darf nicht im Worker landen
+        real_open = open
+        changed = []
+
+        def open_then_change(path, *args, **kwargs):
+            # nur das Lesen als Text ist die Vorlage, das Hashen liest binär
+            if "encoding" not in kwargs or changed:
+                return real_open(path, *args, **kwargs)
+            with real_open(path, *args, **kwargs) as fh:
+                old = fh.read()
+            changed.append(write(self.dir, pwa.SW_FILE, TEMPLATE + "// neu\n"))
+            return io.StringIO(old)
+
+        with mock.patch("energie.pwa.open", open_then_change, create=True):
+            body = pwa.service_worker(self.dir, CONTENT_TYPES)
+        self.assertIn(b"// neu", body)
+        self.assertEqual(worker_values(body)[0], pwa.shell_version(self.files()))
 
     def test_version_follows_the_address_of_a_file(self):
         before = pwa.shell_version(self.files())
@@ -425,6 +540,29 @@ class ServedTest(unittest.TestCase):
         self.assertNotEqual(calls[0], calls[1])
         self.assertEqual(version, real_version(pwa.static_files(folder, CONTENT_TYPES)))
         self.assertEqual(precache, ["/", "/neu.js"])
+
+    def test_worker_asks_to_retry_when_the_file_list_keeps_changing(self):
+        folder = self.tmp_folder()
+        write(folder, "index.html", "")
+        write(folder, pwa.SW_FILE, TEMPLATE)
+        server = self.start(folder)
+        count = []
+
+        def listing(*_args):
+            count.append(1)
+            return [(f"/n{len(count)}.js", os.path.join(folder, "index.html"))]
+
+        with (
+            mock.patch("energie.pwa.static_files", side_effect=listing),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            response, _body = self.get(pwa.SW_URL, server=server)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(response.headers["Retry-After"], "2")
+        self.assertEqual([entry.split(":")[0] for entry in logs.output], ["WARNING"])
+        self.assertIn(folder, logs.output[0])
+        # je Durchgang zwei Aufzählungen, und kein zweiter Satz Versuche im Server
+        self.assertEqual(len(count), 2 * pwa.HASH_TRIES)
 
     def test_missing_worker_template_is_logged_and_not_served(self):
         folder = self.tmp_folder()
