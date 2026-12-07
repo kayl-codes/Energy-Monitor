@@ -370,6 +370,11 @@ def _kept(name, keep):
     )
 
 
+def _folded(names):
+    """Namen, wie das Dateisystem sie vergleicht (Windows: Groß- und Kleinschreibung egal)."""
+    return {os.path.normcase(n) for n in names}
+
+
 def _managed(path, keep=()):
     return {n for n in os.listdir(path) if not n.startswith(".") and not _kept(n, keep)}
 
@@ -629,7 +634,10 @@ def _prepare_swap(app_dir, tree, state_dir, keep):
     try:
         replaceable = _settle_backup(app_dir, state_dir, keep)
         names_in = sorted(_managed(tree, keep))
-        names_out = sorted((set(names_in) | PROGRAM_NAMES) & _managed(app_dir, keep))
+        wanted = _folded(set(names_in) | PROGRAM_NAMES)
+        names_out = sorted(
+            n for n in _managed(app_dir, keep) if os.path.normcase(n) in wanted
+        )
         _preflight(app_dir, names_out)
         if replaceable:
             # Erst jetzt, nach bestandener Vorprüfung: scheitert sie, bleibt das Backup stehen.
@@ -748,7 +756,9 @@ def _drop_new_only(app_dir, plan, keep):
     für immer „unvollständig“), er wird gemeldet.
     """
     leftovers = []
-    added = set(_plain_names(plan.get("in"))) - set(_plain_names(plan.get("out")))
+    # `docs` neben einem alten `Docs` ist unter Windows derselbe Eintrag, also nicht „neu“
+    old = _folded(_plain_names(plan.get("out")))
+    added = {n for n in _plain_names(plan.get("in")) if os.path.normcase(n) not in old}
     for name in sorted(added):
         target = os.path.join(app_dir, name)
         if not os.path.lexists(target) or _kept(name, keep):

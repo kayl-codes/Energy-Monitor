@@ -163,6 +163,58 @@ class UnmovableForeignEntryTest(SwapTestCase):
         )
 
 
+class NameCaseTest(SwapTestCase):
+    """Ein Eintrag, der sich vom Namen im Release nur in der Groß- und Kleinschreibung unterscheidet."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.app, {"Docs/alt.md": "ALT"})
+
+    def docs_release(self):
+        return self.archive(base.program("0.9.1", {"docs/neu.md": "NEU"}))
+
+    def test_the_old_entry_is_part_of_the_plan(self):
+        """Ohne Windows nachgestellt: `normcase` vergleicht ohne Groß- und Kleinschreibung."""
+        # `werkzeug` steht nicht in PROGRAM_NAMES, `readme.md` nicht im Release
+        self.put(self.app, {"werkzeug/alt.py": "ALT", "readme.md": "ALT"})
+        tree = os.path.join(self.tmp, "tree")
+        self.put(tree, {"docs/neu.md": "NEU", "Werkzeug/neu.py": "NEU"})
+        with mock.patch("os.path.normcase", str.lower):
+            _backup, plan = updater._prepare_swap(self.app, tree, self.state, ())
+        self.assertLessEqual({"Docs", "werkzeug", "readme.md"}, set(plan["out"]))
+        self.assertEqual(plan["in"], ["Werkzeug", "docs"])
+
+    def test_an_entry_that_is_old_under_another_spelling_is_not_removed_as_new(self):
+        self.put(self.app, {"neu.txt": "N", "Zwei.txt": "Z"})
+        plan = {"in": ["neu.txt", "Zwei.txt"], "out": ["Neu.txt", "zwei.txt"]}
+        with mock.patch("os.path.normcase", str.lower):
+            self.assertEqual(updater._drop_new_only(self.app, plan, ()), [])
+        self.assertEqual(self.read("neu.txt"), "N")
+        self.assertEqual(self.read("Zwei.txt"), "Z")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "braucht Linux")
+    def test_another_spelling_is_a_foreign_entry_under_linux(self):
+        install(self.docs_release(), self.app, NEW_TAG)
+        self.assertEqual(self.read("Docs/alt.md"), "ALT")
+        self.assertEqual(self.read("docs/neu.md"), "NEU")
+
+    @unittest.skipUnless(os.name == "nt", "braucht ein Dateisystem wie unter Windows")
+    def test_the_update_replaces_the_entry_and_keeps_the_old_one_in_the_backup(self):
+        install(self.docs_release(), self.app, NEW_TAG)
+        self.assert_program_and_data("0.9.1")
+        self.assertEqual(self.read("docs/neu.md"), "NEU")
+        with open(os.path.join(self.backup, "Docs", "alt.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "ALT")
+
+    @unittest.skipUnless(os.name == "nt", "braucht ein Dateisystem wie unter Windows")
+    def test_a_failed_update_brings_the_old_entry_back(self):
+        with stuck(self.path("static")), self.assertRaises(InstallError):
+            install(self.docs_release(), self.app, NEW_TAG)
+        self.assert_program_and_data()
+        self.assertIn("Docs", os.listdir(self.app))
+        self.assertEqual(self.read("Docs/alt.md"), "ALT")
+
+
 class FailedSwapTest(SwapTestCase):
     """Ein bekannter Programmeintrag lässt sich nicht verschieben."""
 

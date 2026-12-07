@@ -388,12 +388,12 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   statt ihn zu löschen.
 - **Getauscht** wird, was das Release mitbringt, plus die bekannten Programmnamen (`app.py`,
   `energie/`, `static/`, `docs/` …). Andere Einträge im Programmordner, etwa ein dort
-  angelegter Ordner, bleiben liegen. Vor dem ersten Verschieben prüft das Update die Rechte
-  (ein Ordner, in den der Dienstbenutzer nicht schreiben darf, lässt sich nicht verschieben);
-  scheitert das, bricht es ab, bevor etwas verändert wurde. Ein Backup eines früheren Tauschs
-  überschreibt das Update nie: Ein Rest eines gescheiterten Tauschs wird zuerst
-  zurückgespielt, gelingt das nicht, bleibt das Backup liegen und das Update bricht ab. Plan und
-  Stand des Tauschs stehen in `.update/swap.json`.
+  angelegter Ordner, bleiben liegen. Ein Backup eines früheren Tauschs überschreibt das Update
+  nie: Ein Rest eines gescheiterten Tauschs wird zuerst zurückgespielt, gelingt das nicht, bleibt
+  das Backup liegen und das Update bricht ab. Vor dem ersten Verschieben für das neue Release
+  prüft das Update dann die Rechte (ein Ordner, in den der Dienstbenutzer nicht schreiben darf,
+  lässt sich nicht verschieben); scheitert das, bricht es ab, ohne dass das neue Release etwas
+  verändert hat. Plan und Stand des Tauschs stehen in `.update/swap.json`.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
