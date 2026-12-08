@@ -1162,6 +1162,146 @@ class WatcherSwapFailureTest(SwapTestCase):
             for _ in range(updater.HEALTH_FAILURES):
                 self.watcher.tick()
             self.assertIn("Neustart entfällt", self.watcher.warning())
+        self.assertEqual(len(self.restarts), 1, "nur der Neustart der Installation")
+
+    def install_from_old_version(self):
+        """Installation wie auf einem echten Server: Die Marke nennt die ersetzte Version."""
+        with mock.patch.object(updater, "VERSION", "0.9.0"):
+            self.watcher.tick()
+        self.assertEqual(self.marker()["from"], "0.9.0")
+
+    def test_new_version_on_disk_is_confirmed(self):
+        self.install_from_old_version()
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assert_program_and_data("0.9.1")
+
+    def test_watcher_never_confirms_the_old_version(self):
+        self.install_from_old_version()
+        updater.restore(self.app, self.state)  # Rückfall ohne jeden Vermerk
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+        self.assert_program_and_data("0.9.0")
+
+    def test_start_guard_records_an_unnoted_rollback(self):
+        self.install_from_old_version()
+        updater.restore(self.app, self.state)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertTrue(startup_guard(self.app))
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assert_program_and_data("0.9.0")
+
+    def test_a_hand_repaired_program_without_backup_ends_the_marker(self):
+        self.install_from_old_version()
+        updater.restore(self.app, self.state)
+        shutil.rmtree(os.path.join(self.state, updater.BACKUP_DIR))
+        with self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+
+    def test_an_unreadable_version_does_not_count_as_the_old_one(self):
+        self.install_from_old_version()
+        with open(self.path("energie/about.py"), "wb") as fh:
+            fh.write(b"\xff\xfe")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertFalse(startup_guard(self.app))
+            self.assertEqual(self.watcher.tick(), "confirmed")
+
+    def test_equal_versions_in_the_marker_are_no_rollback(self):
+        self.watcher.tick()
+        marker = {"from": "0.9.1", "to": "v0.9.1"}
+        self.assertFalse(updater._old_version_is_back(self.app, marker))
+
+    @unittest.skipIf(os.name == "nt", "Windows öffnet keine Ordner")
+    def test_a_failing_folder_sync_does_not_fail_the_write(self):
+        real_fsync = os.fsync
+        calls = []
+
+        def fsync(fd):
+            calls.append(fd)
+            if len(calls) > 1:
+                raise OSError("kein Ordner-fsync")
+            real_fsync(fd)
+
+        with mock.patch("os.fsync", fsync), self.assertLogs("energie", "WARNING"):
+            write_json(self.path("marke.json"), {"a": 1})
+        self.assertEqual(read_json(self.path("marke.json")), {"a": 1})
+
+    def interrupt_restore_after_two_entries(self):
+        """Rückfall mit Prozessende nach dem zweiten Eintrag → Namen der zurückgeholten."""
+        real_put_back = updater._put_back
+        names = []
+
+        def put_back(app_dir, backup, aside_dir, name, *args):
+            if len(names) == 2:
+                raise KeyboardInterrupt  # Prozessende nach dem zweiten Eintrag
+            names.append(name)
+            real_put_back(app_dir, backup, aside_dir, name, *args)
+
+        with (
+            mock.patch.object(updater, "_put_back", put_back),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            updater.restore(self.app, self.state)
+        return names
+
+    def test_rollback_restores_start_file_and_package_first(self):
+        # beide sortieren ohne eigene Reihenfolge vor dem Programmpaket
+        self.put(self.app, {"README.md": "ALT", "docs/alt.md": "ALT"})
+        self.install_from_old_version()
+        names = self.interrupt_restore_after_two_entries()
+        self.assertEqual(names, ["app.py", "energie"])
+        self.assertTrue(updater._old_version_is_back(self.app, self.marker()))
+
+    def test_a_half_restore_without_backup_does_not_count_as_done(self):
+        self.install_from_old_version()
+        self.interrupt_restore_after_two_entries()
+        shutil.rmtree(os.path.join(self.state, updater.BACKUP_DIR))
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertTrue(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_state_files_reach_the_disk_before_and_after_the_rename(self):
+        calls = []
+        real_fsync, real_replace = os.fsync, os.replace
+
+        sizes = []
+        data = {"phase": "rolling_back"}
+
+        def fsync(fd):
+            calls.append("fsync")
+            sizes.append(os.fstat(fd).st_size)
+            real_fsync(fd)
+
+        def replace(src, dst):
+            calls.append("replace")
+            real_replace(src, dst)
+
+        with mock.patch("os.fsync", fsync), mock.patch("os.replace", replace):
+            write_json(self.path("marke.json"), data)
+        expected = ["fsync", "replace"] + ([] if os.name == "nt" else ["fsync"])
+        self.assertEqual(calls, expected)
+        self.assertEqual(sizes[0], len(json.dumps(data)), "der Inhalt ist vollständig")
+
+    def test_a_failing_restart_is_tried_again(self):
+        self.watcher.tick()
+        self.fail_start_rollback_on_a_full_disk()
+        os.remove(os.path.join(self.state, MARKER_FILE))
+        with (
+            mock.patch.object(self.watcher, "restart", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            self.watcher.tick()
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(len(self.restarts), 2)
 
     def test_unfinished_rollback_is_found_even_if_the_marker_target_is_no_text(self):
         os.makedirs(self.state, exist_ok=True)
@@ -1205,10 +1345,14 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.watcher.tick()
         with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
-        self.healthy = False
-        self.watcher._last_run = float("inf")
-        for _ in range(updater.HEALTH_FAILURES + 1):
-            self.watcher.tick()
+            self.healthy = False
+            self.watcher._last_run = float("inf")
+            self.watcher._cleanup_at = 0  # die Marke sitzt weiter fest
+            with mock.patch.object(self.watcher, "health") as health:
+                for _ in range(updater.HEALTH_FAILURES + 1):
+                    self.watcher.tick()
+            health.assert_not_called()  # entschieden: keine Prüfung mehr
+            self.assertEqual(self.marker()["phase"], "confirmed")
         self.assertEqual(len(self.restarts), 1)
         self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
         self.assert_program_and_data("0.9.1")
@@ -1480,9 +1624,13 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.watcher.tick()
         with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
             self.watcher.tick()
-        self.healthy = False
-        self.assertEqual(self.watcher.tick(), "waiting")
-        self.assertIsNone(self.watcher.warning())
+            self.healthy = False
+            self.assertEqual(self.watcher.tick(), "waiting")
+            self.assertIsNone(self.watcher.warning())
+            results = [self.watcher.tick() for _ in range(updater.HEALTH_FAILURES - 1)]
+        expected = ["waiting"] * (updater.HEALTH_FAILURES - 2) + ["rollback_failed"]
+        self.assertEqual(results, expected, "die Fehlschläge zählen weiter")
+        self.assert_program_and_data("0.9.0")
 
     def test_unreadable_marker_drops_a_failure_marker_that_blocks_nothing(self):
         self.watcher.tick()

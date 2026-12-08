@@ -80,6 +80,7 @@ DECIDED = (PHASE_CONFIRMED, PHASE_ROLLED_BACK)
 LOG_MARKER_KEPT = "Update-Marke bleibt vorerst liegen: %s"
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
 APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
+PACKAGE_DIR = "energie"  # Programmpaket, darin steht in `about.py` die Version
 
 # Namen im Programmordner, die zum Programm gehören. Das Update tauscht diese und alles, was das
 # neue Release mitbringt. Andere Einträge (ein Ordner, den jemand dort angelegt hat) bleiben
@@ -87,7 +88,7 @@ APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
 PROGRAM_NAMES = frozenset(
     {
         APP_FILE,
-        "energie",
+        PACKAGE_DIR,
         "static",
         "tests",
         "docs",
@@ -301,18 +302,27 @@ def extract(archive, target):
     return target
 
 
+def _about_path(root):
+    return os.path.join(root, PACKAGE_DIR, "about.py")
+
+
+def _read_version(root):
+    """Versionsnummer des Programms unter `root`; None, wenn die Zeile fehlt."""
+    with open(_about_path(root), encoding="utf-8") as fh:
+        match = VERSION_LINE.search(fh.read())
+    return match.group(1) if match else None
+
+
 def validate(tree, tag):
     """Prüft den entpackten Stand, bevor er die laufende Fassung ersetzt."""
-    about = os.path.join(tree, "energie", "about.py")
-    if not (os.path.isfile(os.path.join(tree, APP_FILE)) and os.path.isfile(about)):
+    app = os.path.join(tree, APP_FILE)
+    if not (os.path.isfile(app) and os.path.isfile(_about_path(tree))):
         raise InstallError("Release enthält kein Programm (app.py/energie fehlt)")
-    with open(about, encoding="utf-8") as fh:
-        match = VERSION_LINE.search(fh.read())
+    found = _read_version(tree)
     wanted = tag.lstrip("v")
-    if not match or match.group(1) != wanted:
-        found = match.group(1) if match else "?"
+    if found != wanted:
         raise InstallError(
-            f"Version im Programm ({found}) passt nicht zum Tag ({wanted}), "
+            f"Version im Programm ({found or '?'}) passt nicht zum Tag ({wanted}), "
             "sonst würde das Update endlos wiederholt"
         )
     if not compileall.compile_dir(tree, quiet=2, force=True, legacy=False):
@@ -462,7 +472,7 @@ def _forget_swap(state_dir):
 def _program_intact(app_dir):
     """Startdatei, Programmpaket und Oberfläche sind da (ohne eines davon startet nichts brauchbar)."""
     return os.path.isfile(os.path.join(app_dir, APP_FILE)) and all(
-        os.path.isdir(os.path.join(app_dir, name)) for name in ("energie", "static")
+        os.path.isdir(os.path.join(app_dir, name)) for name in (PACKAGE_DIR, "static")
     )
 
 
@@ -841,6 +851,17 @@ def _begin_restore(state_dir, plan):
         LOG.warning("Tauschmarke ließ sich nicht schreiben: %s", exc)
 
 
+def _restore_order(name):
+    """Erst die Startdatei, dann das Programmpaket, dann der Rest.
+
+    Ab dem Paket nennt `about.py` die alte Version (`_old_version_is_back`). Die Startdatei muss
+    davor zurück sein: Ein neues `app.py` neben dem alten Paket startete womöglich nicht mehr.
+    """
+    first = (APP_FILE, PACKAGE_DIR)
+    key = os.path.normcase(name)
+    return (first.index(key) if key in first else len(first)), name
+
+
 def restore(app_dir, state_dir, keep=()):
     """Gesicherte alte Fassung wieder einsetzen; Daten bleiben unberührt.
 
@@ -862,7 +883,7 @@ def restore(app_dir, state_dir, keep=()):
     aside_dir = None
     try:
         aside_dir = tempfile.mkdtemp(prefix="discard-", dir=state_dir)
-        for name in sorted(os.listdir(backup)):
+        for name in sorted(os.listdir(backup), key=_restore_order):
             if not name.startswith("."):  # Hilfseinträge von `_copy_across`
                 _put_back(app_dir, backup, aside_dir, name, keep, problems)
     except OSError as exc:
@@ -984,11 +1005,36 @@ def read_json(path):
         return None
 
 
+def _sync_dir(path):
+    """Die Umbenennung selbst auf die Platte bringen, wo das geht (Windows öffnet keine Ordner).
+
+    Ein Fehler steht nur im Log: Die Datei ist schon ersetzt, der Aufrufer darf das Schreiben
+    nicht für gescheitert halten.
+    """
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        LOG.warning("Ordner nicht auf die Platte geschrieben: %s", exc)
+
+
 def write_json(path, data):
+    """Atomar und dauerhaft: erst der Inhalt auf die Platte, dann die Umbenennung.
+
+    Sonst ginge ein Vermerk wie „Rückfall begonnen“ bei einem Stromausfall verloren.
+    """
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
+    _sync_dir(os.path.dirname(path))
 
 
 def _state_path(app_dir, name):
@@ -1048,6 +1094,24 @@ def _marker_target(marker, tag_key="to"):
     return (tag if isinstance(tag, str) else "?"), (
         repo if isinstance(repo, str) else None
     )
+
+
+def _old_version_is_back(app_dir, marker):
+    """True, wenn im Programmordner wieder die Fassung von vor dem Update liegt.
+
+    Braucht keinen Schreibzugriff und gilt deshalb auch, wenn sich der Rückfall nirgends vermerken
+    ließ (volle Platte, Prozessende): Eine solche Marke wird nie bestätigt.
+    """
+    old, new = marker.get("from"), marker.get("to")
+    if not (isinstance(old, str) and isinstance(new, str)):
+        return False
+    old, new = old.lstrip("v"), new.lstrip("v")
+    try:
+        found = _read_version(app_dir)
+    except (OSError, ValueError) as exc:
+        LOG.warning("Version im Programmordner nicht lesbar: %s", exc)
+        return False
+    return old != new and found == old
 
 
 def _decided(marker, phase, **extra):
@@ -1198,6 +1262,27 @@ def _one_line(text):
     return str(text).replace("\r", " ").replace("\n", " ")
 
 
+def _restore_if_needed(app_dir, state_dir, keep, marker):
+    """`restore`, außer es gibt nichts zurückzuholen: kein Backup, aber die alte Fassung ist da.
+
+    So nach einer Reparatur von Hand. Ohne diese Ausnahme bliebe die Marke für immer offen.
+    Ein begonnener Rückweg ohne den Vermerk `SWAP_OLD_BACK` kann halb sein: Dann gilt sie nicht,
+    und `restore` meldet das fehlende Backup.
+    """
+    half = (
+        _swap_state(state_dir) == SWAP_RESTORING
+        and _read_plan(state_dir).get(SWAP_OLD_BACK) is not True
+    )
+    if (
+        not (half or os.path.isdir(os.path.join(state_dir, BACKUP_DIR)))
+        and _program_intact(app_dir)
+        and _old_version_is_back(app_dir, marker)
+    ):
+        LOG.warning("Kein Backup, die alte Fassung liegt schon im Programmordner")
+        return []
+    return restore(app_dir, state_dir, keep)
+
+
 def rollback(app_dir, reason, marker):
     """Alte Fassung wiederherstellen, das Release als gescheitert merken, Marke beenden.
 
@@ -1219,7 +1304,7 @@ def rollback(app_dir, reason, marker):
             _write_decision(app_dir, intent)
         except OSError:
             LOG.exception("Beginn des Rückfalls nicht in der Update-Marke vermerkt")
-    if leftovers := restore(app_dir, state_dir, keep):
+    if leftovers := _restore_if_needed(app_dir, state_dir, keep, marker):
         names = ", ".join(leftovers[:5])
         reason = f"{reason}; Reste der neuen Fassung bleiben liegen: {names}"
     tag, repo = _marker_target(marker)
@@ -1261,15 +1346,17 @@ def _next_attempt(marker):
     return max(previous, 0) + 1
 
 
-def _rollback_due(path, marker):
+def _rollback_due(app_dir, marker):
     """Zählt den Start einer unbestätigten Fassung; True, wenn jetzt zurückgenommen werden muss."""
     if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:  # begonnen und nicht fertig
+        return True
+    if _old_version_is_back(app_dir, marker):  # zurückgespielt, aber nirgends vermerkt
         return True
     marker["attempts"] = _next_attempt(marker)
     if marker["attempts"] > MAX_START_ATTEMPTS:
         return True
     try:
-        write_json(path, marker)
+        write_json(_state_path(app_dir, MARKER_FILE), marker)
     except OSError:
         LOG.exception(
             "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts"
@@ -1295,7 +1382,7 @@ def startup_guard(app_dir):
         except OSError as exc:
             LOG.warning(LOG_MARKER_KEPT, exc)
         return False
-    if not _rollback_due(path, marker):
+    if not _rollback_due(app_dir, marker):
         return False
     try:
         recorded = rollback(app_dir, "Neue Version startete nicht stabil", marker)
@@ -1508,8 +1595,9 @@ class UpdateWatcher:
         """True, wenn ein Rückfall begonnen, aber nicht fertig wurde: nicht bestätigen.
 
         Maßgeblich ist die Absicht in der Update-Marke. Die übrigen Quellen gelten, falls sie sich
-        nicht schreiben ließ: der Merker des Wächters, die Tauschmarke und die Fehlmarke zu genau
-        der offenen Fassung. `install` entfernt eine solche schon vor dem Tausch.
+        nicht schreiben ließ: der Merker des Wächters, die Tauschmarke, die Version im
+        Programmordner und die Fehlmarke zu genau der offenen Fassung. `install` entfernt eine
+        solche schon vor dem Tausch.
         """
         if self._rollback_half or self.app_dir in _UNRECORDED:
             return True
@@ -1517,6 +1605,8 @@ class UpdateWatcher:
             return True
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
         if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:
+            return True
+        if _old_version_is_back(self.app_dir, marker):
             return True
         failed = read_failed(self.app_dir) or {}
         if not marker:  # ohne lesbare Marke ist kein Tag zu vergleichen
@@ -1528,8 +1618,9 @@ class UpdateWatcher:
         if not self._lock.acquire(blocking=False):
             return "busy"
         try:
-            _UNRECORDED.discard(self.app_dir)
             self.restart()
+            # erst danach: Scheitert der Neustart, versucht es der nächste Takt wieder
+            _UNRECORDED.discard(self.app_dir)
         finally:
             self._lock.release()
         return "rolled_back"
