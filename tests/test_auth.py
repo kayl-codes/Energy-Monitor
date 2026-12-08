@@ -2421,6 +2421,8 @@ class HttpTest(unittest.TestCase):
         for bad in ("true", "false", 1, 0, None):
             status, _answer, _c = self.call("/api/system", {"trust_proxy": bad}, admin)
             self.assertEqual(status, 400, bad)
+            with self.assertRaises(TypeError):  # falscher Feldtyp, nicht falscher Wert
+                self.app.save_system({"trust_proxy": bad})
         self.assertFalse(self.app.trust_proxy)
         self.assertIsNone(self.app.store.setting("trust_proxy"))
 

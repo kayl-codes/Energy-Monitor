@@ -103,10 +103,8 @@ globalThis.fetch = async (path, options) => {
     }
     sent.push(body);
   }
-  if (failNext || path === failPath) {
-    failNext = false;
-    return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
-  }
+  const failed = failNext || path === failPath;
+  failNext = false;
   let answer = serverState;
   if (holdNext) {
     holdNext = false;
@@ -115,6 +113,7 @@ globalThis.fetch = async (path, options) => {
       release = resolve;
     });
   }
+  if (failed) return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
   return { ok: true, status: 200, json: async () => answer };
 };
 
@@ -170,7 +169,11 @@ const submitProxy = () => settings.saveProxy({ preventDefault: () => {} });
 const proxy = {};
 proxyFields.disabled = false;
 failNext = true;
-await settings.loadSystem();
+holdNext = true;
+const failing = settings.loadSystem();
+proxy.lockedWhileLoading = proxyFields.disabled; // schon vor der Antwort
+release();
+await failing;
 proxy.lockedAfterFailedLoad = proxyFields.disabled;
 proxy.loadError = proxyMsg.textContent;
 failPath = "/api/backup"; // der Schalter hängt nicht an den übrigen Abfragen

@@ -1000,6 +1000,7 @@ class FrontendRuntimeTest(unittest.TestCase):
 
     def test_proxy_switch_sends_what_it_shows_and_needs_a_loaded_state(self):
         proxy = self.settings_page()["proxy"]
+        self.assertTrue(proxy["lockedWhileLoading"])
         self.assertTrue(proxy["lockedAfterFailedLoad"])
         self.assertEqual(proxy["loaded"], [True, False])  # angehakt und bedienbar
         self.assertEqual(

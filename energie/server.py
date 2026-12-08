@@ -151,10 +151,8 @@ def _proxy_choice(data):
     if TRUST_PROXY not in data:
         return {}
     value = data[TRUST_PROXY]
-    if (
-        value is not True and value is not False
-    ):  # "false" als Text darf nie einschalten
-        raise ValueError("Der Proxy-Schalter kann nur an oder aus sein")
+    if not isinstance(value, bool):  # "false" als Text darf nie einschalten
+        raise TypeError("Der Proxy-Schalter kann nur an oder aus sein")
     return {TRUST_PROXY: value}
 
 
