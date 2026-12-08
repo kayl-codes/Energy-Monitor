@@ -858,13 +858,14 @@ class RollbackTest(TempDirTest):
     def test_a_decision_that_cannot_be_written_leaves_the_marker_untouched(self):
         self.installed()
         before = read_json(self.pending())
+        # der echte Schreiber läuft, erst das Ersetzen scheitert
+        denied = PermissionError(13, "denied")
         with (
-            mock.patch.object(
-                updater, "write_json", side_effect=PermissionError(13, "denied")
-            ),
+            mock.patch("os.replace", side_effect=denied) as replace,
             self.assertRaises(PermissionError),
         ):
             updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
+        replace.assert_called_once()
         self.assertEqual(read_json(self.pending()), before)
 
     def test_rolled_back_marker_goes_only_once_the_release_is_blocked(self):
@@ -939,7 +940,7 @@ class RollbackTest(TempDirTest):
         self.assertNotIn("repo", failed)
         self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), "?")
 
-    def test_failed_marker_of_the_wrong_type_still_allows_the_release_check(self):
+    def test_skipped_tag_tolerates_wrong_types_in_the_failure_marker(self):
         cases = (
             ({"tag": ["x"], "repo": 5}, None),
             ({"tag": "v1", "repo": 5}, "v1"),

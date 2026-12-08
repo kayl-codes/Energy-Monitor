@@ -1571,6 +1571,19 @@ class WatcherSwapFailureTest(SwapTestCase):
                 self.assertEqual(self.watcher.tick(), "confirmed")
                 self.assertIsNone(read_json(os.path.join(self.state, FAILED_FILE)))
 
+    def test_wrong_types_in_the_failure_marker_do_not_stop_the_release_check(self):
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": ["x"], "repo": 5})})
+        self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG])
+        self.assert_program_and_data("0.9.1")
+
+    def test_a_failure_marker_that_is_no_object_does_not_stop_the_release_check(self):
+        self.put(self.state, {FAILED_FILE: "[1]"})
+        with self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG])
+        self.assert_program_and_data("0.9.1")
+
     def test_installation_lifts_incomplete_and_keeps_the_other_block(self):
         old = {"tag": "v0.0.1", "reason": "alt", "repo": "a/b", "incomplete": True}
         self.put(self.state, {FAILED_FILE: json.dumps(old)})
