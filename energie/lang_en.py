@@ -375,6 +375,9 @@ EN = {
         "Update marker damaged: protected paths unreadable"
     ),
     "Update-Marke unlesbar": "Update marker unreadable",
+    "Die alte Fehlmarke ließ sich nicht entfernen, bitte .update/failed.json prüfen ({})": (
+        "The old failure marker could not be removed, please check .update/failed.json ({})"
+    ),
     "Bestätigung des Updates nicht gespeichert, bitte Speicherplatz und Rechte prüfen und .update/pending.json nicht löschen ({})": (
         "Update confirmation not saved, please check disk space and permissions and do not delete .update/pending.json ({})"
     ),

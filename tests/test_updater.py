@@ -848,11 +848,12 @@ class RollbackTest(TempDirTest):
         self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
         self.assertFalse(os.path.lexists(self.pending()))
 
-    def test_failure_marker_with_a_repo_blocks_a_marker_without_one(self):
+    def test_failure_marker_with_a_repo_does_not_cover_a_marker_without_one(self):
         failed = {"tag": NEW_TAG, "repo": "a/b"}
-        self.assertTrue(updater._blocks(failed, NEW_TAG, None))
+        self.assertFalse(updater._blocks(failed, NEW_TAG, None))
         self.assertTrue(updater._blocks(failed, NEW_TAG, "A/B"))
         self.assertFalse(updater._blocks(failed, NEW_TAG, "a/c"))
+        self.assertTrue(updater._blocks({"tag": NEW_TAG}, NEW_TAG, None))
 
     def test_a_decision_that_cannot_be_written_leaves_the_marker_untouched(self):
         self.installed()

@@ -1501,7 +1501,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertNotIn("phase", self.marker())
         self.assertEqual(self.watcher.tick(), "confirmed")  # antwortet: bleibt
 
-    def test_an_undeletable_old_failure_marker_does_not_stop_the_installation(self):
+    def test_an_undeletable_old_failure_marker_stops_before_the_swap(self):
         self.put(self.state, {FAILED_FILE: json.dumps({"tag": NEW_TAG})})
         remove = os.remove
 
@@ -1512,10 +1512,37 @@ class WatcherSwapFailureTest(SwapTestCase):
 
         with (
             mock.patch("os.remove", locked),
-            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(UpdateError, "Fehlmarke"),
         ):
             install(self.archive(base.program("0.9.1")), self.app, NEW_TAG)
-        self.assertEqual(self.marker()["to"], NEW_TAG)
+        self.assertIsNone(self.marker())
+        self.assert_program_and_data()
+
+    def test_installation_keeps_the_block_of_the_same_tag_in_another_repo(self):
+        other = {"tag": NEW_TAG, "repo": "someone/else"}
+        self.put(self.state, {FAILED_FILE: json.dumps(other)})
+        install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
+        self.assertEqual(read_json(os.path.join(self.state, FAILED_FILE)), other)
+
+    def test_rollback_without_a_repo_blocks_the_release_for_every_repo(self):
+        self.watcher.tick()
+        marker = updater.read_marker(self.app)
+        del marker["repo"]
+        self.put(
+            self.state,
+            {
+                FAILED_FILE: json.dumps(
+                    {"tag": NEW_TAG, "repo": "someone/else", "reason": "alt"}
+                )
+            },
+        )
+        with self.assertLogs("energie", "ERROR"):
+            updater.rollback(self.app, "Grund eins", marker)
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertEqual(
+            (failed["tag"], failed.get("repo"), failed["reason"]),
+            (NEW_TAG, None, "Grund eins"),
+        )
 
     def test_unreadable_marker_keeps_the_failure_marker_when_confirmed(self):
         self.watcher.tick()
@@ -1541,8 +1568,22 @@ class WatcherSwapFailureTest(SwapTestCase):
             with self.subTest(failed=failed):
                 self.put(self.state, {FAILED_FILE: json.dumps(failed)})
                 install(self.archive(base.program("0.9.1")), self.app, NEW_TAG)
-                self.assertIsNone(read_json(os.path.join(self.state, FAILED_FILE)))
                 self.assertEqual(self.watcher.tick(), "confirmed")
+                self.assertIsNone(read_json(os.path.join(self.state, FAILED_FILE)))
+
+    def test_installation_lifts_incomplete_and_keeps_the_other_block(self):
+        old = {"tag": "v0.0.1", "reason": "alt", "repo": "a/b", "incomplete": True}
+        self.put(self.state, {FAILED_FILE: json.dumps(old)})
+        install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertEqual((failed["tag"], failed["repo"]), ("v0.0.1", "a/b"))
+        self.assertNotIn("incomplete", failed)
+
+    def test_installation_drops_the_block_of_its_own_repo(self):
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": NEW_TAG, "repo": "a/b"})})
+        install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
+        self.assertIsNone(read_json(os.path.join(self.state, FAILED_FILE)))
+        self.assertEqual(self.watcher.tick(), "confirmed")
 
     def test_cleanup_waits_while_an_installation_holds_the_lock(self):
         self.watcher.tick()

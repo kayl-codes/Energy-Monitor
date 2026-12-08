@@ -894,22 +894,34 @@ def restore(app_dir, state_dir, keep=()):
     return leftovers
 
 
-def _drop_old_failure(app_dir, tag):
-    """Nach einem gelungenen Tausch eine überholte Fehlmarke entfernen.
+def _drop_old_failure(app_dir, tag, repo):
+    """Vor dem Tausch muss eine Fehlmarke weg, die für die neue Fassung spräche, sonst UpdateError.
 
-    Sonst nähme der Wächter die neue Fassung ohne Gesundheitsprüfung zurück, wenn die Marke
-    dasselbe Release nennt (erneut installiert) oder noch „incomplete“ sagt. Die Sperre eines
-    anderen Release bleibt.
+    Sonst nähme der Wächter die neu eingespielte Fassung ohne Gesundheitsprüfung zurück. Die
+    Sperre eines anderen Release oder desselben Tags in einem anderen Repo bleibt.
     """
-    failed = read_failed(app_dir) or {}
-    if failed.get("incomplete") is not True and failed.get("tag") != tag:
+    if not _counts_as_rollback(read_failed(app_dir) or {}, tag, repo):
         return
     try:
         os.remove(_state_path(app_dir, FAILED_FILE))
     except FileNotFoundError:
         pass
     except OSError as exc:
-        LOG.warning("Alte Fehlmarke ließ sich nicht entfernen: %s", exc)
+        raise UpdateError(
+            f"Die alte Fehlmarke ließ sich nicht entfernen, bitte .update/failed.json prüfen ({exc})"
+        ) from exc
+
+
+def _lift_incomplete(app_dir):
+    """Nach gelungenem Tausch ist das Programm vollständig: „incomplete“ gilt nicht mehr.
+
+    Die Sperre des betroffenen Release bleibt. Sonst warnte die Seite weiter vor einem halben
+    Programm und verwiese auf `.update/backup`, wo jetzt ein anderer Stand liegt.
+    """
+    failed = read_failed(app_dir) or {}
+    if failed.get("incomplete") is True:
+        reason = str(failed.get("reason", ""))
+        _try_mark_failed(app_dir, failed.get("tag"), reason, failed.get("repo"))
 
 
 def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()):
@@ -937,10 +949,11 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()
             # erst jetzt, unter der Sperre: die Einstellungen können sich nicht mehr ändern
             keep = _checked_keep(keep, tree)
             _end_old_marker(app_dir)
+            _drop_old_failure(app_dir, tag, repo)
             swap(app_dir, tree, state_dir, keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    _drop_old_failure(app_dir, tag)
+    _lift_incomplete(app_dir)
     marker_path = os.path.join(state_dir, MARKER_FILE)
     marker = {"from": VERSION, "to": tag, "attempts": 0, "keep": sorted(keep)}
     if repo:
@@ -1082,10 +1095,15 @@ def _clean_up(app_dir, decided):
 
 
 def _blocks(failed, tag, repo):
-    """Steht in der Fehlmarke genau diese Fassung (Tag und, soweit bekannt, Repo)?"""
-    return failed.get("tag") == tag and (
-        repo is None or _same_repo(failed.get("repo"), repo)
-    )
+    """Sperrt die Fehlmarke diese Fassung? Ist ihr Repo unbekannt, nur eine Sperre für alle."""
+    return failed.get("tag") == tag and _same_repo(failed.get("repo"), repo or "")
+
+
+def _counts_as_rollback(failed, tag, repo):
+    """Wertet der Wächter diese Fehlmarke als begonnenen Rückfall dieser Fassung?"""
+    if not isinstance(failed.get("tag"), str):  # unbekannt, welche Fassung halb ist
+        return failed.get("incomplete") is True
+    return _blocks(failed, tag, repo)
 
 
 def _unsaved_text(detail):
@@ -1491,7 +1509,7 @@ class UpdateWatcher:
 
         Maßgeblich ist die Absicht in der Update-Marke. Die übrigen Quellen gelten, falls sie sich
         nicht schreiben ließ: der Merker des Wächters, die Tauschmarke und die Fehlmarke zu genau
-        der offenen Fassung. `install` entfernt dafür eine ältere zur selben Fassung.
+        der offenen Fassung. `install` entfernt eine solche schon vor dem Tausch.
         """
         if self._rollback_half or self.app_dir in _UNRECORDED:
             return True
@@ -1501,10 +1519,9 @@ class UpdateWatcher:
         if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:
             return True
         failed = read_failed(self.app_dir) or {}
-        # ohne lesbare Marke oder lesbaren Tag ist nichts zu vergleichen
-        if not marker or not isinstance(failed.get("tag"), str):
+        if not marker:  # ohne lesbare Marke ist kein Tag zu vergleichen
             return failed.get("incomplete") is True
-        return _blocks(failed, *_marker_target(marker))
+        return _counts_as_rollback(failed, *_marker_target(marker))
 
     def _restart_unrecorded(self):
         """Marke von Hand entfernt: den offenen Neustart nachholen, nie neben einer Installation."""
@@ -1544,19 +1561,22 @@ class UpdateWatcher:
     def _confirm_or_roll_back_locked(self):
         # Ein unfertiger Rückfall lässt das Programm halb alt, halb neu: nicht bestätigen, sondern
         # wiederholen.
-        state_dir = os.path.join(self.app_dir, STATE_DIR)
-        if not self._rollback_unfinished(state_dir):
-            if self._cleanup_error is not None and time.monotonic() < self._cleanup_at:
-                return (
-                    "confirmed"  # bestätigt, nur die Marke bleibt: nicht jeden Takt neu
-                )
-            if self.health():
-                self._unhealthy = 0
-                return "confirmed" if self._confirm() else "waiting"
-            self._unsaved = None
-            self._unhealthy += 1
-            if self._unhealthy < HEALTH_FAILURES:
-                return "waiting"
+        unfinished = self._rollback_unfinished(os.path.join(self.app_dir, STATE_DIR))
+        status = None if unfinished else self._try_confirm()
+        return status or self._roll_back()
+
+    def _try_confirm(self):
+        """Gesunde Fassung bestätigen; None, wenn sie oft genug nicht geantwortet hat."""
+        if self._cleanup_error is not None and time.monotonic() < self._cleanup_at:
+            return "confirmed"  # bestätigt, nur die Marke bleibt: nicht jeden Takt neu
+        if self.health():
+            self._unhealthy = 0
+            return "confirmed" if self._confirm() else "waiting"
+        self._unsaved = None
+        self._unhealthy += 1
+        return "waiting" if self._unhealthy < HEALTH_FAILURES else None
+
+    def _roll_back(self):
         if time.monotonic() < self._rollback_retry_at:
             return "rollback_failed"
         marker = None
