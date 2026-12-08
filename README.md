@@ -419,9 +419,11 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   Starts zählen nicht: Bleibt das so, greift der Rückfall nach Fehlstarts nicht. Dasselbe gilt
   beim Start, wenn die ganze Datei unlesbar ist; der Wächter behandelt die Fassung dann als
   unbestätigt: Antwortet sie, bestätigt er sie, sonst meldet die Seite, dass der Rückfall nicht
-  möglich ist (ohne die Marke kennt er die geschützten Namen nicht). Lässt sich die Marke nach
-  Rückfall oder Bestätigung nicht löschen, vermerkt der Server sie als erledigt (`"retired"`) und
-  löscht sie beim nächsten Start; sonst nähme jeder Start die Fassung erneut zurück. Geht auch das Vermerken nicht, entfällt der Neustart nach dem Rückfall und die Seite meldet es. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
+  möglich ist (ohne die Marke kennt er die geschützten Namen nicht). Bestätigung und Rückfall
+  stehen als `"phase"` in der Marke (`confirmed` bzw. `rolled_back`), bevor aufgeräumt wird. Lässt
+  sie sich nicht löschen, gilt die Entscheidung deshalb auch nach einem Neustart; der Server räumt
+  später auf, die Seite meldet es, und ein neues Update wartet so lange. Lässt sich die Marke weder
+  schreiben noch löschen, entfällt der Neustart nach dem Rückfall. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
   einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
   `.update/backup` von Hand in den Programmordner zurücklegen.
 - **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM

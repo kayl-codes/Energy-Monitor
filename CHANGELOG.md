@@ -95,12 +95,16 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Die Update-Marke (`.update/pending.json`) und die Fehlmarke (`.update/failed.json`)
   halten jetzt auch beschädigt oder festsitzend. Eine unlesbare Update-Marke gilt als „noch nicht
   bestätigt“: Antwortet die neue Fassung, bestätigt der Server sie; sonst bricht der Rückfall ab
-  und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Lässt sich die Marke
-  nach einem Rückfall oder einer Bestätigung nicht löschen, vermerkt der Server sie als erledigt:
-  Vorher startete er endlos neu bzw. nahm die bestätigte Fassung nach drei Starts zurück. Der
-  Lässt sie sich weder löschen noch als erledigt vermerken, entfällt der Neustart nach dem Rückfall und die Seite meldet es, statt in eine Schleife zu laufen. Bleibt sie nach einer Bestätigung liegen, meldet die Seite es und der Wächter versucht nur noch das Löschen. Nur der Wert `true` gilt als „erledigt“. Lässt sich die Fehlmarke nach einem Rückfall nicht schreiben, steht das im Log, und das Release ist nach dem Neustart wieder wählbar. Der Rückfall liest die Marke nur einmal. Felder mit falschem Typ (`repo`, `to`, `tag`) gelangen nicht
-  mehr in die Fehlmarke und stören die Prüfung auf neue Releases nicht; eine unlesbare Fehlmarke
-  steht einmal im Log. Gilt für Updates, die von dieser Fassung aus laufen.
+  und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Bestätigung und
+  Rückfall schreibt der Server jetzt zuerst als `phase` in die Marke und räumt danach auf. Lässt
+  sie sich nicht löschen, startet er nicht mehr endlos neu und nimmt die bestätigte Fassung nicht
+  nach drei Starts zurück, auch nicht nach einem Neustart; die Seite meldet es, und ein neues
+  Update wartet, bis aufgeräumt ist. Ein zurückgenommenes Release bleibt auch dann gesperrt, wenn
+  sich die Fehlmarke nicht schreiben lässt. Lässt sich die Marke weder schreiben noch löschen,
+  entfällt der Neustart nach dem Rückfall. Der Rückfall liest die Marke nur einmal. Felder mit
+  falschem Typ (`repo`, `to`, `tag`) gelangen nicht mehr in die Fehlmarke und stören die Prüfung
+  auf neue Releases nicht; eine unlesbare Fehlmarke steht einmal im Log. Gilt für Updates, die von
+  dieser Fassung aus laufen.
 - Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
   das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
   alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.

@@ -116,7 +116,7 @@ class TempDirTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         # Zustand im Speicher des Moduls darf nicht in den nächsten Test lecken
-        self.addCleanup(updater._STUCK_MARKERS.clear)
+        self.addCleanup(updater._UNRECORDED.clear)
         self.app = os.path.join(self.tmp, "app")
         os.makedirs(os.path.join(self.app, "data"))
         self.put(self.app, program("0.9.0"))
@@ -739,8 +739,7 @@ class RollbackTest(TempDirTest):
 
     def locked_marker(self, writable=True):
         """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben."""
-        real_remove, real_open = os.remove, open
-        self.addCleanup(updater._STUCK_MARKERS.clear)
+        real_remove, real_replace, real_open = os.remove, os.replace, open
 
         def remove(path, *args, **kwargs):
             if os.path.basename(path) == MARKER_FILE:
@@ -752,51 +751,151 @@ class RollbackTest(TempDirTest):
                 raise PermissionError(13, "Permission denied", path)
             return real_open(path, mode, *args, **kwargs)
 
+        def replace(src, dst, *args, **kwargs):
+            if os.path.basename(dst) == MARKER_FILE:
+                raise PermissionError(13, "Permission denied", dst)
+            return real_replace(src, dst, *args, **kwargs)
+
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch("os.remove", remove))
         if not writable:
             stack.enter_context(mock.patch("builtins.open", opener))
+            stack.enter_context(mock.patch("os.replace", replace))
         return stack
 
-    def test_marker_that_cannot_be_removed_is_retired_and_does_not_loop(self):
+    def failed_path(self):
+        return os.path.join(self.app, STATE_DIR, FAILED_FILE)
+
+    def test_marker_that_cannot_be_removed_keeps_the_decision_and_does_not_loop(self):
         self.installed()
         with self.locked_marker(), self.assertLogs(updater.LOG, "WARNING"):
             starts = [startup_guard(self.app) for _ in range(5)]
         self.assertEqual(
             starts, [False, False, True, False, False]
         )  # ein Neustart, dann Ruhe
-        retired = read_json(self.pending())
-        self.assertIs(retired[updater.MARKER_RETIRED], True)
+        marker = read_json(self.pending())
+        self.assertEqual(marker[updater.MARKER_PHASE], updater.PHASE_ROLLED_BACK)
         # die Felder bleiben: Eine ältere Fassung liest die Marke weiter und kennt die Namen
-        self.assertEqual(retired["to"], NEW_TAG)
-        self.assertIn("keep", retired)
+        self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
+        self.assertIn("keep", marker)
         self.assertIn("0.9.0", self.read("energie/about.py"))
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertEqual(failed["tag"], NEW_TAG)
-
-    def test_retired_marker_is_removed_at_the_next_start_when_possible(self):
-        self.installed()
-        with self.locked_marker(), self.assertLogs(updater.LOG, "WARNING"):
-            for _ in range(3):
-                startup_guard(self.app)
-        self.assertFalse(startup_guard(self.app))
+        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
+        self.assertFalse(startup_guard(self.app))  # Hindernis weg: nur noch aufräumen
         self.assertFalse(os.path.lexists(self.pending()))
 
-    def test_marker_that_can_neither_be_removed_nor_retired_does_not_restart(self):
+    def test_rollback_that_cannot_be_recorded_does_not_restart_until_it_can(self):
         self.installed()
+        for _ in range(2):  # die Starts werden noch gezählt
+            startup_guard(self.app)
         with (
             self.locked_marker(writable=False),
             self.assertLogs(updater.LOG, "ERROR") as logs,
         ):
             starts = [startup_guard(self.app) for _ in range(3)]
-        self.assertEqual(
-            starts, [False, False, False]
-        )  # sonst startete jeder Start neu
+        self.assertEqual(starts, [False] * 3)  # sonst startete jeder Start neu
         self.assertTrue(any("bleibt liegen" in r.getMessage() for r in logs.records))
-        self.assertIn(self.pending(), updater._STUCK_MARKERS)  # der Wächter erfährt es
-        self.assertIn(
-            "0.9.0", self.read("energie/about.py")
-        )  # der Rückfall selbst gelang
+        self.assertIn("0.9.0", self.read("energie/about.py"))  # der Rückfall gelang
+        self.assertTrue(startup_guard(self.app))  # wiederholbar, jetzt mit Neustart
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertFalse(os.path.lexists(self.pending()))
+
+    def test_rollback_restarts_when_only_the_decision_cannot_be_written(self):
+        self.installed()
+        for _ in range(2):
+            startup_guard(self.app)
+        with (
+            mock.patch.object(
+                updater, "_write_decision", side_effect=OSError(28, "Platte voll")
+            ),
+            self.assertLogs(updater.LOG, "ERROR"),
+        ):
+            self.assertTrue(startup_guard(self.app))  # die Marke ließ sich löschen
+        self.assertFalse(os.path.lexists(self.pending()))
+        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
+
+    def test_repeated_rollback_keeps_the_note_about_leftovers(self):
+        self.installed()
+        marker = updater.read_marker(self.app)
+        with (
+            mock.patch.object(updater, "restore", side_effect=[["extra"], []]),
+            self.assertLogs(updater.LOG, "ERROR"),
+        ):
+            with self.locked_marker(writable=False):
+                self.assertFalse(updater.rollback(self.app, "erster Lauf", marker))
+            self.assertTrue(updater.rollback(self.app, "zweiter Lauf", marker))
+        reason = read_json(self.failed_path())["reason"]
+        self.assertIn("erster Lauf", reason)
+        self.assertIn("extra", reason)
+
+    def test_confirmed_cleanup_keeps_what_an_open_way_back_needs(self):
+        self.installed()
+        swap = os.path.join(self.app, STATE_DIR, updater.SWAP_FILE)
+        write_json(swap, {updater.SWAP_STATE: updater.SWAP_RESTORING})
+        write_json(self.failed_path(), {"tag": NEW_TAG, "incomplete": True})
+        updater._clean_up(self.app, {"phase": updater.PHASE_CONFIRMED})
+        self.assertTrue(os.path.isfile(swap))
+        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
+        self.assertFalse(os.path.lexists(self.pending()))
+
+    def test_failure_marker_with_a_repo_blocks_a_marker_without_one(self):
+        failed = {"tag": NEW_TAG, "repo": "a/b"}
+        self.assertTrue(updater._blocks(failed, NEW_TAG, None))
+        self.assertTrue(updater._blocks(failed, NEW_TAG, "A/B"))
+        self.assertFalse(updater._blocks(failed, NEW_TAG, "a/c"))
+
+    def test_decision_is_written_in_place_when_no_new_file_can_be_created(self):
+        self.installed()
+        with mock.patch.object(
+            updater, "write_json", side_effect=PermissionError(13, "denied")
+        ):
+            updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
+        self.assertEqual(read_json(self.pending()), {"phase": "confirmed"})
+
+    def test_decision_is_not_written_in_place_after_another_error(self):
+        self.installed()
+        before = read_json(self.pending())
+        with (
+            mock.patch.object(
+                updater, "write_json", side_effect=OSError(28, "Platte voll")
+            ),
+            self.assertRaises(OSError),
+        ):
+            updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
+        self.assertEqual(read_json(self.pending()), before)
+
+    def test_rolled_back_marker_goes_only_once_the_release_is_blocked(self):
+        self.installed()
+        marker = {**read_json(self.pending()), "phase": "rolled_back", "reason": "x"}
+        write_json(self.pending(), marker)
+        with (
+            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
+            self.assertLogs(updater.LOG, "WARNING"),
+        ):
+            self.assertFalse(startup_guard(self.app))
+        self.assertTrue(
+            os.path.lexists(self.pending())
+        )  # sie sperrt das Release selbst
+        self.assertFalse(startup_guard(self.app))
+        self.assertFalse(os.path.lexists(self.pending()))
+        failed = read_json(self.failed_path())
+        self.assertEqual((failed["tag"], failed["reason"]), (NEW_TAG, "x"))
+
+    def test_cleanup_of_a_rollback_replaces_a_stale_failure_marker(self):
+        self.installed()
+        repo = "kayl-codes/a"
+        marker = {**read_json(self.pending()), "repo": repo, "phase": "rolled_back"}
+        for stale in (
+            {"tag": NEW_TAG, "repo": repo, "incomplete": True},
+            {"tag": NEW_TAG, "repo": "kayl-codes/b"},
+            {"tag": "v0.0.1", "repo": repo},
+        ):
+            with self.subTest(stale=stale):
+                write_json(self.pending(), marker)
+                write_json(self.failed_path(), stale)
+                startup_guard(self.app)
+                failed = read_json(self.failed_path())
+                self.assertEqual((failed["tag"], failed["repo"]), (NEW_TAG, repo))
+                self.assertNotIn("incomplete", failed)
 
     def test_rollback_log_line_has_no_line_breaks_from_the_marker(self):
         self.installed()
@@ -813,56 +912,16 @@ class RollbackTest(TempDirTest):
         self.assertNotIn("\n", lines[0])
         self.assertIn("v1 FAKE entry", lines[0])
 
-    def test_unreadable_marker_that_cannot_be_removed_is_not_replaced_by_a_retired_one(
-        self,
-    ):
+    def test_only_the_known_phases_count_as_decided(self):
         self.installed()
-        with open(self.pending(), "w", encoding="utf-8") as fh:
-            fh.write("{")
-        with self.locked_marker(), self.assertRaises(OSError):
-            updater._drop_marker(os.path.join(self.app, STATE_DIR))
-        with open(self.pending(), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "{", "kein Vermerk ohne die geschützten Namen")
-
-    def test_marker_that_vanishes_while_it_is_being_retired_counts_as_removed(self):
-        self.installed()
-        real_remove = os.remove
-
-        def vanish(path, *args, **kwargs):
-            if os.path.basename(path) == MARKER_FILE:
-                real_remove(
-                    path
-                )  # die Marke verschwindet, das Löschen meldet trotzdem Fehler
-                raise PermissionError(13, "Permission denied", path)
-            return real_remove(path, *args, **kwargs)
-
-        with mock.patch("os.remove", vanish), self.assertLogs(updater.LOG, "WARNING"):
-            updater._drop_marker(os.path.join(self.app, STATE_DIR))
-        self.assertFalse(os.path.lexists(self.pending()))
-
-    def test_retired_counts_only_when_it_is_exactly_true(self):
-        self.installed()
-        for value in ("false", "yes", 1, [True]):
+        state = os.path.join(self.app, STATE_DIR)
+        for value in ("Confirmed", "pending", True, ["confirmed"], None):
             with self.subTest(value=value):
                 write_json(
-                    self.pending(),
-                    {**read_json(self.pending()), updater.MARKER_RETIRED: value},
+                    self.pending(), {**read_json(self.pending()), "phase": value}
                 )
                 self.assertIsNotNone(updater.read_marker(self.app))
-                self.assertTrue(
-                    updater._marker_pending(os.path.join(self.app, STATE_DIR))
-                )
-
-    def test_stuck_marker_is_found_again_after_a_restart(self):
-        self.installed()
-        with self.locked_marker(writable=False), self.assertLogs(updater.LOG, "ERROR"):
-            for _ in range(3):  # der dritte Start nimmt zurück
-                self.assertFalse(startup_guard(self.app))
-            self.assertIn(self.pending(), updater._STUCK_MARKERS)
-            for _ in range(2):  # Neustart von Hand: der Merker im Speicher ist weg
-                updater._STUCK_MARKERS.clear()
-                self.assertFalse(startup_guard(self.app))
-                self.assertIn(self.pending(), updater._STUCK_MARKERS)
+                self.assertEqual(updater._marker_phase(state), updater.PHASE_PENDING)
 
     def test_marker_fields_of_the_wrong_type_do_not_reach_the_failed_marker(self):
         self.installed()
@@ -949,8 +1008,9 @@ class RollbackTest(TempDirTest):
                     fh.write(content)
                 with self.assertRaisesRegex(UpdateError, "unlesbar"):
                     updater.read_marker(self.app)
-        write_json(self.pending(), {updater.MARKER_RETIRED: True})
-        self.assertIsNone(updater.read_marker(self.app), "erledigt gilt als beendet")
+        for phase in updater.DECIDED:
+            write_json(self.pending(), {updater.MARKER_PHASE: phase})
+            self.assertIsNone(updater.read_marker(self.app), "entschieden ist beendet")
 
 
 class FakeStore:

@@ -968,11 +968,10 @@ class WatcherSwapFailureTest(SwapTestCase):
 
         with mock.patch("os.remove", remove), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
-            self.assertIn("Update bestätigt, aber", self.watcher.warning())
+            self.assertIn("nicht aufräumen", self.watcher.warning())
         self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
         self.assert_program_and_data("0.9.1")
-        self.watcher._rollback_retry_at = 0
-        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.retry_clean_up()
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
         self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
 
@@ -998,7 +997,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.watcher.tick()
         for failed in (
             {"tag": "v0.0.1", "reason": "alt", "incomplete": True},
-            {"tag": NEW_TAG, "reason": "alt"},
+            {"tag": NEW_TAG, "repo": "someone/else"},
         ):
             with self.subTest(failed=failed):
                 with open(
@@ -1010,7 +1009,7 @@ class WatcherSwapFailureTest(SwapTestCase):
                 with open(
                     os.path.join(self.state, MARKER_FILE), "w", encoding="utf-8"
                 ) as fh:  # nächster Durchlauf: wieder unbestätigt
-                    json.dump({"to": NEW_TAG, "attempts": 0}, fh)
+                    json.dump({"to": NEW_TAG, "repo": "a/b", "attempts": 0}, fh)
         self.assert_program_and_data("0.9.1")
 
     def test_an_unreadable_swap_state_is_dropped_on_confirmation(self):
@@ -1033,41 +1032,26 @@ class WatcherSwapFailureTest(SwapTestCase):
 
         with mock.patch("os.remove", remove), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
-            self.assertIn("Update bestätigt, aber", self.watcher.warning())
+            self.assertIn("nicht aufräumen", self.watcher.warning())
         self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
-        self.watcher._rollback_retry_at = 0
-        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.retry_clean_up()
         self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
         self.assertIsNone(self.watcher.warning())
         self.assert_program_and_data("0.9.1")
 
+    def retry_clean_up(self):
+        """Wartezeit vorbei, keine Release-Prüfung: nur das Aufräumen läuft."""
+        self.watcher._cleanup_at = 0
+        self.watcher._last_run = float("inf")
+        self.assertIsNone(self.watcher.tick())
+
     def test_confirmation_removes_the_update_marker_last(self):
         self.watcher.tick()
-        real_remove = os.remove
-
-        def remove(path):
-            if os.path.basename(path) == MARKER_FILE:
-                raise denied(path)
-            return real_remove(path)
-
-        real_open = open
-
-        def no_write(
-            path, mode="r", *args, **kwargs
-        ):  # auch der Vermerk „erledigt“ scheitert
-            if os.path.basename(str(path)) == MARKER_FILE and "w" in mode:
-                raise denied(path)
-            return real_open(path, mode, *args, **kwargs)
-
-        with (
-            mock.patch("os.remove", remove),
-            mock.patch("builtins.open", no_write),
-            self.assertLogs("energie", "WARNING"),
-        ):
+        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
         self.assertTrue(os.path.exists(os.path.join(self.state, MARKER_FILE)))
-        self.watcher._rollback_retry_at = 0
+        self.watcher._cleanup_at = 0
         self.assertEqual(self.watcher.tick(), "confirmed")  # ohne Tauschmarke
         self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
         self.assert_program_and_data("0.9.1")
@@ -1103,12 +1087,8 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assert_program_and_data("0.9.1")  # nichts zurückgespielt, nichts gelöscht
 
     def locked_marker(self, writable=True):
-        """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben.
-        Grenze: Gepatcht sind `os.remove` und `open(..., "w")`, nicht `os.replace`; ein Update über
-        eine solche Marke (`install`) scheitert in der Wirklichkeit schon am Schreiben der neuen.
-        """
-        real_remove, real_open = os.remove, open
-        self.addCleanup(updater._STUCK_MARKERS.clear)
+        """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben."""
+        real_remove, real_replace, real_open = os.remove, os.replace, open
 
         def remove(path, *args, **kwargs):
             if os.path.basename(path) == MARKER_FILE:
@@ -1120,57 +1100,68 @@ class WatcherSwapFailureTest(SwapTestCase):
                 raise denied(path)
             return real_open(path, mode, *args, **kwargs)
 
+        def replace(src, dst, *args, **kwargs):
+            if os.path.basename(dst) == MARKER_FILE:
+                raise denied(dst)
+            return real_replace(src, dst, *args, **kwargs)
+
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch("os.remove", remove))
         if not writable:
             stack.enter_context(mock.patch("builtins.open", opener))
+            stack.enter_context(mock.patch("os.replace", replace))
         return stack
 
-    def test_confirmation_retires_a_marker_that_cannot_be_removed(self):
+    def marker(self):
+        return read_json(os.path.join(self.state, MARKER_FILE))
+
+    def test_confirmation_is_recorded_when_the_marker_cannot_be_removed(self):
         self.watcher.tick()
-        with self.locked_marker():
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
-            marker = read_json(os.path.join(self.state, MARKER_FILE))
-            self.assertIs(marker[updater.MARKER_RETIRED], True)
+            self.assertEqual(self.marker()["phase"], "confirmed")
             self.assertFalse(self.watcher.status()["pending"])
-            self.assertIsNone(self.watcher.tick(), "kein zweites Bestätigen")
+            self.assertIn("nicht aufräumen", self.watcher.warning())
+            self.watcher._last_run = float("inf")
+            with self.assertNoLogs("energie", "WARNING"):  # Wartezeit
+                self.assertIsNone(self.watcher.tick(), "kein zweites Bestätigen")
             # Der dritte Start darf die bestätigte Fassung nicht zurücknehmen
             self.assertEqual([startup_guard(self.app) for _ in range(4)], [False] * 4)
+        self.retry_clean_up()
+        self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+        self.assertIsNone(self.watcher.warning())
         self.assert_program_and_data("0.9.1")
 
-    def test_confirmed_version_with_an_undeletable_marker_is_shown_and_retried(self):
+    def test_untouchable_marker_after_confirmation_is_shown_and_retried(self):
         self.watcher.tick()
         with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
-            self.assertIn("Update bestätigt, aber", self.watcher.warning())
-            self.assertEqual(self.watcher.tick(), "confirmed")  # kein Fehler je Takt
-        self.watcher._rollback_retry_at = 0
+            self.assertIn("nicht aufräumen", self.watcher.warning())
+            with self.assertNoLogs("energie", "WARNING"):  # kein Versuch je Takt
+                self.assertEqual(self.watcher.tick(), "confirmed")
+        self.watcher._cleanup_at = 0
         self.assertEqual(self.watcher.tick(), "confirmed")
         self.assertIsNone(self.watcher.warning())
         self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
         self.assert_program_and_data("0.9.1")
 
-    def test_stuck_warning_goes_away_when_the_marker_is_removed(self):
+    def test_confirmation_never_writes_into_an_unreadable_marker(self):
         self.watcher.tick()
-        with self.locked_marker(writable=False), self.assertLogs("energie", "ERROR"):
-            self.healthy = False
-            for _ in range(updater.HEALTH_FAILURES):
-                self.watcher.tick()
-        self.assertIn("Rückfall gelungen", self.watcher.warning())
-        os.remove(os.path.join(self.state, MARKER_FILE))  # von Hand
-        self.watcher._last_run = float("inf")
-        self.watcher.tick()
-        self.assertNotIn("Rückfall gelungen", self.watcher.warning() or "")
+        self.damage_marker()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        with open(os.path.join(self.state, MARKER_FILE), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{", "kein Vermerk ohne die geschützten Namen")
 
-    def test_rollback_after_an_open_confirmation_shows_the_rollback_warning(self):
+    def test_rollback_after_an_untouchable_confirmation_shows_a_warning(self):
         self.watcher.tick()
         with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
-            self.watcher.tick()  # bestätigt, Marke bleibt
+            self.watcher.tick()  # bestätigt, Marke bleibt unverändert
             self.healthy = False
-            self.watcher._rollback_retry_at = 0
+            self.watcher._cleanup_at = 0
             for _ in range(updater.HEALTH_FAILURES):
                 self.watcher.tick()
-            self.assertIn("Rückfall gelungen", self.watcher.warning())
+            self.assertIn("Neustart entfällt", self.watcher.warning())
 
     def test_unfinished_rollback_is_found_even_if_the_marker_target_is_no_text(self):
         os.makedirs(self.state, exist_ok=True)
@@ -1182,9 +1173,7 @@ class WatcherSwapFailureTest(SwapTestCase):
 
     def test_incomplete_counts_only_when_it_is_exactly_true(self):
         os.makedirs(self.state, exist_ok=True)
-        write_json(
-            os.path.join(self.state, MARKER_FILE), {"from": "0.9.0", "to": NEW_TAG}
-        )
+        self.damage_marker()  # ohne Tag zählt allein der Vermerk „incomplete“
         for value in ("yes", 1, [1]):
             with self.subTest(value=value):
                 write_json(
@@ -1196,88 +1185,114 @@ class WatcherSwapFailureTest(SwapTestCase):
     def test_error_without_text_still_shows_a_warning(self):
         self.watcher.tick()
         with (
-            self.locked_marker(writable=False),
-            mock.patch.object(updater, "_drop_marker", side_effect=OSError()),
+            mock.patch.object(updater, "_clean_up", side_effect=OSError()),
             self.assertLogs("energie", "WARNING"),
         ):
             self.watcher.tick()
         self.assertIn("OSError", self.watcher.warning())
 
-    def test_open_marker_warning_goes_away_when_the_marker_is_removed(self):
+    def test_cleanup_warning_goes_away_when_the_marker_is_removed_by_hand(self):
         self.watcher.tick()
-        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             self.watcher.tick()
-        self.assertIn("Update bestätigt, aber", self.watcher.warning())
-        os.remove(os.path.join(self.state, MARKER_FILE))  # von Hand
+        self.assertIn("nicht aufräumen", self.watcher.warning())
+        os.remove(os.path.join(self.state, MARKER_FILE))
         self.watcher._last_run = float("inf")  # keine Prüfung anstoßen
         self.watcher.tick()
         self.assertIsNone(self.watcher.warning())
 
-    def test_watcher_does_not_roll_back_a_retired_marker(self):
+    def test_watcher_does_not_roll_back_a_confirmed_marker(self):
         self.watcher.tick()
-        with self.locked_marker():
-            self.assertEqual(
-                self.watcher.tick(), "confirmed"
-            )  # Marke erledigt vermerkt
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
         self.healthy = False
-        self.watcher._unhealthy = updater.HEALTH_FAILURES - 1
-        self.assertIsNone(self.watcher._confirm_or_roll_back_locked())
+        self.watcher._last_run = float("inf")
+        for _ in range(updater.HEALTH_FAILURES + 1):
+            self.watcher.tick()
         self.assertEqual(len(self.restarts), 1)
         self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
         self.assert_program_and_data("0.9.1")
 
-    def test_watcher_rollback_retires_a_marker_that_cannot_be_removed(self):
+    def test_watcher_rollback_is_recorded_when_the_marker_cannot_be_removed(self):
         self.watcher.tick()
         self.healthy = False
         with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             results = [self.watcher.tick() for _ in range(updater.HEALTH_FAILURES)]
         self.assertEqual(results[-1], "rolled_back")
         self.assertEqual(len(self.restarts), 2)  # Installation, Rückfall
+        self.assertEqual(self.marker()["phase"], "rolled_back")
         self.assertFalse(self.watcher.status()["pending"])
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.watcher.tick()
         self.assertEqual(len(self.restarts), 2, "kein zweiter Rückfall")
-        failed = read_json(os.path.join(self.state, FAILED_FILE))
-        self.assertEqual(failed["tag"], NEW_TAG)
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
 
-    def test_watcher_does_not_restart_when_the_marker_stays_open(self):
+    def test_rolled_back_marker_blocks_the_release_without_a_failure_marker(self):
         self.watcher.tick()
         self.healthy = False
         with (
-            self.locked_marker(writable=False),
-            self.assertLogs("energie", "ERROR"),
+            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
+            self.assertLogs("energie", "WARNING"),
         ):
+            for _ in range(updater.HEALTH_FAILURES):
+                self.watcher.tick()
+            self.watcher._cleanup_at = 0
+            self.watcher._last_run = float("-inf")  # nächste Release-Prüfung
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG], "nicht erneut eingespielt")
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+        self.assertIn("nicht aufräumen", self.watcher.warning())
+
+    def test_watcher_does_not_restart_when_the_rollback_cannot_be_recorded(self):
+        self.watcher.tick()
+        self.healthy = False
+        with self.locked_marker(writable=False), self.assertLogs("energie", "ERROR"):
             results = [self.watcher.tick() for _ in range(updater.HEALTH_FAILURES)]
             self.assertEqual(results[-1], "rollback_failed")
             self.assertEqual(
                 len(self.restarts), 1, "ein Neustart träfe die Marke wieder"
             )
-            self.assertIn("lässt sich nicht löschen", self.watcher.warning())
+            self.assertIn("Neustart entfällt", self.watcher.warning())
             self.assertNotIn("nicht möglich", self.watcher.warning())
             # Die Platte hat die alte Fassung: gesund oder nicht, es wird nichts bestätigt
             self.healthy = True
             self.watcher._rollback_retry_at = 0
-            with self.assertLogs("energie", "WARNING"):
-                self.assertEqual(self.watcher.tick(), "rollback_failed")
-            failed = read_json(os.path.join(self.state, FAILED_FILE))
-            self.assertEqual(failed["tag"], NEW_TAG, "das Release bleibt gesperrt")
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
         self.watcher._rollback_retry_at = 0
         self.assertEqual(self.watcher.tick(), "rolled_back")  # Sperre aufgehoben
         self.assertEqual(len(self.restarts), 2)
         self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
-        self.assertNotIn("lässt sich nicht löschen", self.watcher.warning())
-        failed = read_json(os.path.join(self.state, FAILED_FILE))
-        self.assertEqual(failed["tag"], NEW_TAG)
+        self.assertNotIn("Neustart entfällt", self.watcher.warning() or "")
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+
+    def test_unrecorded_rollback_is_not_confirmed_without_a_failure_marker(self):
+        self.watcher.tick()
+        self.healthy = False
+        with (
+            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
+            self.locked_marker(writable=False),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            for _ in range(updater.HEALTH_FAILURES):
+                self.watcher.tick()
+            self.healthy = True
+            self.watcher._rollback_retry_at = 0
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(len(self.restarts), 1)
 
     def test_marker_left_by_the_start_guard_is_not_confirmed_by_the_watcher(self):
         self.watcher.tick()
+        for _ in range(2):  # die Starts werden noch gezählt
+            startup_guard(self.app)
         with self.locked_marker(writable=False), self.assertLogs("energie", "ERROR"):
-            for _ in range(3):
-                self.assertFalse(startup_guard(self.app))
+            self.assertFalse(startup_guard(self.app))
         self.assertIn("0.9.0", self.read("energie/about.py"))
         self.healthy = True  # das neue Programm im Speicher antwortet
-        self.watcher._rollback_retry_at = 0
-        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
+        with self.locked_marker(writable=False), self.assertLogs("energie", "ERROR"):
             self.assertEqual(self.watcher.tick(), "rollback_failed")
         failed = read_json(os.path.join(self.state, FAILED_FILE))
         self.assertEqual(failed["tag"], NEW_TAG, "keine Bestätigung, Sperre bleibt")
@@ -1285,14 +1300,132 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertEqual(self.watcher.tick(), "rolled_back")
         self.assertEqual(len(self.restarts), 2)
 
-    def test_new_install_forgets_a_marker_that_was_stuck_before(self):
+    def fail_start_rollback_on_a_full_disk(self):
+        """Dritter Start: Rückfall gelingt, aber weder Fehlmarke noch Entscheidung sind schreibbar."""
+        for _ in range(2):
+            startup_guard(self.app)
+        full = OSError(28, "Platte voll")
+        with (
+            mock.patch.object(updater, "mark_failed", side_effect=full),
+            mock.patch.object(updater, "_write_decision", side_effect=full),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertFalse(startup_guard(self.app))
+
+    def test_start_rollback_that_left_no_trace_is_not_confirmed_by_the_watcher(self):
+        self.watcher.tick()
+        self.fail_start_rollback_on_a_full_disk()
+        self.assertIn("Neustart entfällt", self.watcher.warning())
+        self.healthy = True  # das neue Programm im Speicher antwortet
+        self.assertEqual(self.watcher.tick(), "rolled_back")  # Platz wieder da
+        self.assertEqual(len(self.restarts), 2)
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assertNotIn("Neustart entfällt", self.watcher.warning() or "")
+
+    def test_removing_the_marker_by_hand_catches_up_on_the_restart(self):
+        self.watcher.tick()
+        self.fail_start_rollback_on_a_full_disk()
+        os.remove(os.path.join(self.state, MARKER_FILE))
+        with (
+            self.watcher._lock
+        ):  # eine Installation läuft: nicht dazwischen neu starten
+            self.assertEqual(self.watcher.tick(), "busy")
+        self.assertEqual(len(self.restarts), 1)
+        self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(len(self.restarts), 2)
+        self.watcher._last_run = float("inf")
+        self.watcher.tick()
+        self.assertEqual(len(self.restarts), 2, "nur ein Neustart")
+
+    def test_stuck_marker_stops_the_download_so_no_block_gets_lost(self):
+        self.watcher.tick()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.watcher.tick()
+            with self.assertRaisesRegex(UpdateError, "nicht aufräumen"):
+                self.watcher._install("a/b", None, "v0.9.2", 0)
+        self.assertEqual(self.download_calls, [NEW_TAG], "nichts geladen")
+
+    def test_next_update_removes_a_decided_marker_before_the_swap(self):
+        self.watcher.tick()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.watcher.tick()
         path = os.path.join(self.state, MARKER_FILE)
-        updater._STUCK_MARKERS[path] = "alt"
-        self.addCleanup(updater._STUCK_MARKERS.clear)
-        self.watcher.tick()  # kein Marker da: das Update läuft und schreibt eine neue Marke
-        self.assertTrue(os.path.lexists(path))
-        self.assertNotIn(path, updater._STUCK_MARKERS)
-        self.assertEqual(self.watcher.tick(), "confirmed")
+        seen = []
+        real_swap = updater.swap
+
+        def swap(*args):
+            seen.append(os.path.lexists(path))
+            return real_swap(*args)
+
+        with mock.patch.object(updater, "swap", swap):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assertEqual(seen, [False])
+        self.assert_program_and_data("0.9.2")
+
+    def test_next_update_stops_while_the_decided_marker_stays(self):
+        self.watcher.tick()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.watcher.tick()
+            with self.assertRaisesRegex(UpdateError, "nicht aufräumen") as stop:
+                install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        # kein InstallError: Der sperrte das unschuldige neue Release
+        self.assertNotIsInstance(stop.exception, updater.InstallError)
+        self.assert_program_and_data("0.9.1")
+
+    def test_next_update_blocks_a_rolled_back_release_before_the_swap(self):
+        self.watcher.tick()
+        updater.restore(self.app, self.state)
+        write_json(
+            os.path.join(self.state, MARKER_FILE),
+            {"to": NEW_TAG, "phase": "rolled_back"},
+        )
+        with (
+            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
+            self.assertRaisesRegex(UpdateError, "nicht aufräumen"),
+        ):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data()
+        install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+        self.assert_program_and_data("0.9.2")
+
+    def test_cleanup_waits_while_an_installation_holds_the_lock(self):
+        self.watcher.tick()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
+            self.watcher.tick()
+        self.watcher._cleanup_at = 0
+        self.watcher._last_run = float("inf")
+        with self.watcher._lock:
+            self.watcher.tick()
+        self.assertTrue(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+        self.watcher.tick()
+        self.assertFalse(os.path.lexists(os.path.join(self.state, MARKER_FILE)))
+
+    def test_rolled_back_marker_of_another_repo_blocks_nothing(self):
+        os.makedirs(self.state, exist_ok=True)
+        write_json(
+            os.path.join(self.state, MARKER_FILE),
+            {"to": NEW_TAG, "repo": "someone/else", "phase": "rolled_back"},
+        )
+        with (
+            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(UpdateError, "nicht aufräumen"),
+        ):
+            self.watcher.tick()
+        # ausgewählt, aber nicht geladen: erst muss die fremde Sperre gesichert sein
+        self.assertEqual(self.watcher.state["latest"], NEW_TAG)
+        self.assertEqual(self.download_calls, [])
+
+    def test_confirmed_marker_next_to_a_finished_swap_restores_nothing(self):
+        self.watcher.tick()  # Tauschmarke „done“, Backup mit der alten Fassung
+        write_json(os.path.join(self.state, MARKER_FILE), {"phase": "confirmed"})
+        updater._settle_backup(self.app, self.state, ())
+        self.assert_program_and_data("0.9.1")
 
     def test_unreadable_marker_with_an_incomplete_failure_marker_is_not_confirmed(self):
         self.put(
@@ -1302,7 +1435,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.damage_marker()
         self.assertTrue(self.watcher._rollback_unfinished(self.state))
 
-    def test_way_back_runs_with_a_retired_marker_lying_around(self):
+    def test_way_back_runs_with_a_confirmed_marker_lying_around(self):
         clock = mock.Mock(return_value=1000.0)
         with (
             mock.patch.object(updater.time, "monotonic", clock),
@@ -1311,12 +1444,14 @@ class WatcherSwapFailureTest(SwapTestCase):
         ):
             self.watcher.tick()
             self.assertEqual(self.watcher.tick(), "rollback_failed")
-        write_json(
-            os.path.join(self.state, MARKER_FILE), {updater.MARKER_RETIRED: True}
-        )
+        write_json(os.path.join(self.state, MARKER_FILE), {"phase": "confirmed"})
         clock.return_value = 1000.0 + updater.ROLLBACK_RETRY_S + 1
-        with mock.patch.object(updater.time, "monotonic", clock):
+        with (
+            mock.patch.object(updater.time, "monotonic", clock),
+            self.locked_marker(),
+        ):
             self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(self.marker()["phase"], "confirmed")
         self.assert_program_and_data()
 
     def test_hand_edited_failure_marker_does_not_stop_the_way_back(self):
@@ -1334,13 +1469,6 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertNotIn("repo", failed)
         self.assertIn("extra", failed["reason"])
         self.assertNotIn("incomplete", failed)
-
-    def test_retired_marker_does_not_block_the_next_update(self):
-        self.watcher.tick()
-        with self.locked_marker():
-            self.watcher.tick()
-        install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
-        self.assert_program_and_data("0.9.2")
 
     def test_a_rollback_error_that_leaves_the_program_whole_does_not_block_confirmation(
         self,

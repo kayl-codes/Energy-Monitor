@@ -375,15 +375,11 @@ EN = {
         "Update marker damaged: protected paths unreadable"
     ),
     "Update-Marke unlesbar": "Update marker unreadable",
-    "Update-Marke unlesbar und nicht löschbar": (
-        "Update marker unreadable and cannot be removed"
+    "Die Update-Marke ließ sich nicht aufräumen, bitte .update/pending.json prüfen ({})": (
+        "The update marker could not be cleaned up, please check .update/pending.json ({})"
     ),
-    "Update bestätigt, aber das Aufräumen der Update-Marken scheiterte, bitte .update/pending.json prüfen oder von Hand löschen ({})": (
-        "Update confirmed, but cleaning up the update markers failed, please check or "
-        "delete .update/pending.json by hand ({})"
-    ),
-    "Rückfall gelungen, aber die Update-Marke lässt sich nicht löschen: {}": (
-        "Rollback done, but the update marker cannot be removed: {}"
+    "Rückfall nicht vermerkt, der Neustart entfällt, bitte .update/pending.json prüfen": (
+        "Rollback not recorded, the restart is skipped, please check .update/pending.json"
     ),
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
