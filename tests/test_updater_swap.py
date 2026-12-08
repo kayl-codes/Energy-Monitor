@@ -1047,12 +1047,11 @@ class WatcherSwapFailureTest(SwapTestCase):
 
     def test_confirmation_removes_the_update_marker_last(self):
         self.watcher.tick()
-        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
         self.assertFalse(os.path.exists(os.path.join(self.state, SWAP_FILE)))
-        self.assertTrue(os.path.exists(os.path.join(self.state, MARKER_FILE)))
-        self.watcher._cleanup_at = 0
-        self.assertEqual(self.watcher.tick(), "confirmed")  # ohne Tauschmarke
+        self.assertEqual(self.marker()["phase"], "confirmed")
+        self.retry_clean_up()
         self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
         self.assert_program_and_data("0.9.1")
 
@@ -1132,9 +1131,10 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.assertIsNone(self.watcher.warning())
         self.assert_program_and_data("0.9.1")
 
-    def test_untouchable_marker_after_confirmation_is_shown_and_retried(self):
+    def test_unreadable_undeletable_marker_is_shown_and_retried(self):
         self.watcher.tick()
-        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
+        self.damage_marker()
+        with self.locked_marker(), self.assertLogs("energie", "WARNING"):
             self.assertEqual(self.watcher.tick(), "confirmed")
             self.assertIn("nicht aufräumen", self.watcher.warning())
             with self.assertNoLogs("energie", "WARNING"):  # kein Versuch je Takt
@@ -1392,6 +1392,157 @@ class WatcherSwapFailureTest(SwapTestCase):
             read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
         )
         self.assert_program_and_data("0.9.2")
+
+    def abort_rollback(self, at):
+        """Der Prozess endet mitten im Rückfall: `at` ist die Stelle, die nicht mehr läuft."""
+        self.watcher.tick()
+        marker = {**updater.read_marker(self.app), "attempts": 2}
+        write_json(os.path.join(self.state, MARKER_FILE), marker)
+        with (
+            mock.patch.object(updater, at, side_effect=SystemExit),
+            self.assertRaises(SystemExit),
+        ):
+            updater.rollback(self.app, "Grund eins", marker)
+        self.assertEqual(self.marker()["phase"], "rolling_back")
+        self.assertEqual(self.marker()["attempts"], 0)
+
+    def assert_rollback_finished(self):
+        self.assertIsNone(self.marker())
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertEqual((failed["tag"], failed["reason"]), (NEW_TAG, "Grund eins"))
+        self.assert_program_and_data()
+
+    def test_abort_after_the_way_back_is_not_confirmed_by_the_watcher(self):
+        self.abort_rollback("_try_mark_failed")
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assert_rollback_finished()
+
+    def test_abort_before_the_way_back_is_resumed_at_the_next_start(self):
+        self.abort_rollback("restore")
+        self.assert_program_and_data("0.9.1")
+        with self.assertLogs("energie", "ERROR"):
+            self.assertTrue(startup_guard(self.app))  # ohne Fehlstarts zu zählen
+        self.assert_rollback_finished()
+
+    def test_a_begun_rollback_blocks_its_release_without_a_failure_marker(self):
+        self.put(
+            self.state,
+            {MARKER_FILE: json.dumps({"to": NEW_TAG, "phase": "rolling_back"})},
+        )
+        self.watcher.run()
+        self.assertEqual(self.download_calls, [])
+
+    def test_rollback_runs_although_its_start_cannot_be_noted(self):
+        self.watcher.tick()
+        marker = updater.read_marker(self.app)
+        write = updater._write_decision
+
+        def first_write_fails(app_dir, decided):
+            if decided["phase"] == "rolling_back":
+                raise OSError(28, "Platte voll")
+            write(app_dir, decided)
+
+        with (
+            mock.patch.object(updater, "_write_decision", first_write_fails),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertTrue(updater.rollback(self.app, "Grund eins", marker))
+        self.assert_rollback_finished()
+
+    def test_without_a_backup_no_begun_rollback_is_noted(self):
+        self.watcher.tick()
+        shutil.rmtree(os.path.join(self.state, "backup"))
+        marker = updater.read_marker(self.app)
+        with self.assertRaisesRegex(UpdateError, "Keine gesicherte Fassung"):
+            updater.rollback(self.app, "Grund eins", marker)
+        self.assertNotIn("phase", self.marker())
+
+    def test_confirmation_that_cannot_be_noted_removes_nothing(self):
+        self.watcher.tick()
+        # fremdes Release: sperrt weiter, verhindert die Bestätigung aber nicht
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
+        self.watcher._rollback_error = "kaputt"
+        with self.locked_marker(writable=False):
+            with self.assertLogs("energie", "WARNING"):
+                self.assertEqual(self.watcher.tick(), "waiting")
+            with self.assertNoLogs("energie", "WARNING"):  # nur einmal im Log
+                self.assertEqual(self.watcher.tick(), "waiting")
+        for name in (MARKER_FILE, SWAP_FILE, FAILED_FILE):
+            self.assertTrue(os.path.exists(os.path.join(self.state, name)), name)
+        self.assertIn("nicht löschen", self.watcher.warning())
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        for name in (MARKER_FILE, SWAP_FILE, FAILED_FILE):
+            self.assertFalse(os.path.exists(os.path.join(self.state, name)), name)
+        self.assert_program_and_data("0.9.1")
+
+    def test_health_is_still_checked_while_the_confirmation_is_unsaved(self):
+        self.watcher.tick()
+        with self.locked_marker(writable=False), self.assertLogs("energie", "WARNING"):
+            self.watcher.tick()
+        self.healthy = False
+        self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertIsNone(self.watcher.warning())
+
+    def test_unreadable_marker_drops_a_failure_marker_that_blocks_nothing(self):
+        self.watcher.tick()
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": "v0.0.1"})})
+        self.damage_marker()
+        with self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+
+    def test_a_damaged_keep_list_notes_no_begun_rollback(self):
+        self.watcher.tick()
+        marker = {**updater.read_marker(self.app), "keep": None}
+        write_json(os.path.join(self.state, MARKER_FILE), marker)
+        with self.assertRaises(UpdateError):
+            updater.rollback(self.app, "Grund", marker)
+        self.assertNotIn("phase", self.marker())
+        self.assertEqual(self.watcher.tick(), "confirmed")  # antwortet: bleibt
+
+    def test_an_undeletable_old_failure_marker_does_not_stop_the_installation(self):
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": NEW_TAG})})
+        remove = os.remove
+
+        def locked(path, *args, **kwargs):
+            if os.path.basename(path) == FAILED_FILE:
+                raise denied(path)
+            return remove(path, *args, **kwargs)
+
+        with (
+            mock.patch("os.remove", locked),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            install(self.archive(base.program("0.9.1")), self.app, NEW_TAG)
+        self.assertEqual(self.marker()["to"], NEW_TAG)
+
+    def test_unreadable_marker_keeps_the_failure_marker_when_confirmed(self):
+        self.watcher.tick()
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": NEW_TAG})})
+        self.damage_marker()
+        with self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertIsNone(self.marker())
+        self.assertEqual(
+            read_json(os.path.join(self.state, FAILED_FILE))["tag"], NEW_TAG
+        )
+
+    def test_incomplete_failure_marker_without_a_readable_tag_is_not_confirmed(self):
+        self.watcher.tick()
+        self.put(self.state, {FAILED_FILE: json.dumps({"tag": 7, "incomplete": True})})
+        self.assertTrue(self.watcher._rollback_unfinished(self.state))
+
+    def test_installing_a_failed_release_again_starts_with_a_clean_slate(self):
+        for failed in (
+            {"tag": NEW_TAG, "reason": "alt"},
+            {"tag": "v0.0.1", "reason": "alt", "incomplete": True},
+        ):
+            with self.subTest(failed=failed):
+                self.put(self.state, {FAILED_FILE: json.dumps(failed)})
+                install(self.archive(base.program("0.9.1")), self.app, NEW_TAG)
+                self.assertIsNone(read_json(os.path.join(self.state, FAILED_FILE)))
+                self.assertEqual(self.watcher.tick(), "confirmed")
 
     def test_cleanup_waits_while_an_installation_holds_the_lock(self):
         self.watcher.tick()

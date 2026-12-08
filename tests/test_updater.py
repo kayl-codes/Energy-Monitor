@@ -827,6 +827,17 @@ class RollbackTest(TempDirTest):
         self.assertIn("erster Lauf", reason)
         self.assertIn("extra", reason)
 
+    def test_reason_from_the_failure_marker_cannot_forge_log_lines(self):
+        self.installed()
+        marker = updater.read_marker(self.app)
+        write_json(self.failed_path(), {"tag": NEW_TAG, "reason": "a\r\nFAKE entry"})
+        with self.assertLogs(updater.LOG, "ERROR") as logs:
+            updater.rollback(self.app, "Test", marker)
+        line = logs.records[-1].getMessage()
+        self.assertIn("FAKE entry", line)
+        self.assertNotIn("\n", line)
+        self.assertNotIn("\r", line)
+
     def test_confirmed_cleanup_keeps_what_an_open_way_back_needs(self):
         self.installed()
         swap = os.path.join(self.app, STATE_DIR, updater.SWAP_FILE)
@@ -843,22 +854,14 @@ class RollbackTest(TempDirTest):
         self.assertTrue(updater._blocks(failed, NEW_TAG, "A/B"))
         self.assertFalse(updater._blocks(failed, NEW_TAG, "a/c"))
 
-    def test_decision_is_written_in_place_when_no_new_file_can_be_created(self):
-        self.installed()
-        with mock.patch.object(
-            updater, "write_json", side_effect=PermissionError(13, "denied")
-        ):
-            updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
-        self.assertEqual(read_json(self.pending()), {"phase": "confirmed"})
-
-    def test_decision_is_not_written_in_place_after_another_error(self):
+    def test_a_decision_that_cannot_be_written_leaves_the_marker_untouched(self):
         self.installed()
         before = read_json(self.pending())
         with (
             mock.patch.object(
-                updater, "write_json", side_effect=OSError(28, "Platte voll")
+                updater, "write_json", side_effect=PermissionError(13, "denied")
             ),
-            self.assertRaises(OSError),
+            self.assertRaises(PermissionError),
         ):
             updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
         self.assertEqual(read_json(self.pending()), before)

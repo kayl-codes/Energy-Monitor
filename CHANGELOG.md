@@ -96,7 +96,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   halten jetzt auch beschädigt oder festsitzend. Eine unlesbare Update-Marke gilt als „noch nicht
   bestätigt“: Antwortet die neue Fassung, bestätigt der Server sie; sonst bricht der Rückfall ab
   und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Bestätigung und
-  Rückfall schreibt der Server jetzt zuerst als `phase` in die Marke und räumt danach auf. Lässt
+  Rückfall schreibt der Server jetzt zuerst als `phase` in die Marke und räumt danach auf. Auch der
+  Beginn eines Rückfalls steht dort: Bricht er ab (Stromausfall), setzt der nächste Start oder der
+  Wächter ihn fort, statt die halb oder ganz zurückgespielte Fassung zu bestätigen. Lässt sich eine
+  Bestätigung nicht schreiben, bleibt alles liegen und wird später wiederholt. Ein erneut
+  eingespieltes Release wird nicht mehr wegen seiner alten Fehlmarke sofort zurückgenommen. Lässt
   sie sich nicht löschen, startet er nicht mehr endlos neu und nimmt die bestätigte Fassung nicht
   nach drei Starts zurück, auch nicht nach einem Neustart; die Seite meldet es, und ein neues
   Update wartet, bis aufgeräumt ist. Ein zurückgenommenes Release bleibt auch dann gesperrt, wenn

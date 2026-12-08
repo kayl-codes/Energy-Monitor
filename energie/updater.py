@@ -71,9 +71,13 @@ SWAP_FILE = "swap.json"  # Plan und Stand des Dateitauschs, Grundlage für Rück
 # Die Entscheidung wird zuerst geschrieben, danach aufgeräumt: So überlebt sie jeden Neustart.
 MARKER_PHASE = "phase"
 PHASE_PENDING = "pending"
+PHASE_ROLLING_BACK = "rolling_back"
 PHASE_CONFIRMED = "confirmed"
 PHASE_ROLLED_BACK = "rolled_back"
+# nur im Speicher: Die Marke war unlesbar, die Fehlmarke bleibt deshalb liegen
+KEEP_FAILED = "keep_failed"
 DECIDED = (PHASE_CONFIRMED, PHASE_ROLLED_BACK)
+LOG_MARKER_KEPT = "Update-Marke bleibt vorerst liegen: %s"
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall des Wächters
 APP_FILE = "app.py"  # Startdatei: ohne sie ist das Programm nicht intakt
 
@@ -890,6 +894,24 @@ def restore(app_dir, state_dir, keep=()):
     return leftovers
 
 
+def _drop_old_failure(app_dir, tag):
+    """Nach einem gelungenen Tausch eine überholte Fehlmarke entfernen.
+
+    Sonst nähme der Wächter die neue Fassung ohne Gesundheitsprüfung zurück, wenn die Marke
+    dasselbe Release nennt (erneut installiert) oder noch „incomplete“ sagt. Die Sperre eines
+    anderen Release bleibt.
+    """
+    failed = read_failed(app_dir) or {}
+    if failed.get("incomplete") is not True and failed.get("tag") != tag:
+        return
+    try:
+        os.remove(_state_path(app_dir, FAILED_FILE))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        LOG.warning("Alte Fehlmarke ließ sich nicht entfernen: %s", exc)
+
+
 def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()):
     """Archiv prüfen und einspielen; schreibt die Marke für den Start der neuen Fassung.
 
@@ -918,6 +940,7 @@ def install(archive, app_dir, tag, cancelled=None, repo=None, lock=None, keep=()
             swap(app_dir, tree, state_dir, keep)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    _drop_old_failure(app_dir, tag)
     marker_path = os.path.join(state_dir, MARKER_FILE)
     marker = {"from": VERSION, "to": tag, "attempts": 0, "keep": sorted(keep)}
     if repo:
@@ -995,7 +1018,10 @@ def read_marker(app_dir):
 
 
 def _marker_phase(state_dir):
-    """None ohne Update-Marke, sonst PHASE_*. Auch eine unlesbare Marke ist offen."""
+    """None ohne Update-Marke, sonst PHASE_*.
+
+    Offen (`PHASE_PENDING`) sind auch eine unlesbare Marke und ein begonnener Rückfall.
+    """
     path = os.path.join(state_dir, MARKER_FILE)
     if not os.path.lexists(path):
         return None
@@ -1017,16 +1043,17 @@ def _decided(marker, phase, **extra):
 
 
 def _write_decision(app_dir, decided):
-    """Entscheidung in die Update-Marke schreiben. OSError, wenn das nicht geht."""
-    path = _state_path(app_dir, MARKER_FILE)
-    try:
-        write_json(path, decided)
-    except PermissionError:
-        # Der Ordner erlaubt keine neue Datei: direkt in die vorhandene schreiben. Nur dann, denn
-        # bei anderen Fehlern (Platte voll) bliebe die Marke abgeschnitten zurück
-        text = json.dumps(decided)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
+    """Entscheidung in die Update-Marke schreiben. OSError, wenn das nicht geht.
+
+    Nur über `write_json`: Direkt in die Marke zu schreiben könnte sie abgeschnitten zurücklassen.
+    """
+    write_json(_state_path(app_dir, MARKER_FILE), decided)
+
+
+def _still_blocks(app_dir):
+    """Sperrt die Fehlmarke ein Release, das neuer als die laufende Version ist?"""
+    key = version_key((read_failed(app_dir) or {}).get("tag"))
+    return key is not None and key > version_key(VERSION)
 
 
 def _clean_up(app_dir, decided):
@@ -1039,7 +1066,10 @@ def _clean_up(app_dir, decided):
     if decided[MARKER_PHASE] == PHASE_CONFIRMED:
         # ein offener Rückweg braucht Tauschmarke und Fehlmarke noch
         if _swap_state(state_dir) != SWAP_RESTORING:
-            for path in (_swap_path(state_dir), _state_path(app_dir, FAILED_FILE)):
+            done = [_swap_path(state_dir)]
+            if not (decided.get(KEEP_FAILED) and _still_blocks(app_dir)):
+                done.append(_state_path(app_dir, FAILED_FILE))
+            for path in done:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(path)
     else:
@@ -1056,6 +1086,10 @@ def _blocks(failed, tag, repo):
     return failed.get("tag") == tag and (
         repo is None or _same_repo(failed.get("repo"), repo)
     )
+
+
+def _unsaved_text(detail):
+    return f"Bestätigung des Updates nicht gespeichert, bitte Speicherplatz und Rechte prüfen und .update/pending.json nicht löschen ({detail})"
 
 
 def _cleanup_text(detail):
@@ -1141,6 +1175,11 @@ def _marker_keep(marker):
     return tuple(keep)
 
 
+def _one_line(text):
+    """Für Logzeilen: Texte aus Zustandsdateien ohne Zeilenumbrüche (keine gefälschten Einträge)."""
+    return str(text).replace("\r", " ").replace("\n", " ")
+
+
 def rollback(app_dir, reason, marker):
     """Alte Fassung wiederherstellen, das Release als gescheitert merken, Marke beenden.
 
@@ -1150,7 +1189,19 @@ def rollback(app_dir, reason, marker):
     dann darf ein Neustart folgen, sonst nähme der nächste Start die Fassung erneut zurück.
     """
     state_dir = os.path.join(app_dir, STATE_DIR)
-    if leftovers := restore(app_dir, state_dir, _marker_keep(marker)):
+    # vor dem Vermerk prüfen: Ohne die geschützten Namen gibt es keinen Rückfall
+    keep = _marker_keep(marker)
+    # Fortsetzung eines abgebrochenen Rückfalls: Der erste Grund gilt
+    if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:
+        reason = str(marker.get("reason") or reason)
+    elif os.path.isdir(os.path.join(state_dir, BACKUP_DIR)):  # sonst kein Rückfall
+        # Absicht zuerst: Ein Abbruch mitten im Rückfall darf nie als Erfolg gelten
+        try:
+            intent = _decided(marker, PHASE_ROLLING_BACK, reason=reason)
+            _write_decision(app_dir, intent)
+        except OSError:
+            LOG.exception("Beginn des Rückfalls nicht in der Update-Marke vermerkt")
+    if leftovers := restore(app_dir, state_dir, keep):
         names = ", ".join(leftovers[:5])
         reason = f"{reason}; Reste der neuen Fassung bleiben liegen: {names}"
     tag, repo = _marker_target(marker)
@@ -1171,14 +1222,12 @@ def rollback(app_dir, reason, marker):
         _clean_up(app_dir, decided)
         recorded = True
     except OSError as exc:
-        LOG.warning("Update-Marke bleibt vorerst liegen: %s", exc)
+        LOG.warning(LOG_MARKER_KEPT, exc)
     if recorded:
         _UNRECORDED.discard(app_dir)
     else:
         _UNRECORDED.add(app_dir)
-    # `tag` stammt aus der Marke (Datei): keine Zeilenumbrüche ins Log lassen
-    shown = tag.replace("\r", " ").replace("\n", " ")
-    LOG.error("Update auf %s zurückgenommen: %s", shown, reason)
+    LOG.error("Update auf %s zurückgenommen: %s", _one_line(tag), _one_line(reason))
     return recorded
 
 
@@ -1192,6 +1241,22 @@ def _next_attempt(marker):
         )
         previous = 0
     return max(previous, 0) + 1
+
+
+def _rollback_due(path, marker):
+    """Zählt den Start einer unbestätigten Fassung; True, wenn jetzt zurückgenommen werden muss."""
+    if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:  # begonnen und nicht fertig
+        return True
+    marker["attempts"] = _next_attempt(marker)
+    if marker["attempts"] > MAX_START_ATTEMPTS:
+        return True
+    try:
+        write_json(path, marker)
+    except OSError:
+        LOG.exception(
+            "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts"
+        )
+    return False
 
 
 def startup_guard(app_dir):
@@ -1210,16 +1275,9 @@ def startup_guard(app_dir):
         try:
             _clean_up(app_dir, marker)
         except OSError as exc:
-            LOG.warning("Update-Marke bleibt vorerst liegen: %s", exc)
+            LOG.warning(LOG_MARKER_KEPT, exc)
         return False
-    marker["attempts"] = _next_attempt(marker)
-    if marker["attempts"] <= MAX_START_ATTEMPTS:
-        try:
-            write_json(path, marker)
-        except OSError:
-            LOG.exception(
-                "Startzähler nicht gespeichert, so greift kein Rückfall nach Fehlstarts"
-            )
+    if not _rollback_due(path, marker):
         return False
     try:
         recorded = rollback(app_dir, "Neue Version startete nicht stabil", marker)
@@ -1265,6 +1323,7 @@ class UpdateWatcher:
         # Aufräumen der Update-Marke gescheitert: Fehlertext für die Warnung, nächster Versuch
         self._cleanup_error = None
         self._cleanup_at = 0.0
+        self._unsaved = None  # Fehler beim Speichern der Bestätigung
         self._rollback_half = (
             False  # Rückfall unvollständig: das Programm ist halb alt, halb neu
         )
@@ -1358,6 +1417,8 @@ class UpdateWatcher:
             )
         if self.app_dir in _UNRECORDED:
             return "Rückfall nicht vermerkt, der Neustart entfällt, bitte .update/pending.json prüfen"
+        if self._unsaved is not None:
+            return _unsaved_text(self._unsaved)
         if self._cleanup_error is not None:
             return _cleanup_text(self._cleanup_error)
         failed = read_failed(self.app_dir)
@@ -1393,6 +1454,7 @@ class UpdateWatcher:
         phase = _marker_phase(state_dir)
         if phase == PHASE_PENDING:
             return self._confirm_or_roll_back()
+        self._unsaved = None
         if phase is None:
             self._cleanup_error = None
             if self.app_dir in _UNRECORDED:
@@ -1427,17 +1489,20 @@ class UpdateWatcher:
     def _rollback_unfinished(self, state_dir):
         """True, wenn ein Rückfall begonnen, aber nicht fertig wurde: nicht bestätigen.
 
-        Drei Quellen, weil jede einzeln ausfallen kann: der Merker des Wächters, die Tauschmarke
-        und die Fehlmarke zu genau der offenen Fassung. Letztere heißt: Das Programm ist halb alt
-        (`incomplete`) oder schon zurückgenommen, nur nicht in der Update-Marke vermerkt.
+        Maßgeblich ist die Absicht in der Update-Marke. Die übrigen Quellen gelten, falls sie sich
+        nicht schreiben ließ: der Merker des Wächters, die Tauschmarke und die Fehlmarke zu genau
+        der offenen Fassung. `install` entfernt dafür eine ältere zur selben Fassung.
         """
         if self._rollback_half or self.app_dir in _UNRECORDED:
             return True
         if _swap_state(state_dir) == SWAP_RESTORING:
             return True
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
+        if marker.get(MARKER_PHASE) == PHASE_ROLLING_BACK:
+            return True
         failed = read_failed(self.app_dir) or {}
-        if not marker:  # ohne lesbare Marke ist kein Tag zu vergleichen
+        # ohne lesbare Marke oder lesbaren Tag ist nichts zu vergleichen
+        if not marker or not isinstance(failed.get("tag"), str):
             return failed.get("incomplete") is True
         return _blocks(failed, *_marker_target(marker))
 
@@ -1457,7 +1522,7 @@ class UpdateWatcher:
         try:
             _clean_up(self.app_dir, decided)
         except OSError as exc:
-            LOG.warning("Update-Marke bleibt vorerst liegen: %s", exc)
+            LOG.warning(LOG_MARKER_KEPT, exc)
             self._cleanup_error = str(exc) or type(exc).__name__
             self._cleanup_at = time.monotonic() + ROLLBACK_RETRY_S
         else:
@@ -1487,8 +1552,8 @@ class UpdateWatcher:
                 )
             if self.health():
                 self._unhealthy = 0
-                self._confirm()
-                return "confirmed"
+                return "confirmed" if self._confirm() else "waiting"
+            self._unsaved = None
             self._unhealthy += 1
             if self._unhealthy < HEALTH_FAILURES:
                 return "waiting"
@@ -1611,23 +1676,37 @@ class UpdateWatcher:
         return None
 
     def _confirm(self):
+        """Fassung bestätigen; False, wenn sich das nicht speichern ließ (nächster Takt)."""
+        self._rollback_error = None
+        self._rollback_half = False
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
         if marker:
             decided = _decided(marker, PHASE_CONFIRMED)
             try:
                 _write_decision(self.app_dir, decided)
             except OSError as exc:
-                LOG.warning("Bestätigung nicht in der Update-Marke vermerkt: %s", exc)
+                # ohne Vermerk nichts entfernen: Die Marke ist noch offen, der nächste Takt
+                # prüft die Gesundheit und speichert erneut
+                if self._unsaved is None:
+                    LOG.warning(
+                        "Bestätigung nicht in der Update-Marke vermerkt: %s", exc
+                    )
+                self._unsaved = str(exc) or type(exc).__name__
+                return False
         else:
             # nichts hineinschreiben: Ein Rest ohne die geschützten Namen wäre gefährlich
             LOG.warning(
                 "Update-Marke unlesbar, die Fassung gilt trotzdem als bestätigt"
             )
-            decided = {MARKER_PHASE: PHASE_CONFIRMED}
-        self._rollback_error = None
-        self._rollback_half = False
+            decided = {MARKER_PHASE: PHASE_CONFIRMED, KEEP_FAILED: True}
+        self._unsaved = None
         self._clean_up_marker(decided)
-        LOG.info("Update %s -> %s bestätigt", marker.get("from"), marker.get("to"))
+        LOG.info(
+            "Update %s -> %s bestätigt",
+            _one_line(marker.get("from")),
+            _one_line(marker.get("to")),
+        )
+        return True
 
     def run(self, force=False, snapshot=None):
         """Release suchen und, falls neuer, installieren (Neustart folgt) → Status.
@@ -1711,9 +1790,8 @@ class UpdateWatcher:
         skip = {t for r, t in self._skipped if _same_repo(r, repo)}
         skip.add(skipped_tag(failed, repo))
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
-        if (
-            marker.get(MARKER_PHASE) == PHASE_ROLLED_BACK
-        ):  # Fehlmarke noch nicht geschrieben
+        # begonnener oder fertiger Rückfall, dessen Fehlmarke noch fehlen kann
+        if marker.get(MARKER_PHASE) in (PHASE_ROLLING_BACK, PHASE_ROLLED_BACK):
             tag, marked = _marker_target(marker)
             if _same_repo(marked, repo):
                 skip.add(tag)
