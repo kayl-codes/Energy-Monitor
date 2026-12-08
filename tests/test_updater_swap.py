@@ -1671,6 +1671,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         self.put(self.state, {FAILED_FILE: json.dumps(other)})
         install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
         self.assertEqual(read_json(os.path.join(self.state, FAILED_FILE)), other)
+        self.assert_program_and_data("0.9.1")
 
     def test_rollback_without_a_repo_blocks_the_release_for_every_repo(self):
         self.watcher.tick()
@@ -1739,6 +1740,154 @@ class WatcherSwapFailureTest(SwapTestCase):
         failed = read_json(os.path.join(self.state, FAILED_FILE))
         self.assertEqual((failed["tag"], failed["repo"]), ("v0.0.1", "a/b"))
         self.assertNotIn("incomplete", failed)
+        self.assert_program_and_data("0.9.1")
+
+    def test_a_second_failed_release_keeps_the_first_one_blocked(self):
+        repo = "kayl-codes/Energy-Monitor"
+        updater.mark_failed(self.app, NEW_TAG, "erstes", repo)
+        updater.mark_failed(self.app, "v0.9.2", "zweites", repo)
+        releases = ([base.release(NEW_TAG), base.release("v0.9.2")], "etag-2")
+        with (
+            mock.patch.object(updater, "VERSION", "0.9.0"),
+            mock.patch.object(updater, "fetch_releases", return_value=releases),
+        ):
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [], "keines von beiden erneut")
+
+    def test_earlier_blocks_of_another_repo_do_not_count(self):
+        updater.mark_failed(self.app, NEW_TAG, "erstes", "someone/else")
+        updater.mark_failed(self.app, "v0.0.1", "zweites", "someone/else")
+        with mock.patch.object(updater, "VERSION", "0.9.0"):
+            self.watcher.tick()
+        self.assertEqual(self.download_calls, [NEW_TAG])
+
+    def failed_marker(self):
+        return read_json(os.path.join(self.state, FAILED_FILE))
+
+    def test_marking_the_same_release_again_adds_no_history(self):
+        updater.mark_failed(self.app, NEW_TAG, "erstes", "a/b")
+        updater.mark_failed(self.app, NEW_TAG, "zweites", "a/b")
+        self.assertNotIn("earlier", self.failed_marker())
+
+    def test_history_is_limited_and_drops_the_oldest(self):
+        for number in range(updater.EARLIER_MAX + 2):
+            updater.mark_failed(self.app, f"v1.0.{number}", "x")
+        earlier = self.failed_marker()["earlier"]
+        self.assertEqual(len(earlier), updater.EARLIER_MAX)
+        self.assertEqual(earlier[0], ["v1.0.1", None])
+
+    def test_confirmation_keeps_the_block_of_a_newer_release(self):
+        old = {"tag": "v9.0.0", "reason": "alt", "incomplete": True}
+        self.watcher.tick()
+        write_json(os.path.join(self.state, FAILED_FILE), old)
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        failed = read_json(os.path.join(self.state, FAILED_FILE))
+        self.assertEqual(failed["tag"], "v9.0.0")
+        self.assertNotIn("incomplete", failed)
+
+    def test_confirmation_keeps_a_newer_block_from_the_history(self):
+        self.watcher.tick()
+        updater.mark_failed(self.app, "v9.0.0", "neu")
+        updater.mark_failed(self.app, "v0.0.1", "alt")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        failed = self.failed_marker()
+        self.assertEqual(
+            (failed["tag"], failed["reason"]), ("v9.0.0", updater.EARLIER_REASON)
+        )
+        self.assertNotIn("earlier", failed)
+
+    def test_confirmation_measures_the_blocks_against_the_installed_release(self):
+        with mock.patch.object(updater, "VERSION", "0.9.0"):
+            self.watcher.tick()
+            updater.mark_failed(self.app, "v0.9.1-rc1", "Vorabversion")
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+
+    def test_confirmation_leaves_an_unreadable_failure_marker(self):
+        self.watcher.tick()
+        self.put(self.state, {FAILED_FILE: "{"})
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertTrue(os.path.isfile(os.path.join(self.state, FAILED_FILE)))
+        self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
+
+    def test_confirmation_retries_if_the_failure_marker_cannot_be_read(self):
+        self.watcher.tick()
+        updater.mark_failed(self.app, "v0.0.1", "alt")
+
+        def locked(path, *args, **kwargs):
+            if os.path.basename(path) == FAILED_FILE:
+                raise denied(path)
+            return open(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(updater, "open", locked, create=True),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        self.retry_clean_up()
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+
+    def locked_failure_marker(self):
+        real_write = updater.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == FAILED_FILE:
+                raise denied(path)
+            return real_write(path, data)
+
+        return mock.patch.object(updater, "write_json", write)
+
+    def test_confirmation_retries_if_the_kept_block_cannot_be_written(self):
+        self.watcher.tick()
+        updater.mark_failed(self.app, "v9.0.0", "halb", incomplete=True)
+        with self.locked_failure_marker(), self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+            self.assertIn("nicht aufräumen", self.watcher.warning())
+        self.assertTrue(os.path.isfile(os.path.join(self.state, MARKER_FILE)))
+        self.retry_clean_up()
+        self.assertNotIn("incomplete", self.failed_marker())
+        self.assertFalse(os.path.exists(os.path.join(self.state, MARKER_FILE)))
+
+    def test_a_kept_block_does_not_hide_a_broken_auto_update(self):
+        updater.mark_failed(self.app, "v9.0.0", "alt")
+        self.watcher._errors = updater.ERROR_WARN_AFTER
+        self.watcher.state["error"] = "kein Netz"
+        self.assertIn("kein Netz", self.watcher.warning())
+
+    def test_installing_a_blocked_release_keeps_the_earlier_blocks(self):
+        for tag in ("v9.1.0", "v9.0.0", NEW_TAG):
+            updater.mark_failed(self.app, tag, "x", "a/b")
+        install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
+        failed = self.failed_marker()
+        self.assertEqual((failed["tag"], failed["repo"]), ("v9.0.0", "a/b"))
+        self.assertEqual(failed["earlier"], [["v9.1.0", "a/b"]])
+        self.assert_program_and_data("0.9.1")
+
+    def test_installation_drops_every_block_of_the_installed_release(self):
+        updater.mark_failed(self.app, NEW_TAG, "ohne Repo")
+        updater.mark_failed(self.app, NEW_TAG, "mit Repo", "a/b")
+        install(self.archive(base.program("0.9.1")), self.app, NEW_TAG, repo="a/b")
+        self.assertFalse(os.path.exists(os.path.join(self.state, FAILED_FILE)))
+        self.assert_program_and_data("0.9.1")
+
+    def test_installation_stops_if_the_earlier_blocks_cannot_be_written(self):
+        updater.mark_failed(self.app, "v9.0.0", "x", "a/b")
+        updater.mark_failed(self.app, NEW_TAG, "x", "a/b")
+        archive = self.archive(base.program("0.9.1"))
+        with self.locked_failure_marker(), self.assertRaises(updater.UpdateError):
+            install(archive, self.app, NEW_TAG, repo="a/b")
+        self.assert_program_and_data("0.9.0")
+
+    def test_damaged_history_entries_are_ignored(self):
+        damaged = {"tag": 5, "earlier": [1, ["v0.9.1"], [2, "a/b"], ["v0.9.3", 7]]}
+        self.assertEqual(updater._earlier(damaged), [("v0.9.3", None)])
+        self.assertEqual(updater._earlier({"earlier": "v0.9.1"}), [])
+
+    def test_a_damaged_target_does_not_hide_the_old_version(self):
+        marker = {"from": "0.9.0", "to": 5}
+        self.assertTrue(updater._old_version_is_back(self.app, marker))
 
     def test_installation_drops_the_block_of_its_own_repo(self):
         self.put(self.state, {FAILED_FILE: json.dumps({"tag": NEW_TAG, "repo": "a/b"})})

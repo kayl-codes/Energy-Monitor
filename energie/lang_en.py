@@ -422,6 +422,7 @@ EN = {
         "Rollback not possible, the old version is no longer complete, restore it by hand: {}"
     ),
     "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
+    "früher gescheitert": "failed earlier",
     "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
     "Das Backup fehlt und das Programm ist unvollständig": (
         "The backup is missing and the program is incomplete"
