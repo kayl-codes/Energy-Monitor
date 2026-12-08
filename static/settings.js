@@ -84,6 +84,7 @@ export class Settings {
     this.isAdmin = user.role === "admin";
     this.account = new AccountTab(user);
     this.getPeriod = getPeriod;
+    this.proxyTurn = 0; // zählt Laden und Speichern: nur die jüngste Antwort setzt den Schalter
     this.data = null;
     this.src = null;
     this.dialog = $("settings");
@@ -101,6 +102,7 @@ export class Settings {
     $("alarm-form").addEventListener("change", () => this.saveAlarm());
     $("export-form").addEventListener("submit", (ev) => this.exportCsv(ev));
     $("system-form").addEventListener("submit", (ev) => this.saveSystem(ev));
+    $("proxy-form").addEventListener("submit", (ev) => this.saveProxy(ev));
     $("backup-form").addEventListener("submit", (ev) => this.saveBackup(ev));
     $("backup-run").addEventListener("click", () => this.runBackup());
     $("server-restart").addEventListener("click", () => void this.restartServer());
@@ -624,13 +626,29 @@ export class Settings {
 
   // ---------------------------------------------------------------- System (Name, Backup)
 
+  // eigener Weg neben showSystem: Das Speichern der anderen Felder lässt den Schalter stehen
+  showProxy(cfg) {
+    if (this.savingProxy) return; // das laufende Speichern zeigt den Stand und gibt frei
+    $("proxy-form").trust_proxy.checked = cfg.trust_proxy;
+    $("proxy-fields").disabled = false;
+    setMsg($("proxy-msg"), "");
+  }
+
   async loadSystem() {
+    // bedienbar erst mit dem Stand des Servers, sonst speicherte ein Klick ein falsches "aus"
+    $("proxy-fields").disabled = true;
+    setMsg($("proxy-msg"), "");
+    const turn = ++this.proxyTurn;
     try {
-      this.showSystem(await api("/api/system"));
+      const cfg = await api("/api/system");
+      this.showSystem(cfg);
+      if (turn === this.proxyTurn) this.showProxy(cfg);
       this.showBackup(await api("/api/backup"));
       this.showUpdate(await api("/api/update"));
     } catch (err) {
       setMsg($("system-msg"), err.message, true);
+      // der gesperrte Schalter braucht seine eigene Erklärung
+      if ($("proxy-fields").disabled) setMsg($("proxy-msg"), err.message, true);
     }
   }
 
@@ -703,6 +721,27 @@ export class Settings {
       ? `Antwortet im Netz mit ${cfg.address}.`
       : "mDNS läuft nicht (Port 5353 belegt oder keine Netzwerkkarte).";
     setMsg($("system-msg"), note, !cfg.running);
+  }
+
+  async saveProxy(ev) {
+    ev.preventDefault();
+    const box = $("proxy-form").trust_proxy;
+    const fields = $("proxy-fields");
+    this.savingProxy = true;
+    fields.disabled = true;
+    setMsg($("proxy-msg"), "");
+    try {
+      // immer den angezeigten Wert senden: "Gespeichert." heißt dann, dass genau er gilt
+      const saved = await api("/api/system", { trust_proxy: box.checked });
+      box.checked = saved.trust_proxy;
+      setMsg($("proxy-msg"), "Gespeichert.");
+    } catch (err) {
+      setMsg($("proxy-msg"), err.message, true);
+    } finally {
+      this.savingProxy = false;
+      this.proxyTurn += 1; // vorher begonnenes Laden kennt den neuen Stand nicht
+      fields.disabled = false;
+    }
   }
 
   async saveSystem(ev) {

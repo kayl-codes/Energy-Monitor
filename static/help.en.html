@@ -177,9 +177,10 @@
     <p>After five wrong entries, login from this device is blocked for 5 minutes. Wait and
       try again. Restarting the server also lifts the block.</p>
     <p>If access goes through a proxy on the server (such as <code>tailscale serve</code>), the block
-      hits all devices behind it together. It counts per device with
-      <code>"trust_proxy": true</code> in <code>config.json</code>; read in the README first when that
-      is safe.</p>
+      hits all devices behind it together. It counts per device with the switch under
+      Settings → System → “Login lockout behind a proxy”. Only switch it on if the proxy writes the
+      device address into <code>X-Forwarded-For</code> itself (<code>tailscale serve</code> does),
+      otherwise any device can get around the block.</p>
   </details>
   <details>
     <summary>How do I connect a Shelly or another device?</summary>

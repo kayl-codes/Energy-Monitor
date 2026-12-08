@@ -45,9 +45,15 @@ const systemForm = placeholder({
   holiday_state: Object.create(select),
   language: Object.create(select),
 });
+const proxyBox = { checked: false };
+const proxyFields = { disabled: true };
+const proxyMsg = { textContent: "", classList: { toggle: () => {} } };
 const elements = new Map([
   ["update-form", placeholder({ update_interval: select })],
   ["system-form", systemForm],
+  ["proxy-form", placeholder({ trust_proxy: proxyBox })],
+  ["proxy-fields", proxyFields],
+  ["proxy-msg", proxyMsg],
 ]);
 
 globalThis.document = {
@@ -79,17 +85,36 @@ const serverState = {
   running: false,
 };
 let failNext = false;
+let failPath = "";
+let holdNext = false; // die nächste Antwort erst nach release(), mit dem Stand von jetzt
+let release = null;
 const lockState = () =>
   [systemForm.hostname, systemForm.holiday_state, systemForm.language].map((c) => !!c.disabled);
 let lockedDuring = null;
-globalThis.fetch = async (_path, options) => {
-  lockedDuring ??= lockState();
-  sent.push(JSON.parse(options.body));
-  if (failNext) {
-    failNext = false;
-    return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
+const proxyLocked = [];
+const messageDuring = [];
+globalThis.fetch = async (path, options) => {
+  if (options?.body) {
+    lockedDuring ??= lockState();
+    const body = JSON.parse(options.body);
+    if ("trust_proxy" in body) {
+      proxyLocked.push(proxyFields.disabled);
+      messageDuring.push(proxyMsg.textContent);
+    }
+    sent.push(body);
   }
-  return { ok: true, status: 200, json: async () => serverState };
+  const failed = failNext || path === failPath;
+  failNext = false;
+  let answer = serverState;
+  if (holdNext) {
+    holdNext = false;
+    answer = { ...serverState };
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+  }
+  if (failed) return { ok: false, status: 500, json: async () => ({ error: "kaputt" }) };
+  return { ok: true, status: 200, json: async () => answer };
 };
 
 const { Settings } = await import(settingsUrl);
@@ -139,8 +164,86 @@ const lockedAfterFailure = lockState(); // auch nach einem Fehler wieder frei
 await submit(settings);
 const afterFailure = sent.length - beforeFailure;
 
+// Proxy-Schalter: ohne geladenen Stand gesperrt, gesendet wird immer der angezeigte Wert
+const submitProxy = () => settings.saveProxy({ preventDefault: () => {} });
+const proxy = {};
+proxyFields.disabled = false;
+failNext = true;
+holdNext = true;
+const failing = settings.loadSystem();
+proxy.lockedWhileLoading = proxyFields.disabled; // schon vor der Antwort
+release();
+await failing;
+proxy.lockedAfterFailedLoad = proxyFields.disabled;
+proxy.loadError = proxyMsg.textContent;
+failPath = "/api/backup"; // der Schalter hängt nicht an den übrigen Abfragen
+await settings.loadSystem();
+proxy.lockedWithoutBackup = proxyFields.disabled;
+failPath = "";
+serverState.trust_proxy = true;
+await settings.loadSystem();
+proxy.loaded = [proxyBox.checked, proxyFields.disabled];
+const beforeProxy = sent.length;
+proxyBox.checked = false;
+serverState.trust_proxy = false;
+await submitProxy();
+proxy.afterSave = [proxyMsg.textContent, proxyFields.disabled];
+await submitProxy();
+await settings.loadSystem();
+proxy.messageAfterReload = proxyMsg.textContent;
+// Reiter neu geöffnet, während gespeichert wird: bleibt gesperrt, bis die Antwort da ist
+const pending = submitProxy();
+settings.showProxy({ trust_proxy: true });
+proxy.reopenedWhileSaving = [proxyBox.checked, proxyFields.disabled];
+await pending;
+proxyBox.checked = true; // noch nicht gespeichert
+await submit(settings);
+proxy.keptAfterSystemSave = proxyBox.checked;
+failNext = true;
+await submitProxy();
+proxy.afterFailure = [proxyBox.checked, proxyFields.disabled];
+proxy.saveError = proxyMsg.textContent;
+await submitProxy(); // der Server antwortet mit "aus"
+proxy.followsServer = proxyBox.checked;
+proxy.sent = sent.slice(beforeProxy).filter((body) => "trust_proxy" in body);
+proxy.lockedDuring = proxyLocked.slice();
+proxy.messageDuring = messageDuring.slice();
+
+// verspätete Antworten: ein älteres Laden setzt den Schalter nicht mehr
+serverState.trust_proxy = true;
+holdNext = true;
+const older = settings.loadSystem();
+serverState.trust_proxy = false;
+await settings.loadSystem();
+release();
+await older;
+proxy.afterOlderLoad = proxyBox.checked;
+// und eines von vor dem Ende eines Speicherns auch nicht
+proxyBox.checked = true;
+const saving = submitProxy();
+holdNext = true;
+const late = settings.loadSystem(); // beantwortet mit dem Stand vor dem Speichern
+serverState.trust_proxy = true;
+await saving;
+release();
+await late;
+proxy.afterLoadFromBeforeSave = [proxyBox.checked, proxyFields.disabled];
+// ältere Antwort zuerst: gesperrt bleibt es, bis die jüngste da ist
+holdNext = true;
+const first = settings.loadSystem();
+const releaseFirst = release;
+holdNext = true;
+const second = settings.loadSystem();
+releaseFirst();
+await first;
+proxy.lockedUntilNewest = proxyFields.disabled;
+release();
+await second;
+proxy.openAfterNewest = !proxyFields.disabled;
+
 console.log(
   JSON.stringify({
+    proxy,
     options: select.children.map((o) => [o.tag, o.attrs.value, o.textContent]),
     initial,
     shown,

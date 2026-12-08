@@ -98,6 +98,9 @@ API_PREFIX = "/api/"
 NOT_FOUND = "nicht gefunden"
 DATABASE_ERROR = "Datenbankfehler, Einzelheiten stehen im Server-Log"
 INTERNAL_ERROR = "Interner Fehler, Einzelheiten stehen im Server-Log"
+# ein Name für config.json, Datenbank und Schnittstelle. In der Datenbank ein eigener Schlüssel
+# wie bei der Sprache: eine ältere Version schreibt "system" ohne ihn neu
+TRUST_PROXY = "trust_proxy"
 LICENSE_FILE = os.path.join(BASE_DIR, "LICENSE")
 
 
@@ -141,6 +144,39 @@ def _price_kind(data):
     if kind not in PRICE_KINDS:
         raise ValueError("Preisart muss import oder export sein")
     return kind
+
+
+def _proxy_choice(data):
+    """Der Proxy-Schalter als Datenbank-Eintrag, {} wenn die Anfrage ihn nicht nennt."""
+    if TRUST_PROXY not in data:
+        return {}
+    value = data[TRUST_PROXY]
+    if not isinstance(value, bool):  # "false" als Text darf nie einschalten
+        raise TypeError("Der Proxy-Schalter kann nur an oder aus sein")
+    return {TRUST_PROXY: value}
+
+
+def _stored_trust_proxy(store, configured):
+    """Der Schalter der Oberfläche geht vor; nur ohne ihn gilt config.json."""
+    raw = store.setting(TRUST_PROXY)
+    if raw is None:
+        return configured
+    if raw not in ("true", "false"):
+        # kein Rückfall auf die Datei: sie könnte "ein" sagen, obwohl ausgeschaltet wurde
+        LOG.warning(
+            "Gespeicherter Proxy-Schalter ist unlesbar (%.32r), er gilt als aus; "
+            "im Reiter System neu speichern",
+            raw,
+        )
+        return False
+    enabled = raw == "true"
+    if enabled != configured:
+        LOG.info(
+            "Anmeldesperre je Gerät hinter einem Proxy: %s (Schalter der Einstellungen, "
+            "nicht config.json)",
+            "ein" if enabled else "aus",
+        )
+    return enabled
 
 
 def _times(values, factors):
@@ -205,7 +241,7 @@ class App:
         self.source = cfg["source"]
         self.config = {c["key"]: c for c in cfg["channels"]}
         self.ingest_secret = cfg.get("ingest_secret", "")
-        self.trust_proxy = cfg.get("trust_proxy") is True
+        self.trust_proxy = _stored_trust_proxy(store, cfg.get(TRUST_PROXY) is True)
         energy = self.energy_config()
         collector.configure(energy["sources"], energy["mains_position"])
         collector.set_channel_connector(self.channel_connector())
@@ -707,6 +743,7 @@ class App:
             "holiday_state": stored.get("holiday_state", ""),
             "language": i18n.language(),
             "languages": i18n.LANGUAGES,
+            TRUST_PROXY: self.trust_proxy,
             "address": self.mdns.address if running else None,
             "running": running and self.mdns.hostname == name,
         }
@@ -722,6 +759,7 @@ class App:
             if state and state not in HOLIDAY_STATES:
                 raise ValueError("Unbekanntes Bundesland")
             lang = i18n.clean_language(data.get("language", i18n.language()))
+            proxy = _proxy_choice(data)
             # eigener Schlüssel für die Sprache: eine ältere Version schreibt "system" ohne sie
             # neu und ließe die Wahl sonst verschwinden. Beides in einer Transaktion: scheitert
             # das Speichern, ändern sich weder Datenbank noch Sprache noch mDNS-Name.
@@ -729,9 +767,11 @@ class App:
                 {
                     "system": {"hostname": name, "holiday_state": state},
                     i18n.SETTING_KEY: lang,
+                    **proxy,
                 }
             )
             i18n.set_language(lang)
+            self._apply_proxy_choice(proxy)
             # auch ohne Namenswechsel, solange der Responder keine Adresse hat: ein früher
             # gescheiterter Start (Netz fehlte) wird beim nächsten Speichern neu versucht
             if self.mdns is not None and (
@@ -743,6 +783,16 @@ class App:
                 except Exception:
                     LOG.exception("mDNS-Name konnte nicht auf %s geändert werden", name)
         return self.system_config({})
+
+    def _apply_proxy_choice(self, proxy):
+        """Gilt ab der nächsten Anfrage; ein Wechsel steht im Protokoll."""
+        enabled = proxy.get(TRUST_PROXY, self.trust_proxy)
+        if enabled != self.trust_proxy:
+            self.trust_proxy = enabled
+            LOG.info(
+                "Anmeldesperre je Gerät hinter einem Proxy: %s",
+                "ein" if enabled else "aus",
+            )
 
     def about(self, _qs):
         return about_info({"python": platform.python_version(), "pid": os.getpid()})

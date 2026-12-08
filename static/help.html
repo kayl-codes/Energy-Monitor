@@ -181,9 +181,10 @@
     <p>Nach fünf falschen Eingaben ist die Anmeldung von diesem Gerät 5 Minuten gesperrt. Warten und
       noch einmal versuchen. Ein Neustart des Servers hebt die Sperre ebenfalls auf.</p>
     <p>Läuft der Zugriff über einen Proxy auf dem Server (etwa <code>tailscale serve</code>), trifft
-      die Sperre alle Geräte dahinter gemeinsam. Je Gerät zählt sie mit
-      <code>"trust_proxy": true</code> in <code>config.json</code>; vorher im README lesen, wann das
-      sicher ist.</p>
+      die Sperre alle Geräte dahinter gemeinsam. Je Gerät zählt sie mit dem Schalter unter
+      Einstellungen → System → „Anmeldesperre hinter einem Proxy“. Nur einschalten, wenn der Proxy
+      die Adresse des Geräts selbst in <code>X-Forwarded-For</code> schreibt (<code>tailscale serve</code>
+      tut das), sonst kann jedes Gerät die Sperre umgehen.</p>
   </details>
   <details>
     <summary>Wie binde ich einen Shelly oder ein anderes Gerät an?</summary>
