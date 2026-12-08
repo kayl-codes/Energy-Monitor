@@ -77,7 +77,6 @@ PHASE_ROLLED_BACK = "rolled_back"
 # Feld der Fehlmarke: früher gescheiterte Releases als [Tag, Repo]. Sonst höbe ein zweites
 # gescheitertes Release die Sperre des ersten auf, und beide kämen im Wechsel immer wieder.
 EARLIER_KEY = "earlier"
-EARLIER_MAX = 20
 EARLIER_REASON = "früher gescheitert"
 DECIDED = (PHASE_CONFIRMED, PHASE_ROLLED_BACK)
 LOG_MARKER_KEPT = "Update-Marke bleibt vorerst liegen: %s"
@@ -454,10 +453,30 @@ def _read_plan(state_dir):
     return data if isinstance(data, dict) else {}
 
 
+_UNCHECKABLE_REPORTED = set()
+
+
+def _present(path):
+    """Wie `os.path.lexists`, aber False nur, wenn es den Eintrag sicher nicht gibt.
+
+    Für Statusdateien: Verhindert ein Rechte- oder Plattenfehler schon die Abfrage, gelten sie als
+    vorhanden und unlesbar, nicht als abwesend.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        if path not in _UNCHECKABLE_REPORTED:  # einmal, die Abfrage läuft jeden Takt
+            _UNCHECKABLE_REPORTED.add(path)
+            LOG.warning("Statusdatei nicht prüfbar, bitte Rechte prüfen: %s", exc)
+    return True
+
+
 def _swap_state(state_dir):
     """Stand des letzten Tauschs: None ohne Tauschmarke, "" bei unlesbarer Marke."""
     # auch ein hängender Link ist eine (kaputte) Marke
-    if not os.path.lexists(_swap_path(state_dir)):
+    if not _present(_swap_path(state_dir)):
         return None
     state = _read_plan(state_dir).get(SWAP_STATE)
     return state if isinstance(state, str) else ""  # auch null, Zahl, Liste: ungültig
@@ -878,7 +897,7 @@ def restore(app_dir, state_dir, keep=()):
     if not os.path.isdir(backup):
         raise UpdateError("Keine gesicherte Fassung vorhanden")
     plan = _read_plan(state_dir)
-    if not plan and os.path.lexists(_swap_path(state_dir)):
+    if not plan and _present(_swap_path(state_dir)):
         LOG.warning("Tauschmarke unlesbar, der Rückweg läuft ohne Plan")
     plan.pop(SWAP_OLD_BACK, None)  # gilt nur für den Lauf, der ihn selbst setzt
     _begin_restore(state_dir, plan)
@@ -1082,7 +1101,7 @@ def read_failed(app_dir):
     """
     path = _state_path(app_dir, FAILED_FILE)
     failed = read_json(path)
-    if failed is not None or not os.path.lexists(path):
+    if failed is not None or not _present(path):
         _UNREADABLE_REPORTED.discard(path)
     elif path not in _UNREADABLE_REPORTED:
         _UNREADABLE_REPORTED.add(path)
@@ -1095,7 +1114,7 @@ def read_marker(app_dir):
     path = _state_path(app_dir, MARKER_FILE)
     if marker := read_json(path):
         return None if marker.get(MARKER_PHASE) in DECIDED else marker
-    if os.path.lexists(path):
+    if _present(path):
         raise UpdateError("Update-Marke unlesbar")
     return None
 
@@ -1106,7 +1125,7 @@ def _marker_phase(state_dir):
     Offen (`PHASE_PENDING`) sind auch eine unlesbare Marke und ein begonnener Rückfall.
     """
     path = os.path.join(state_dir, MARKER_FILE)
-    if not os.path.lexists(path):
+    if not _present(path):
         return None
     phase = (read_json(path) or {}).get(MARKER_PHASE)
     return phase if phase in DECIDED else PHASE_PENDING
@@ -1172,7 +1191,7 @@ def _history(before, tag, repo):
     if isinstance(before.get("tag"), str):
         pairs.append(_marker_target(before, "tag"))
     kept = [list(pair) for pair in dict.fromkeys(pairs) if pair != (tag, repo)]
-    return kept[-EARLIER_MAX:]
+    return kept
 
 
 def _newer(tag, base):
@@ -1452,7 +1471,7 @@ def startup_guard(app_dir):
     path = _state_path(app_dir, MARKER_FILE)
     marker = read_json(path)
     if not marker:
-        if os.path.lexists(path):
+        if _present(path):
             LOG.error("Update-Marke unlesbar, kein Rückfall beim Start: %s", path)
         return False
     if marker.get(MARKER_PHASE) in DECIDED:  # nichts zu zählen, nur noch aufräumen
@@ -1481,6 +1500,19 @@ def startup_guard(app_dir):
 
 
 # ---------------------------------------------------------------- Dauerprüfung
+
+
+def _record_confirmation(app_dir, marker):
+    """Bestätigung in die Marke schreiben; OSError oder ValueError, wenn das nicht geht.
+
+    Ohne lesbare Version in `about.py` ist offen, welche Fassung auf der Platte liegt
+    (`_old_version_is_back`): Dann wartet die Bestätigung.
+    """
+    if isinstance(marker.get("from"), str) and _read_version(app_dir) is None:
+        raise ValueError(f"keine Versionsnummer in {_about_path(app_dir)}")
+    decided = _decided(marker, PHASE_CONFIRMED)
+    _write_decision(app_dir, decided)
+    return decided
 
 
 class UpdateWatcher:
@@ -1872,10 +1904,9 @@ class UpdateWatcher:
         self._rollback_half = False
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
         if marker:
-            decided = _decided(marker, PHASE_CONFIRMED)
             try:
-                _write_decision(self.app_dir, decided)
-            except OSError as exc:
+                decided = _record_confirmation(self.app_dir, marker)
+            except (OSError, ValueError) as exc:
                 # ohne Vermerk nichts entfernen: Die Marke ist noch offen, der nächste Takt
                 # prüft die Gesundheit und speichert erneut
                 if self._unsaved is None:
@@ -1982,11 +2013,10 @@ class UpdateWatcher:
         skip.add(skipped_tag(failed, repo))
         skip.update(tag for tag, marked in _earlier(failed) if _same_repo(marked, repo))
         marker = read_json(_state_path(self.app_dir, MARKER_FILE)) or {}
-        # begonnener oder fertiger Rückfall, dessen Fehlmarke noch fehlen kann
-        if marker.get(MARKER_PHASE) in (PHASE_ROLLING_BACK, PHASE_ROLLED_BACK):
-            tag, marked = _marker_target(marker)
-            if _same_repo(marked, repo):
-                skip.add(tag)
+        # die Fassung einer noch liegenden Marke nie erneut holen: Ihre Fehlmarke kann fehlen
+        tag, marked = _marker_target(marker)
+        if _same_repo(marked, repo):
+            skip.add(tag)
         release = pick_release(self._releases, VERSION, cfg.get("rc"), skip=skip)
         self.state["latest"] = release["tag_name"] if release else None
         # Während der Abfrage gespeichert (z. B. Auto-Update ausgeschaltet): nicht mit
@@ -1995,6 +2025,13 @@ class UpdateWatcher:
             self._install(repo, token, release["tag_name"], revision)
 
     def _install(self, repo, token, tag, revision):
+        # auch der manuelle Lauf: Die offene Marke ist der einzige Stand für den Rückfall. Hängt
+        # der Rückfall fest, bleibt ein anderes Release als Weg zur Reparatur.
+        state_dir = os.path.join(self.app_dir, STATE_DIR)
+        if not self._rollback_error and _marker_phase(state_dir) == PHASE_PENDING:
+            raise UpdateError(
+                "Die zuletzt eingespielte Version ist noch nicht bestätigt, vorher wird nicht erneut eingespielt"
+            )
         LOG.info("Update %s -> %s", VERSION, tag)
         _keep_names(
             self.keep

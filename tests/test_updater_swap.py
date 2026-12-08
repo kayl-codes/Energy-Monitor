@@ -1212,7 +1212,9 @@ class WatcherSwapFailureTest(SwapTestCase):
             fh.write(b"\xff\xfe")
         with self.assertLogs("energie", "WARNING"):
             self.assertFalse(startup_guard(self.app))
-            self.assertEqual(self.watcher.tick(), "confirmed")
+            # weder zurücknehmen noch bestätigen, solange offen ist, was auf der Platte liegt
+            self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertNotIn("phase", self.marker())
 
     def test_equal_versions_in_the_marker_are_no_rollback(self):
         self.watcher.tick()
@@ -1769,12 +1771,88 @@ class WatcherSwapFailureTest(SwapTestCase):
         updater.mark_failed(self.app, NEW_TAG, "zweites", "a/b")
         self.assertNotIn("earlier", self.failed_marker())
 
-    def test_history_is_limited_and_drops_the_oldest(self):
-        for number in range(updater.EARLIER_MAX + 2):
+    def test_history_keeps_every_failed_release(self):
+        for number in range(30):
             updater.mark_failed(self.app, f"v1.0.{number}", "x")
         earlier = self.failed_marker()["earlier"]
-        self.assertEqual(len(earlier), updater.EARLIER_MAX)
-        self.assertEqual(earlier[0], ["v1.0.1", None])
+        self.assertEqual(len(earlier), 29)
+        self.assertEqual(earlier[0], ["v1.0.0", None])
+
+    def test_confirmation_waits_while_the_version_cannot_be_read(self):
+        self.watcher.tick()
+        about = os.path.join(self.app, "energie", "about.py")
+        moved = f"{about}.weg"
+        os.replace(about, moved)
+        with self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertIn("about.py", self.watcher.warning())
+        self.assertNotIn("phase", self.marker())
+        os.replace(moved, about)
+        self.assertEqual(self.watcher.tick(), "confirmed")
+
+    def test_a_manual_run_does_not_install_over_an_open_marker(self):
+        self.watcher.tick()
+        shutil.rmtree(os.path.join(self.state, updater.BACKUP_DIR))
+        releases = ([base.release("v9.0.0")], "etag-2")
+        with (
+            mock.patch.object(updater, "fetch_releases", return_value=releases),
+            self.assertRaisesRegex(updater.UpdateError, "noch nicht bestätigt"),
+        ):
+            self.watcher.run(force=True)
+        self.assertEqual(self.download_calls, [NEW_TAG])
+        self.assertEqual(self.marker()["to"], NEW_TAG)
+
+    def test_a_stuck_rollback_leaves_a_manual_repair_but_not_the_same_release(self):
+        self.watcher.tick()
+        shutil.rmtree(os.path.join(self.state, updater.BACKUP_DIR))
+        self.watcher._rollback_error = "steckt fest"
+        releases = ([base.release(NEW_TAG), base.release("v9.0.0")], "etag-2")
+        with (
+            mock.patch.object(updater, "VERSION", "0.9.0"),
+            mock.patch.object(updater, "fetch_releases", return_value=releases),
+        ):
+            self.watcher.run(force=True)
+        self.assertEqual(self.download_calls, [NEW_TAG, "v9.0.0"])
+
+    def test_the_release_of_an_open_marker_is_not_fetched_again(self):
+        self.watcher.tick()
+        self.watcher._rollback_error = "steckt fest"
+        with mock.patch.object(updater, "VERSION", "0.9.0"):
+            self.watcher.run(force=True)
+        self.assertEqual(self.download_calls, [NEW_TAG])
+
+    def test_a_marker_without_the_old_version_needs_no_version_line(self):
+        self.watcher.tick()
+        write_json(os.path.join(self.state, MARKER_FILE), {"to": NEW_TAG})
+        os.remove(os.path.join(self.app, "energie", "about.py"))
+        self.assertEqual(self.watcher.tick(), "confirmed")
+
+    def test_only_a_missing_entry_counts_as_absent(self):
+        path = os.path.join(self.state, "irgendwas")
+        self.assertFalse(updater._present(path))
+        with (
+            mock.patch.object(updater.os, "lstat", side_effect=denied(path)),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.assertTrue(updater._present(path))
+
+    def test_a_marker_that_cannot_be_checked_does_not_count_as_absent(self):
+        self.watcher.tick()
+        real_lstat, real_lexists = os.lstat, os.path.lexists
+
+        def lstat(path, *args, **kwargs):
+            if os.path.basename(path) == MARKER_FILE:
+                raise denied(path)
+            return real_lstat(path, *args, **kwargs)
+
+        def lexists(path):  # was `os.path.lexists` bei diesem Fehler meldet
+            return os.path.basename(path) != MARKER_FILE and real_lexists(path)
+
+        with (
+            mock.patch.object(updater.os, "lstat", lstat),
+            mock.patch.object(updater.os.path, "lexists", lexists),
+        ):
+            self.assertTrue(self.watcher.status()["pending"])
 
     def test_confirmation_keeps_the_block_of_a_newer_release(self):
         old = {"tag": "v9.0.0", "reason": "alt", "incomplete": True}

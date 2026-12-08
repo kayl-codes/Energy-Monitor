@@ -423,6 +423,10 @@ EN = {
     ),
     "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
     "früher gescheitert": "failed earlier",
+    "keine Versionsnummer in {}": "no version number in {}",
+    "Die zuletzt eingespielte Version ist noch nicht bestätigt, vorher wird nicht erneut eingespielt": (
+        "The last installed version is not confirmed yet; nothing is installed again before that"
+    ),
     "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
     "Das Backup fehlt und das Programm ist unvollständig": (
         "The backup is missing and the program is incomplete"

@@ -105,7 +105,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   eingespieltes Release wird nicht mehr wegen seiner alten Fehlmarke sofort zurückgenommen.
   Scheitert ein zweites Release, bleibt das erste gesperrt (vorher kamen beide im Wechsel wieder),
   und die Bestätigung einer Fassung hebt die Sperre eines neueren Release nicht mehr auf (die
-  Meldung dazu bleibt sichtbar). Lässt
+  Meldung dazu bleibt sichtbar). Solange eine Fassung unbestätigt ist, spielt auch „Jetzt prüfen“
+  nichts Neues ein; ohne lesbare Versionsnummer wird nicht bestätigt, und eine Statusdatei, die
+  sich nicht prüfen lässt, gilt nicht mehr als nicht vorhanden. Lässt
   sie sich nicht löschen, startet er nicht mehr endlos neu und nimmt die bestätigte Fassung nicht
   nach drei Starts zurück, auch nicht nach einem Neustart; die Seite meldet es, und ein neues
   Update wartet, bis aufgeräumt ist. Ein zurückgenommenes Release bleibt auch dann gesperrt, wenn
