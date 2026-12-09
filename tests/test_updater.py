@@ -1779,6 +1779,32 @@ class WatcherTest(TempDirTest):
         with self.assertRaises(ValueError):
             fresh.save({"enabled": True, "repo": "a/b"})
 
+    def test_manual_run_over_http_rolls_back_a_swap_that_fails_midway(self):
+        """Der Dateitausch bricht mitten im Programmordner ab: Die Anfrage bekommt den Fehler,
+        das alte Programm liegt wieder da, die Daten bleiben, und es folgt kein Neustart."""
+        self.put(self.app, {"data/energie.db": "EIGENE DB"})
+        real_move = updater._move
+        calls = []
+
+        def failing_move(src, dst):
+            calls.append(src)
+            if len(calls) == 3:  # mitten im Tausch
+                raise OSError("Platte voll")
+            return real_move(src, dst)
+
+        with (
+            mock.patch("energie.updater._move", failing_move),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            status, body = self.post_update_run()
+        self.assertEqual(status, 200)
+        self.assertIn("Platte voll", body["error"])
+        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.read("data/energie.db"), "EIGENE DB")
+        self.assertEqual(self.restarts, [])
+        self.assertFalse(self.watcher.status()["pending"])
+        self.assertEqual(body["failed"]["tag"], NEW_TAG)
+
     def test_app_reports_update_warning(self):
         updater.mark_failed(self.app, NEW_TAG, "kaputt")
         app = SimpleNamespace(mdns_watchdog=None, updater=self.watcher)
