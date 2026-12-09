@@ -8,7 +8,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from energie.connectors import CATEGORIES, type_infos
+from energie.connectors import CATEGORIES, MASK, type_infos
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
@@ -35,6 +35,7 @@ class AccountAndConnectorsPageTest(unittest.TestCase):
                 f"{STATIC.as_uri()}/",
                 json.dumps(type_infos()),
                 json.dumps(CATEGORIES),
+                MASK,
             ],
             capture_output=True,
             encoding="utf-8",
@@ -42,8 +43,15 @@ class AccountAndConnectorsPageTest(unittest.TestCase):
             check=False,
         )
         if result.returncode != 0:
-            raise AssertionError(result.stderr)
-        cls.checks = json.loads(result.stdout)["checks"]
+            raise AssertionError(
+                f"Harness mit Code {result.returncode}: {result.stderr[:500]} {result.stdout[:500]}"
+            )
+        try:
+            cls.checks = json.loads(result.stdout)["checks"]
+        except (ValueError, KeyError) as exc:
+            raise AssertionError(
+                f"Harness ohne lesbares JSON: {result.stdout[:500]}"
+            ) from exc
 
     def test_the_harness_ran_every_scenario(self):
         # Ohne diese Grenze ließe ein Harness, der nichts ausführt, den Test grün

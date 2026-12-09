@@ -6,12 +6,16 @@
 // Aufruf: node account_connectors_page.mjs <static-URL mit / am Ende> <JSON: Konnektor-Typen> <JSON: Kategorien>
 // Kein Browser, keine Pakete.
 
-const [staticUrl, typesJson, categoriesJson] = process.argv.slice(2);
+const [staticUrl, typesJson, categoriesJson, MASK] = process.argv.slice(2);
 const TYPES = JSON.parse(typesJson);
 const CATEGORIES = JSON.parse(categoriesJson);
 
 const results = [];
-const check = (name, got, want) => results.push({ name, got: got ?? null, want });
+// undefined bleibt als eigener Wert sichtbar: Ein Tippfehler im Eigenschaftsnamen soll nicht still null werden
+const check = (name, got, want) => results.push({ name, got: got === undefined ? "<undefined>" : got, want });
+
+// Eine unbehandelte Ablehnung beendet Node sonst, bevor das JSON gedruckt ist
+process.on("unhandledRejection", (err) => results.push({ name: "unbehandelte Ablehnung", error: String(err?.stack ?? err) }));
 
 // ---------------------------------------------------------------- DOM
 
@@ -134,7 +138,10 @@ class FakeElement {
   }
 
   dispatch(type, event = {}) {
-    for (const handler of this.listeners[type] ?? []) handler({ preventDefault() {}, ...event });
+    const handlers = this.listeners[type] ?? [];
+    // Ohne Listener täte der Aufruf nichts und eine Negativprüfung bestünde leer
+    if (!handlers.length) throw new Error(`kein Listener für ${type} auf ${this.tagName}`);
+    for (const handler of handlers) handler({ preventDefault() {}, ...event });
   }
 
   scrollIntoView() {
@@ -179,13 +186,16 @@ function namedForm(id, fields) {
 
 function accountPage() {
   const password = ["password", "input", "password"];
+  // Wie in index.html: Das Zurücksetzen-Formular startet verborgen und zeigt sich erst mit fremden Konten
+  const resetForm = namedForm("account-reset", [["account", "select"], password]);
+  resetForm.hidden = true;
   return [
     node("div", { id: "account-who" }),
     node("button", { id: "account-logout" }),
     node("output", { id: "account-logout-msg" }),
     namedForm("account-password", [["old", "input", "password"], ["password", "input", "password"], ["repeat", "input", "password"]]),
     namedForm("account-add", [["account", "input", "text"], ["role", "select"], password]),
-    namedForm("account-reset", [["account", "select"], password]),
+    resetForm,
     namedForm("account-token", [password]),
     node("div", { id: "account-token-value" }),
     node("ul", { id: "account-users" }),
@@ -233,7 +243,9 @@ globalThis.fetch = (path, opts = {}) => {
   const key = `${method} ${path}`;
   if (handlers[key]) return Promise.resolve(handlers[key](body));
   if (key === "GET /api/connectors") return Promise.resolve(connectorsReply());
-  return Promise.resolve(response({}));
+  // Eine Anfrage ohne Antwort-Festlegung ist ein Fehler des Tests, sonst bestehen Prüfungen wie „sendet nichts“ leer
+  results.push({ name: `unerwartete Anfrage ${key}`, got: key, want: "festgelegte Antwort" });
+  return Promise.resolve(response({}, 500));
 };
 
 const timers = [];
@@ -289,6 +301,7 @@ await scenario("Konto: Benutzer lädt keine Kontenliste", async () => {
   await tab.load();
   check("Konto: Benutzer ruft keine Kontenliste ab", requests.map((r) => r.path), []);
   check("Konto: Benutzer sieht keine Konten", $("account-users").children.length, 0);
+  check("Konto: Zurücksetzen bleibt für Benutzer verborgen", $("account-reset").hidden, true);
 });
 
 // Admin-Liste: gemeinsamer Aufbau für die folgenden Prüfungen
@@ -309,6 +322,15 @@ await scenario("Konto: Admin-Liste mit gesperrtem eigenem Konto", async () => {
   check("Konto: Rolle je Konto vorausgewählt", rows.map((r) => r.querySelector("select").value), ["admin", "user"]);
   check("Konto: Zurücksetzen wählt nur fremde Konten", $("account-reset").account.children.map((o) => o.value), ["Anna"]);
   check("Konto: Zurücksetzen ist sichtbar", $("account-reset").hidden, false);
+});
+
+await scenario("Konto: Zurücksetzen bleibt verborgen, wenn kein fremdes Konto existiert", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => usersReply([ADMIN]);
+  const tab = new AccountTab(ADMIN);
+  await tab.load();
+  check("Konto: allein als Admin bleibt Zurücksetzen verborgen", $("account-reset").hidden, true);
+  check("Konto: allein als Admin hat Zurücksetzen keine Auswahl", $("account-reset").account.children.length, 0);
 });
 
 await scenario("Konto: Rollenwechsel", async () => {
@@ -379,6 +401,7 @@ await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async (
 
 await scenario("Konto: Passwortwechsel", async () => {
   buildPage(accountPage());
+  handlers["POST /api/auth/password"] = () => response({});
   const tab = new AccountTab(USER);
   check("Konto: Benutzer hat keine Admin-Rechte", tab.isAdmin, false);
   const form = $("account-password");
@@ -539,8 +562,9 @@ await scenario("Konnektor: Werte-Liste fügt Zeilen hinzu und entfernt sie", asy
 
 await scenario("Konnektor: Bearbeiten zeigt den gespeicherten Stand", async () => {
   buildPage(connectorsPage());
+  // Geheimnisse liefert die API nur als Maske (MASK), nie den Klartext
   const config = {};
-  for (const f of plainFields()) config[f.key] = `gespeichert-${f.key}`;
+  for (const f of plainFields()) config[f.key] = f.kind === "password" ? MASK : `gespeichert-${f.key}`;
   currentItems = [item({ config })];
   const tab = new ConnectorsTab();
   await tab.load();
@@ -550,6 +574,12 @@ await scenario("Konnektor: Bearbeiten zeigt den gespeicherten Stand", async () =
   check("Konnektor: Bearbeiten zeigt den Namen", form.querySelector("[name=name]").value, "Dach");
   check("Konnektor: Bearbeiten zeigt die gespeicherten Werte", Object.fromEntries(plainFields().map((f) => [f.key, form.querySelector(`[name=${f.key}]`).value])), config);
   check("Konnektor: Bearbeiten behält die Kennung", tab.collect().id, "c1");
+  // Ungeändertes Geheimnis geht als Maske zurück, damit der gespeicherte Wert erhalten bleibt
+  check(
+    "Konnektor: unverändertes Geheimnis wird als Maske gesendet",
+    plainFields().filter((f) => f.kind === "password").map((f) => tab.collect().config[f.key]),
+    plainFields().filter((f) => f.kind === "password").map(() => MASK),
+  );
 });
 
 await scenario("Konnektor: Speichern schließt das Formular und lädt neu", async () => {
@@ -643,13 +673,39 @@ await scenario("Konnektor: Löschen braucht Bestätigung", async () => {
   await tab.remove(dach);
   await settle();
   check("Konnektor: Bestätigung nennt den Namen", confirmTexts.at(-1), "Konnektor „Dach“ löschen?");
-  check("Konnektor: Löschen sendet die Kennung", requests.find((r) => r.path === "/api/connectors/delete"), {
+  check("Konnektor: Löschen sendet die Kennung", requests.filter((r) => r.path === "/api/connectors/delete").at(-1), {
     method: "POST",
     path: "/api/connectors/delete",
     body: { id: "c1" },
   });
   check("Konnektor: Löschen meldet Erfolg", $("conn-msg").textContent, "Gelöscht.");
   check("Konnektor: Löschen schließt das Formular", $("conn-form").hidden, true);
+});
+
+// Netzfehler (Ablehnung, kein HTTP-Fehler) dürfen nicht still als Erfolg enden
+await scenario("Konto: Netzfehler meldet sich statt still zu bestehen", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  await tab.load();
+  handlers["POST /api/auth/users/role"] = () => Promise.reject(new TypeError("Failed to fetch"));
+  const saved = await tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  check("Konto: Netzfehler gilt nicht als Erfolg", saved, false);
+  check("Konto: Netzfehler steht bei der Kontenliste", $("account-users-msg").textContent, "Failed to fetch");
+  check("Konto: Netzfehler ist als Fehler markiert", $("account-users-msg").classList.contains("error"), true);
+});
+
+await scenario("Konnektor: Netzfehler beim Test bleibt sichtbar", async () => {
+  buildPage(connectorsPage());
+  currentItems = [];
+  const tab = new ConnectorsTab();
+  await tab.load();
+  tab.edit(null);
+  handlers["POST /api/connectors/test"] = () => Promise.reject(new TypeError("Failed to fetch"));
+  await tab.test();
+  await settle();
+  check("Konnektor: Netzfehler beim Test steht im Formular", $("conn-form-msg").textContent, "Failed to fetch");
+  check("Konnektor: Netzfehler ist als Fehler markiert", $("conn-form-msg").classList.contains("error"), true);
 });
 
 console.log(JSON.stringify({ checks: results }));
