@@ -80,7 +80,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 
 ## Ablauf: Änderung und Release
 
-1. Branch vom `main`, Pull Request (Vorlage in `.github/`), Prüfpunkte in `.github/review-checklist.md`.
+1. Branch vom `master`, Pull Request (Vorlage in `.github/`), Prüfpunkte in `.github/review-checklist.md`.
 2. Eintrag unter `[Unreleased]` in `CHANGELOG.md`.
 3. Release: `VERSION` in `energie/about.py` erhöhen, GitHub-Release mit passendem Tag
    (`0.9.1` ↔ `v0.9.1`; Vorabversion als „Pre-release“). Passt beides nicht zusammen, lehnt der
