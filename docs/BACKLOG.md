@@ -80,11 +80,7 @@ Geprüft gegen den Code am 02.12.2026.
     der Seite zeigt das unvollständige Programm). Ebenso: Bleibt `energie/` nach einem
     gescheiterten Rückweg im Backup und der Rechner startet vor dem nächsten Versuch neu, kann
     `app.py` es nicht importieren; die Dateien sind dann von Hand zurückzukopieren.
-20. **Auto-Update: mehrere gescheiterte Releases:** `.update/failed.json` merkt nur den zuletzt
-    gescheiterten Tag. Scheitern nacheinander zwei neuere Releases, ist der ältere wieder
-    freigegeben und wird erneut geladen. Eine Liste der Tags braucht ein geändertes Format der
-    Marke, das die alte Version nach einem Rückfall weiter lesen muss (nur ergänzen).
-21. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.
