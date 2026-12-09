@@ -19,6 +19,13 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   `_managed()` in `energie/updater.py`.
 - Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
   verteilt das Update sie auf jede Installation.
+- Zustandsdateien (`.update/pending.json`, `failed.json`, `swap.json` und jede neue): Der Diff
+  geht für jede einzelne durch, was passiert, wenn sie fehlt, unlesbar ist, ein Feld mit falschem
+  Typ trägt (`null`, Text statt Zahl), sich nicht schreiben oder nicht löschen lässt, und wenn der
+  Prozess zwischen zwei Schritten endet (Stromausfall nach dem Tausch, vor dem Vermerk). Der Start
+  bleibt möglich, es gibt keine Endlosschleife aus Neustarts, und eine neue Fassung wird nie
+  bestätigt, solange die alte auf der Platte liegt. Ein zusätzlich abgefangener Fehler gehört nicht
+  in den gemeinsamen `read_json`, ohne alle Aufrufer zu prüfen.
 
 ## Geheimnisse und Eingaben
 
@@ -79,3 +86,9 @@ Aus wiederkehrenden Funden der Bot-Reviews (PR #4), damit sie lokal auffallen:
   behauptete TLS-Proxy-Fall hatte zunächst keinen Test.
 - Zu jedem Test, der einen Fund absichert: Mutantenprobe. Die Quelle kurz so ändern, dass der
   Fehler wieder auftritt, und prüfen, dass der Test rot wird. Erst dann gilt er als wirksam.
+- Jede Zeile eines Fehlerzweigs (`except`, Rückfallwert, Abbruch) braucht eine Assertion, die ohne
+  diese Zeile rot wird. Dass der Zweig durchlaufen wird, genügt nicht (das zeigt nur die
+  Abdeckung); geprüft wird sein Ergebnis: Zustand der Dateien, Rückgabewert, Meldung.
+- Mocks von Dateifunktionen (`os.remove`, `os.replace`, `os.lstat`) greifen nicht überall:
+  `os.path.lexists` läuft unter Windows nativ (Python 3.14 geprüft) und ruft `os.lstat` nicht auf. Der
+  Test patcht dann `os.path.lexists` selbst mit und läuft auf Linux 3.10/3.14 und Windows 3.14.
