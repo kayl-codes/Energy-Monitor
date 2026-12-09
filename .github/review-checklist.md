@@ -26,6 +26,11 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   bleibt möglich, es gibt keine Endlosschleife aus Neustarts, und eine neue Fassung wird nie
   bestätigt, solange die alte auf der Platte liegt. Ein zusätzlich abgefangener Fehler gehört nicht
   in den gemeinsamen `read_json`, ohne alle Aufrufer zu prüfen.
+- Eine Absicht („Rückfall läuft“, „Fassung bestätigt“, „Release gesperrt“) steht in der Datei,
+  nicht nur im Speicher: Sie überlebt einen Neustart zwischen zwei Schritten, und wer sie liest,
+  folgt ihr auch dann, wenn das Aufräumen danach scheiterte. Ein vermerkter Tag gilt nur zusammen
+  mit seinem Repo (Paar aus Tag und Repo, siehe `_history`): Derselbe Tag aus einem anderen Repo
+  ist ein anderes Release. Jede Stelle, die Tags aus Marken vergleicht, vergleicht beides.
 
 ## Geheimnisse und Eingaben
 
