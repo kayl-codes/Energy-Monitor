@@ -597,7 +597,32 @@ def _set_aside(backup):
     """Backup unter neuem Namen beiseitelegen, statt es zu löschen."""
     aside = f"{backup}-rest-{time.time_ns()}"
     os.replace(backup, aside)
-    LOG.warning("Daten im Backup bleiben erhalten, sie liegen jetzt in %s", aside)
+    LOG.warning("Backup beiseitegelegt, es liegt jetzt in %s", aside)
+    return aside
+
+
+def _discard_backup(backup):
+    """Das Backup einer bestätigten Fassung löschen; was sich nicht löschen lässt, beiseitelegen.
+
+    Ein Ordner von root im alten Backup (Rest eines früheren Updates als root) lässt `rmtree`
+    scheitern und das Backup halb gelöscht zurück. Bräche das Update dann ab, scheiterte jedes
+    folgende am selben Ordner, bis jemand ihn von Hand entfernt. Der Rest wandert stattdessen
+    unter neuem Namen neben das Backup (Umbenennen braucht nur Recht im Ordner `.update`); das
+    Update läuft weiter, das neue Backup beginnt leer. Klappt auch das nicht, bricht der Aufrufer
+    ab, bevor am Programm etwas verändert ist (das alte Backup ist dann womöglich teilweise
+    gelöscht; der nächste Versuch behandelt es wieder als ersetzbar, solange die Marke nicht
+    „pending“ ist). Die Reste räumt nichts selbst weg: Sie können Daten enthalten (`_settle_backup`).
+    """
+    try:
+        shutil.rmtree(backup)
+    except OSError as exc:
+        LOG.warning(
+            "Altes Backup ließ sich nicht löschen (%s), lege den Rest beiseite", exc
+        )
+        aside = _set_aside(backup)
+        LOG.warning(
+            "Der Rest des alten Backups darf von Hand gelöscht werden: %s", aside
+        )
 
 
 def _settle_backup(app_dir, state_dir, keep):
@@ -651,9 +676,9 @@ def _preflight(app_dir, names):
 
     Verzeichnisse lassen sich nur verschieben, wenn man in ihnen schreiben darf; ein Ordner von
     root im Programmordner verhindert das. Dann bricht das Update ab, bevor etwas verändert wurde.
-    Geprüft wird der ganze Baum, nicht nur der oberste Ordner: Das nächste Update löscht das
-    Backup samt Inhalt, und über Laufwerksgrenzen kopiert `_move` und löscht die Quelle; beides
-    braucht Schreibrecht in jedem Unterordner.
+    Geprüft wird der ganze Baum, nicht nur der oberste Ordner: Über Laufwerksgrenzen kopiert
+    `_move` und löscht die Quelle, das braucht Schreibrecht in jedem Unterordner. (Das Löschen des
+    alten Backups braucht es nicht: `_discard_backup` legt einen Rest beiseite.)
     Unter Windows und als root meldet `os.access` fast immer „erlaubt“: Dort schützt nur der
     Rückweg (und dass fremde Einträge gar nicht erst angefasst werden).
     """
@@ -686,8 +711,7 @@ def _prepare_swap(app_dir, tree, state_dir, keep):
         _preflight(app_dir, names_out)
         if replaceable:
             # Erst jetzt, nach bestandener Vorprüfung: scheitert sie, bleibt das Backup stehen.
-            # Schlägt das Löschen fehl, bricht das Update ab; ein halbes Backup ist unkritisch.
-            shutil.rmtree(backup)
+            _discard_backup(backup)
         os.makedirs(backup, exist_ok=True)
     except OSError as exc:
         raise InstallError(f"Dateien ließen sich nicht ersetzen: {exc}") from exc

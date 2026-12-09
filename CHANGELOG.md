@@ -71,6 +71,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   verschieben oder den Programmordner zu mischen; der Pfad gehört außerhalb des Programms.
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
   Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
+- Auto-Update: Ein Ordner, der sich im alten Backup nicht löschen lässt (etwa einer von root),
+  blockiert die Updates nicht mehr. Bisher blieb das Backup halb gelöscht stehen und jedes weitere
+  Update scheiterte, bis jemand den Ordner von Hand entfernte. Jetzt legt das Update den Rest als
+  `.update/backup-rest-<Zeit>` beiseite (Hinweis im Protokoll) und macht weiter; die Reste räumt es
+  nicht selbst weg.
 - Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;
   nach einem Repo-Wechsel wird derselbe Tag im neuen Repo wieder versucht.
 - Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt

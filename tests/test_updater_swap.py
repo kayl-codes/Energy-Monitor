@@ -9,6 +9,7 @@ import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,9 @@ class SwapTestCase(base.TempDirTest):
 
     def path(self, rel):
         return os.path.join(self.app, *rel.split("/"))
+
+    def aside_dirs(self):
+        return [n for n in os.listdir(self.state) if n.startswith("backup-rest-")]
 
     def new_release(self, version="0.9.1"):
         return self.archive(base.program(version))
@@ -345,6 +349,7 @@ class FailedSwapTest(SwapTestCase):
         os.remove(os.path.join(self.state, SWAP_FILE))
         install(self.new_release("0.9.2"), self.app, "v0.9.2")
         self.assertIn("0.9.1", self.read(".update/backup/energie/about.py"))
+        self.assertEqual(self.aside_dirs(), [], "ein löschbares Backup wird gelöscht")
 
     def test_new_version_goes_back_into_place_if_the_old_one_cannot_be_returned(self):
         """Der Rückweg legt die neue Fassung erst beiseite: Scheitert er, fehlt nichts."""
@@ -413,18 +418,93 @@ class FailedSwapTest(SwapTestCase):
             install(self.new_release(), self.app, NEW_TAG)
         self.assert_program_and_data()  # die Selbstheilung hat die alte Fassung zurückgeholt
 
-    def test_failing_removal_of_the_old_backup_stops_the_update_and_changes_nothing(
+    def test_undeletable_old_backup_is_set_aside_and_the_update_goes_on(self):
+        """Ein Ordner von root im alten Backup: Das Update läuft, der Rest liegt daneben."""
+        install(self.new_release(), self.app, NEW_TAG)
+        self.confirm()
+        self.put(self.backup, {"hinweis.txt": "ALT"})
+        with stuck(self.backup), self.assertLogs("energie", "WARNING") as logs:
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        self.assertIn("0.9.1", self.read(".update/backup/energie/about.py"))
+        self.assertFalse(os.path.exists(os.path.join(self.backup, "hinweis.txt")))
+        (aside,) = self.aside_dirs()
+        with open(os.path.join(self.state, aside, "energie", "about.py")) as f:
+            self.assertIn("0.9.0", f.read())
+        with open(os.path.join(self.state, aside, "hinweis.txt")) as f:
+            self.assertEqual(f.read(), "ALT")
+        # beide Hinweise stehen im Protokoll: Ursache und Pfad des Rests
+        self.assertTrue(any("nicht löschen" in line for line in logs.output))
+        self.assertTrue(
+            any("von Hand gelöscht" in line and aside in line for line in logs.output)
+        )
+
+    def test_the_update_after_a_set_aside_backup_is_not_blocked(self):
+        """Vorher blieb das halb gelöschte Backup stehen und blockierte jedes weitere Update."""
+        install(self.new_release(), self.app, NEW_TAG)
+        self.confirm()
+        with stuck(self.backup), self.assertLogs("energie", "WARNING"):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.confirm()
+        install(self.archive(base.program("0.9.3")), self.app, "v0.9.3")
+        self.assert_program_and_data("0.9.3")
+        self.assertIn("0.9.2", self.read(".update/backup/energie/about.py"))
+        self.assertEqual(
+            len(self.aside_dirs()), 1, "der Rest wird nicht noch einmal angefasst"
+        )
+
+    def test_failing_removal_and_failing_set_aside_stop_the_update_and_change_nothing(
         self,
     ):
         install(self.new_release(), self.app, NEW_TAG)
         self.confirm()
         with (
             stuck(self.backup),
-            self.assertRaises(InstallError),
+            mock.patch(
+                "energie.updater._set_aside", side_effect=OSError("gesperrt")
+            ) as aside,
+            self.assertLogs("energie", "WARNING"),
+            self.assertRaisesRegex(InstallError, "Dateien ließen sich nicht ersetzen"),
         ):
             install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        aside.assert_called_once()
         self.assert_program_and_data("0.9.1")
         self.assertIn("0.9.0", self.read(".update/backup/energie/about.py"))
+        self.assertEqual(self.aside_dirs(), [])
+        # ist die Sperre weg, geht das nächste Update durch
+        install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+
+    @unittest.skipIf(os.name == "nt" or RUNS_AS_ROOT, "braucht Linux-Rechte ohne root")
+    def test_old_backup_with_a_folder_without_write_permission_is_set_aside(self):
+        """Echte Rechte statt Attrappe: Ein Ordner wie der von root hält das Backup fest."""
+        install(self.new_release(), self.app, NEW_TAG)
+        self.confirm()
+        locked = os.path.join(self.backup, "energie", "gesperrt")
+        self.put(locked, {"datei.txt": "ALT"})
+        os.chmod(locked, 0o555)
+        self.addCleanup(self.unlock_all)
+        with self.assertLogs("energie", "WARNING"):
+            install(self.archive(base.program("0.9.2")), self.app, "v0.9.2")
+        self.assert_program_and_data("0.9.2")
+        self.assertIn("0.9.1", self.read(".update/backup/energie/about.py"))
+        (aside,) = self.aside_dirs()
+        kept = os.path.join(self.state, aside, "energie", "gesperrt")
+        self.assertEqual(stat.S_IMODE(os.stat(kept).st_mode), 0o555)
+        with open(os.path.join(kept, "datei.txt")) as f:
+            self.assertEqual(f.read(), "ALT")
+        # der Rest bleibt liegen, das nächste Update läuft ohne ihn anzufassen
+        self.confirm()
+        install(self.archive(base.program("0.9.3")), self.app, "v0.9.3")
+        self.assert_program_and_data("0.9.3")
+        self.assertEqual(self.aside_dirs(), [aside])
+        self.assertTrue(os.path.isfile(os.path.join(kept, "datei.txt")))
+
+    def unlock_all(self):
+        """Aufräumen: Ordner ohne Schreibrecht wieder freigeben, sonst bleibt der Testordner stehen."""
+        for root, dirs, _files in os.walk(self.state):
+            for name in dirs:
+                os.chmod(os.path.join(root, name), 0o755)
 
     def test_interrupted_swap_without_update_marker_is_healed_before_the_next_update(
         self,
