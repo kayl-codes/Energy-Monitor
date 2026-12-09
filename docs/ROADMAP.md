@@ -18,7 +18,7 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 ## Entscheidungen
 
 - Ohne Home Assistant betreibbar; HA bleibt nur ein Konnektor unter anderen.
-- Auslöser für Updates ist ein **Release/Tag**, nie ein Push auf `main`.
+- Auslöser für Updates ist ein **Release/Tag**, nie ein Push auf `master`.
 - Prüfintervall wählbar (1× täglich bis jede Minute), Standard jede Stunde.
 - Vue-Hauptwandler: Position (Unterverteilung oder Netzanschluss) ist je Installation einstellbar.
 - Produktname in der Oberfläche: „Energy Monitor“.
