@@ -35,7 +35,7 @@ Geprüft gegen den Code am 02.12.2026.
 
 9. Erstes stabiles Release (0.9.1).
 10. SonarCloud: Altbestand der ersten Fassung abbauen. Teil 1 (Backend und Tests) ist gemergt
-   (PR #8); Stand 04.12.2026 auf `master`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
+   (PR #8); Stand 04.12.2026 auf `main`: 1 Bug, 3 Vulnerabilities, 27 Code Smells. Teil 2
    betrifft `app.py`, `server.py`, Store, Export, Notify, Updater, die statischen JS/CSS-Dateien
    und `test_updater.py`. PR #5 (i18n) ist seit 05.12.2026 gemergt; die Konfliktgefahr, die Teil 2
    bis dahin zurückhielt, ist damit weg, er kann beginnen (die Zahlen oben stammen von vor dem
