@@ -1,0 +1,55 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Reiter „Konto“ und „Konnektoren“ der Einstellungen: die echten Module laufen in Node."""
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+from energie.connectors import CATEGORIES, type_infos
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "static"
+HARNESS = Path(__file__).resolve().parent / "js" / "account_connectors_page.mjs"
+
+
+class AccountAndConnectorsPageTest(unittest.TestCase):
+    """Führt static/account.js und static/connectors.js in Node aus (tests/js/account_connectors_page.mjs).
+
+    Jede Prüfung im Harness ist ein eigener Unterfall: Wer eine Zeile bricht, sieht ihren Namen.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        node = shutil.which("node")
+        if node is None:
+            if os.environ.get("CI"):  # dort ist ein Überspringen ein verstecktes Loch
+                raise AssertionError("node fehlt in der CI")
+            raise unittest.SkipTest("node fehlt (die CI führt den Test aus)")
+        result = subprocess.run(
+            [
+                node,
+                str(HARNESS),
+                f"{STATIC.as_uri()}/",
+                json.dumps(type_infos()),
+                json.dumps(CATEGORIES),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+        cls.checks = json.loads(result.stdout)["checks"]
+
+    def test_the_harness_ran_every_scenario(self):
+        # Ohne diese Grenze ließe ein Harness, der nichts ausführt, den Test grün
+        self.assertGreaterEqual(len(self.checks), 70)
+
+    def test_every_check_holds(self):
+        # Fehlgeschlagene Prüfungen mit Name, Ist- und Sollwert; ein Szenario mit Fehler zählt auch
+        failed = [c for c in self.checks if "error" in c or c["got"] != c["want"]]
+        self.assertEqual(failed, [])
