@@ -1800,6 +1800,8 @@ class WatcherTest(TempDirTest):
         self.assertEqual(status, 200)
         self.assertIn("Platte voll", body["error"])
         self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.read("app.py"), "import energie.about\n")
+        self.assertEqual(self.read("static/index.html"), "<p>0.9.0</p>")
         self.assertEqual(self.read("data/energie.db"), "EIGENE DB")
         self.assertEqual(self.restarts, [])
         self.assertFalse(self.watcher.status()["pending"])
