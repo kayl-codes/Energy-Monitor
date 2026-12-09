@@ -375,6 +375,19 @@ EN = {
     "Update-Marke beschädigt: geschützte Pfade unlesbar": (
         "Update marker damaged: protected paths unreadable"
     ),
+    "Update-Marke unlesbar": "Update marker unreadable",
+    "Die alte Fehlmarke ließ sich nicht entfernen, bitte .update/failed.json prüfen ({})": (
+        "The old failure marker could not be removed, please check .update/failed.json ({})"
+    ),
+    "Bestätigung des Updates nicht gespeichert, bitte Speicherplatz und Rechte prüfen und .update/pending.json nicht löschen ({})": (
+        "Update confirmation not saved, please check disk space and permissions and do not delete .update/pending.json ({})"
+    ),
+    "Die Update-Marke ließ sich nicht aufräumen, bitte .update/pending.json prüfen ({})": (
+        "The update marker could not be cleaned up, please check .update/pending.json ({})"
+    ),
+    "Rückfall nicht vermerkt, der Neustart entfällt, bitte .update/pending.json prüfen": (
+        "Rollback not recorded, the restart is skipped, please check .update/pending.json"
+    ),
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",
@@ -410,6 +423,11 @@ EN = {
         "Rollback not possible, the old version is no longer complete, restore it by hand: {}"
     ),
     "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
+    "früher gescheitert": "failed earlier",
+    "keine Versionsnummer in {}": "no version number in {}",
+    "Die zuletzt eingespielte Version ist noch nicht bestätigt, vorher wird nicht erneut eingespielt": (
+        "The last installed version is not confirmed yet; nothing is installed again before that"
+    ),
     "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
     "Das Backup fehlt und das Programm ist unvollständig": (
         "The backup is missing and the program is incomplete"
