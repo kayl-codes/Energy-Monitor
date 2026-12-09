@@ -1307,7 +1307,8 @@ class WatcherSwapFailureTest(SwapTestCase):
 
     def test_unfinished_rollback_is_found_even_if_the_marker_target_is_no_text(self):
         os.makedirs(self.state, exist_ok=True)
-        write_json(os.path.join(self.state, MARKER_FILE), {"from": "0.9.0", "to": 5})
+        # `from` liegt nicht auf der Platte: Allein die Fehlmarke kann den Rückfall anzeigen
+        write_json(os.path.join(self.state, MARKER_FILE), {"from": "0.8.0", "to": 5})
         write_json(
             os.path.join(self.state, FAILED_FILE), {"tag": "?", "incomplete": True}
         )
@@ -1790,6 +1791,20 @@ class WatcherSwapFailureTest(SwapTestCase):
         os.replace(moved, about)
         self.assertEqual(self.watcher.tick(), "confirmed")
 
+    def test_confirmation_waits_while_the_version_line_is_missing(self):
+        self.watcher.tick()
+        about = os.path.join(self.app, "energie", "about.py")
+        original = self.read("energie/about.py")
+        with open(about, "w", encoding="utf-8") as fh:
+            fh.write("# keine Versionszeile\n")
+        with self.assertLogs("energie", "WARNING"):
+            self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertIn("keine Versionsnummer", self.watcher.warning())
+        self.assertNotIn("phase", self.marker())
+        with open(about, "w", encoding="utf-8") as fh:
+            fh.write(original)
+        self.assertEqual(self.watcher.tick(), "confirmed")
+
     def test_a_manual_run_does_not_install_over_an_open_marker(self):
         self.watcher.tick()
         shutil.rmtree(os.path.join(self.state, updater.BACKUP_DIR))
@@ -1813,6 +1828,7 @@ class WatcherSwapFailureTest(SwapTestCase):
         ):
             self.watcher.run(force=True)
         self.assertEqual(self.download_calls, [NEW_TAG, "v9.0.0"])
+        self.assertEqual(self.marker()["to"], "v9.0.0")  # wirklich eingespielt
 
     def test_the_release_of_an_open_marker_is_not_fetched_again(self):
         self.watcher.tick()
@@ -1836,23 +1852,69 @@ class WatcherSwapFailureTest(SwapTestCase):
         ):
             self.assertTrue(updater._present(path))
 
-    def test_a_marker_that_cannot_be_checked_does_not_count_as_absent(self):
-        self.watcher.tick()
+    @contextlib.contextmanager
+    def cannot_be_checked(self, name):
+        """`lstat` scheitert an Dateien dieses Namens; `os.path.lexists` hielte sie für abwesend."""
         real_lstat, real_lexists = os.lstat, os.path.lexists
 
         def lstat(path, *args, **kwargs):
-            if os.path.basename(path) == MARKER_FILE:
+            if os.path.basename(path) == name:
                 raise denied(path)
             return real_lstat(path, *args, **kwargs)
 
         def lexists(path):  # was `os.path.lexists` bei diesem Fehler meldet
-            return os.path.basename(path) != MARKER_FILE and real_lexists(path)
+            return os.path.basename(path) != name and real_lexists(path)
 
         with (
             mock.patch.object(updater.os, "lstat", lstat),
             mock.patch.object(updater.os.path, "lexists", lexists),
+            self.assertLogs("energie", "WARNING"),
         ):
+            yield
+
+    def test_a_marker_that_cannot_be_checked_does_not_count_as_absent(self):
+        self.watcher.tick()
+        with self.cannot_be_checked(MARKER_FILE):
             self.assertTrue(self.watcher.status()["pending"])
+
+    def test_an_unreadable_marker_that_cannot_be_checked_is_not_taken_for_absent(self):
+        self.watcher.tick()
+        self.damage_marker()
+        with (
+            self.cannot_be_checked(MARKER_FILE),
+            self.assertRaisesRegex(updater.UpdateError, "unlesbar"),
+        ):
+            updater.read_marker(self.app)
+
+    def test_a_swap_marker_that_cannot_be_checked_is_not_taken_for_absent(self):
+        with self.cannot_be_checked(SWAP_FILE):
+            self.assertEqual(updater._swap_state(self.state), "")
+
+    def test_an_entry_below_a_file_counts_as_absent(self):
+        # Linux meldet das als NotADirectoryError, Windows als FileNotFoundError
+        path = os.path.join(self.state, "datei", "darunter")
+        error = NotADirectoryError(20, "Not a directory", path)
+        with (
+            mock.patch.object(updater.os, "lstat", side_effect=error),
+            self.assertNoLogs("energie", "WARNING"),
+        ):
+            self.assertFalse(updater._present(path))
+
+    def test_a_path_that_cannot_be_checked_is_reported_only_once(self):
+        path = os.path.join(self.state, "einmalig")
+        reported = mock.patch.object(updater, "_UNCHECKABLE_REPORTED", set())
+        reported.start()
+        self.addCleanup(reported.stop)
+        with (
+            mock.patch.object(updater.os, "lstat", side_effect=denied(path)),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.assertTrue(updater._present(path))
+        with (
+            mock.patch.object(updater.os, "lstat", side_effect=denied(path)),
+            self.assertNoLogs("energie", "WARNING"),
+        ):
+            self.assertTrue(updater._present(path))
 
     def test_confirmation_keeps_the_block_of_a_newer_release(self):
         old = {"tag": "v9.0.0", "reason": "alt", "incomplete": True}
@@ -1862,6 +1924,16 @@ class WatcherSwapFailureTest(SwapTestCase):
         failed = read_json(os.path.join(self.state, FAILED_FILE))
         self.assertEqual(failed["tag"], "v9.0.0")
         self.assertNotIn("incomplete", failed)
+
+    def test_confirmation_keeps_a_newer_main_block_and_its_newer_history(self):
+        self.watcher.tick()
+        updater.mark_failed(self.app, "v0.0.1", "alt")
+        updater.mark_failed(self.app, "v9.0.0", "neu")
+        updater.mark_failed(self.app, "v9.1.0", "neuer")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        failed = self.failed_marker()
+        self.assertEqual(failed["tag"], "v9.1.0")
+        self.assertEqual(failed["earlier"], [["v9.0.0", None]])
 
     def test_confirmation_keeps_a_newer_block_from_the_history(self):
         self.watcher.tick()
