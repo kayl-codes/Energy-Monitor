@@ -52,10 +52,12 @@ Geprüft gegen den Code am 02.12.2026.
 14. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
     `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
 15. **Auto-Update unter echten Bedingungen:** Das erste Update aus einem echten GitHub-Release
-    (0.9.1-rc1 → rc2, Linux-VM, 05.12.2026) scheiterte am Dateitausch. Der überarbeitete Tausch ist
-    nur per Test abgedeckt: weder eine Probe unter echten Linux-Rechten noch ein Update mit ihm aus
-    einem Release ist gelaufen. Die Probe gehört vor das nächste Release. Den Wechsel von rc2 auf
-    die nächste Fassung führt noch der alte Updater aus.
+    (0.9.1-rc1 → rc2, Linux-VM, 05.12.2026) scheiterte am Dateitausch. Der überarbeitete Tausch
+    lief am 09.12.2026 auf der Linux-VM unter echten Rechten (Python 3.13, nachgebaute Pakete in
+    einem eigenen Testordner, vier Fälle: Update samt Rückfall, Ordner von root im Programm, fremder
+    Ordner von root im Programmordner, Ordner von root im alten Backup); alle bestanden. Offen ist
+    ein Update mit ihm aus einem echten Release. Den Wechsel von rc2 auf die nächste Fassung führt
+    noch der alte Updater aus.
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
 17. **Web-App:** „Zum Home-Bildschirm“, Service Worker und Anmeldung über `tailscale serve` auf
     einem echten iPhone nicht geprüft (nur Edge am PC über `localhost`). Dabei prüfen, ob
