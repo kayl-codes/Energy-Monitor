@@ -408,7 +408,12 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   das Backup liegen und das Update bricht ab. Vor dem ersten Verschieben für das neue Release
   prüft das Update dann die Rechte (ein Ordner, in den der Dienstbenutzer nicht schreiben darf,
   lässt sich nicht verschieben); scheitert das, bricht es ab, ohne dass das neue Release etwas
-  verändert hat. Plan und Stand des Tauschs stehen in `.update/swap.json`.
+  verändert hat. Plan und Stand des Tauschs stehen in `.update/swap.json`. Das Backup der
+  vorletzten, schon bestätigten Fassung löscht das Update beim nächsten Tausch; lässt es sich nicht
+  löschen (etwa wegen eines Ordners von root darin), legt es den Rest als
+  `.update/backup-rest-<Zeit>` beiseite und macht weiter. Solche Ordner räumt das Update nie
+  selbst weg; sie dürfen von Hand gelöscht werden, sobald klar ist, dass nichts Wichtiges darin
+  liegt.
 - **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
   (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
   `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
