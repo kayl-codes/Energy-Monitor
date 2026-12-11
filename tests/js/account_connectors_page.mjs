@@ -354,6 +354,14 @@ await scenario("Konto: Rollenwechsel", async () => {
   check("Konto: eigene Rolle lädt die Seite neu", reloads, 1);
 });
 
+// Die Attrappe oben setzt das Zurücksetzen-Formular selbst auf verborgen; hier wird die echte index.html geprüft
+await scenario("Konto: Zurücksetzen-Formular startet in index.html verborgen", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const html = await readFile(new URL("index.html", staticUrl), "utf8");
+  const tag = /<form id="account-reset"[^>]*>/.exec(html)?.[0] ?? "";
+  check("Konto: index.html blendet das Zurücksetzen-Formular aus", /\shidden[\s>]/.test(tag), true);
+});
+
 await scenario("Konto: Löschen braucht Bestätigung", async () => {
   await adminList();
   handlers["POST /api/auth/users/delete"] = () => usersReply([ADMIN]);
@@ -385,6 +393,21 @@ await scenario("Konto: veraltete Antwort überschreibt die neuere nicht", async 
   pending[0](usersReply([ADMIN, { name: "Anna", role: "user" }]));
   await Promise.all([first, second]);
   check("Konto: neuere Antwort bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
+await scenario("Konto: ältere Erfolgsmeldung überschreibt keine neuere Fehlermeldung", async () => {
+  buildPage(accountPage());
+  const pending = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  pending[1](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  pending[0](usersReply(sortedUsers));
+  await Promise.all([first, second]);
+  check("Konto: neuere Fehlermeldung bleibt stehen", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
 });
 
 await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async () => {
@@ -537,6 +560,18 @@ await scenario("Konnektor: Eingaben landen in der Speicherung", async () => {
   const body = tab.collect();
   check("Konnektor: Typ, Name, Intervall und Aktiv", [body.type, body.name, body.interval, body.enabled], [SIGNAL_TYPE.type, "Neu", "10", true]);
   check("Konnektor: jedes Feld mit seinem Wert", body.config, expected);
+
+  // Der gesendete Body muss genau die gesammelten Eingaben tragen, nicht nur den Namen
+  handlers["POST /api/connectors"] = () => response({});
+  await tab.save();
+  await settle();
+  check("Konnektor: Speichern sendet alle Eingaben", requests.find((r) => r.method === "POST").body, {
+    type: SIGNAL_TYPE.type,
+    name: "Neu",
+    interval: "10",
+    enabled: true,
+    config: expected,
+  });
 });
 
 await scenario("Konnektor: Werte-Liste fügt Zeilen hinzu und entfernt sie", async () => {

@@ -121,14 +121,17 @@ export class AccountTab {
   // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
   async change(url, data) {
     const mine = this.nextChange();
+    const latest = () => mine === this.changes; // nur die letzte Änderung zeigt Liste und Meldung
     try {
       const { users } = await api(url, data);
-      if (mine === this.changes) this.showUsers(users);
-      setMsg($("account-users-msg"), "Gespeichert.");
+      if (latest()) {
+        this.showUsers(users);
+        setMsg($("account-users-msg"), "Gespeichert.");
+      }
       return true;
     } catch (err) {
       await this.load();
-      setMsg($("account-users-msg"), err.message, true);
+      if (latest()) setMsg($("account-users-msg"), err.message, true);
       return false;
     }
   }
