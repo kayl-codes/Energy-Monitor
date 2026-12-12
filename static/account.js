@@ -177,7 +177,7 @@ export class AccountTab {
     if (a.role !== "user" || a.access === null) return t("alle Kreise und Gruppen");
     const { groups } = this.catalogue();
     const granted = new Set(a.access);
-    const full = groups.filter((g) => g.members.every((m) => granted.has(m)));
+    const full = groups.filter((g) => !g.blocked && g.members.every((m) => granted.has(m)));
     return t("{} Kreise · {} Gruppen", granted.size, full.length);
   }
 
@@ -194,7 +194,7 @@ export class AccountTab {
     const parts = [this.header(a)];
     if (a.role !== "user") {
       parts.push(h("p", { class: "muted small" }, t("Administratoren und Manager sehen alle Kreise und Gruppen.")));
-    } else if (!this.catalogue().channels.length) {
+    } else if (!this.circuits()) {
       // ohne die Kreisliste ließe sich nichts sicher speichern: erst zeigen, wenn die Auswertung da ist
       parts.push(h("p", { class: "muted small" }, t("Die Kreise werden noch geladen.")));
     } else {
@@ -234,10 +234,12 @@ export class AccountTab {
     const data = this.circuits() || {};
     const channels = (data.channels || []).filter((c) => c.kind === "circuit");
     const known = new Set(channels.map((c) => c.key));
+    // Eine Gruppe mit Hauptphase oder entferntem Kreis bleibt verborgen und ist nicht freigebbar
     const groups = (data.groups || []).map((g) => ({
       id: g.id,
       name: g.name,
       members: g.members.filter((m) => known.has(m)),
+      blocked: g.members.length === 0 || g.members.some((m) => !known.has(m)),
     }));
     return { channels, groups };
   }
@@ -258,8 +260,12 @@ export class AccountTab {
       h("p", { class: "muted small" }, t("Eine Gruppe erscheint nur, wenn alle ihre Kreise freigegeben sind.")),
       h("div", { class: "actions" }, allButton, noneButton),
     ];
-    const grouped = new Set(groups.flatMap((g) => g.members));
+    const grouped = new Set(groups.filter((g) => !g.blocked).flatMap((g) => g.members));
     for (const g of groups) {
+      if (g.blocked) {
+        nodes.push(h("p", { class: "hint" }, t("{} enthält eine Hauptphase oder einen fehlenden Kreis: Gruppe wird nie angezeigt", g.name)));
+        continue;
+      }
       const count = g.members.filter((m) => granted.has(m)).length;
       const full = count === g.members.length;
       const groupBox = this.checkbox(t("Gruppe {}", g.name), full, (on) => save(toggled(granted, g.members, on)), {
@@ -288,7 +294,7 @@ export class AccountTab {
   }
 
   flagsOf(a) {
-    return { ...DEFAULT_FLAGS, ...(a.flags || {}) };
+    return { ...DEFAULT_FLAGS, ...a.flags };
   }
 
   flagsBlock(a) {
@@ -368,7 +374,7 @@ export class AccountTab {
       } catch (err) {
         // gespeicherten Stand zeigen; der Fehler der Änderung bleibt. Scheitert auch das Nachladen, bleibt
         // die Liste veraltet: das steht nur in der Konsole, die Meldung nennt den eigentlichen Fehler
-        await this.fetchUsers().catch((refresh) => console.warn("Kontenliste nach Fehler nicht neu geladen", refresh));
+        await this.fetchUsers().catch((error_) => console.warn("Kontenliste nach Fehler nicht neu geladen", error_));
         throw err;
       }
       this.accounts = users;
@@ -434,7 +440,7 @@ export class AccountTab {
       await api(`${USERS_URL}/password`, { name, password: form.password.value });
     } catch (err) {
       // nur die Liste nachladen: die Detailansicht bliebe sonst nicht mit dem Formular und der Meldung stehen
-      await this.refreshList().catch((refresh) => console.warn("Kontenliste nach Fehler nicht neu geladen", refresh));
+      await this.refreshList().catch((error_) => console.warn("Kontenliste nach Fehler nicht neu geladen", error_));
       throw err;
     }
     form.reset();

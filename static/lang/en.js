@@ -451,6 +451,7 @@ export default {
   "Keine": "None",
   "Gruppe {}": "Group {}",
   "{} von {} Kreisen: Gruppe wird nicht angezeigt": "{} of {} circuits: group is not shown",
+  "{} enthält eine Hauptphase oder einen fehlenden Kreis: Gruppe wird nie angezeigt": "{} contains a main phase or a missing circuit: the group is never shown",
   "Gesamtwerte des Hauses": "Totals of the house",
   "Verbrauch gesamt, Netz und PV. Ohne Freigabe nur die Kreise.": "Total use, grid and PV. Without this permission only the circuits.",
   "Nur Alarme zu freigegebenen Kreisen und Gruppen.": "Only alarms of granted circuits and groups.",

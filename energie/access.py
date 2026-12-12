@@ -98,20 +98,21 @@ def restrict_summary(answer, scope):
 
 def group_id(key):
     """Zahl hinter „g“ bei Gruppen-Schlüsseln (g3 → 3), sonst None."""
-    return int(key[1:]) if key[:1] == "g" and key[1:].isdigit() else None
+    return int(key[1:]) if key.startswith("g") and key[1:].isdigit() else None
+
+
+def _granted(key, scope):
+    """Sieht dieses Konto die Reihe? Kreise zählen zuerst, auch wenn ihr Schlüssel nach Gruppe aussieht."""
+    if key in scope["circuits"]:
+        return key in scope["allowed"]
+    return group_id(key) in scope["groups"]
 
 
 def restrict_series(answer, scope):
     if scope is None:
         return answer
     series = answer["series"]
-    # Ein Kreis zählt nur, wenn sein Schlüssel nicht wie ein Gruppenschlüssel aussieht (g3)
-    keep = {
-        key
-        for key in series
-        if (key in scope["allowed"] and group_id(key) is None)
-        or group_id(key) in scope["groups"]
-    }
+    keep = {key for key in series if _granted(key, scope)}
     if scope["flags"]["totals"]:
         keep |= {
             key

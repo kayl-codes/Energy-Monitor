@@ -143,12 +143,20 @@ def _latest(rows):
 INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created, access, flags) VALUES (?, ?, ?, ?, ?, ?)"
 # „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
 # ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
-# Wird ein Konto zum Benutzer, bekommt es ohne Freigabeliste (NULL = bisher unbeschränkt)
+# Wird ein anderes Konto (Administrator, Manager) zum Benutzer, bekommt es ohne Freigabeliste
 # sofort "nichts sichtbar": in derselben Anweisung, damit kein Zwischenzustand offen bleibt.
+# Ein Benutzer, der schon Benutzer ist, behält seine Liste (NULL = bisher unbeschränkt).
 SQL_SET_ROLE = (
-    "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' THEN COALESCE(access, '[]') "
-    "ELSE access END WHERE name = ? AND (? = 'admin' OR role != 'admin' "
-    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+    "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' AND role != 'user' "
+    "THEN COALESCE(access, '[]') ELSE access END WHERE name = ? AND (? = 'admin' "
+    "OR role != 'admin' OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
+# Neue Konten ohne Freigabeliste sehen nichts; bestehende Zeilen (NULL = unbeschränkt) bleiben
+SQL_ACCESS_DEFAULT = (
+    # versioniert: Ein geänderter Trigger braucht einen neuen Namen, sonst bleibt der alte bestehen
+    "CREATE TRIGGER IF NOT EXISTS account_access_default_v1 AFTER INSERT ON account "
+    "WHEN NEW.access IS NULL AND NEW.role = 'user' BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
 )
 SQL_DELETE_ACCOUNT = (
     "DELETE FROM account WHERE name = ? AND (role != 'admin' "
@@ -213,6 +221,8 @@ class Store:
                         # ein anderer Prozess hat die Spalte gerade ergänzt: dann ist alles in Ordnung
                         if "duplicate column" not in str(exc):
                             raise
+            # Konten ohne Freigabeliste (etwa von einem älteren Prozess angelegt) sehen nichts
+            self._db.execute(SQL_ACCESS_DEFAULT)
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -266,7 +276,11 @@ class Store:
         return {"name": row[0], "role": row[1], "pw": row[2]} if row else None
 
     def add_account(self, name, role, pw, created, access=None, flags=None):
-        """Konto anlegen; `access` None = alle Kreise sichtbar, sonst die freigegebenen Schlüssel."""
+        """Konto anlegen; `access` sind die freigegebenen Schlüssel.
+
+        None heißt bei Benutzern „nichts sichtbar“ (der Trigger setzt []), bei Administratoren
+        und Managern „alles sichtbar“.
+        """
         self._write(
             INSERT_ACCOUNT,
             (name, role, pw, created, dump_access(access), dump_flags(flags or {})),

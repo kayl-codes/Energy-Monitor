@@ -320,10 +320,6 @@ class RefusalTest(unittest.TestCase):
         self.assertIsNone(auth_http.refusal("GET", "/api/summary", {"role": USER}))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CostAndExportTest(unittest.TestCase):
     def setUp(self):
         self.answer = {
@@ -421,23 +417,31 @@ class CostAndExportTest(unittest.TestCase):
         self.assertEqual(rows[1][2], "1,000")
 
 
+_G1_SERIES = {
+    "period": {},
+    "buckets": [0, 1],
+    "series": {"g1": {"kwh": [1.0], "cost": [0.3]}},
+}
+
+
 class SeriesKeyTest(unittest.TestCase):
-    def test_circuit_key_shaped_like_a_group_stays_hidden(self):
-        # Ein Kreis namens „g1“ darf nicht als Gruppe 1 durchrutschen (Gruppe 1 ist hier unvollständig)
-        series = {
-            "period": {},
-            "buckets": [0, 1],
-            "series": {"g1": {"kwh": [1.0], "cost": [0.3]}},
-        }
+    def test_granted_circuit_named_like_a_group_is_shown(self):
+        # Ein Kreis namens „g1“ ist ein Kreis, auch wenn Gruppe 1 hier unvollständig ist
         out = access.restrict_series(
-            series, access.scope_for(user(["g1"]), {"g1", "kueche"}, GROUPS)
+            _G1_SERIES, access.scope_for(user(["g1"]), {"g1", "kueche"}, GROUPS)
+        )
+        self.assertIn("g1", out["series"])
+
+    def test_ungranted_circuit_named_like_a_group_stays_hidden(self):
+        out = access.restrict_series(
+            _G1_SERIES, access.scope_for(user(["kueche"]), {"g1", "kueche"}, GROUPS)
         )
         self.assertEqual(out["series"], {})
 
     def test_full_group_keeps_its_series_key(self):
         series = {"period": {}, "buckets": [0, 1], "series": {"g1": {"kwh": [1.0]}}}
         scope_full = access.scope_for(
-            user(["kueche", "wohnzi"]), {"g1", "kueche", "wohnzi"}, GROUPS
+            user(["kueche", "wohnzi"]), {"kueche", "wohnzi"}, GROUPS
         )
         out = access.restrict_series(series, scope_full)
         self.assertIn("g1", out["series"])
@@ -482,3 +486,77 @@ class MigrationRaceTest(unittest.TestCase):
         racer = self._racing(sqlite3.OperationalError("disk I/O error"))
         with self.assertRaises(sqlite3.OperationalError):
             racer._add_columns()
+
+
+class DefaultAccessTest(unittest.TestCase):
+    """Ein Konto ohne Freigabeliste sieht nichts; bestehende Konten (NULL) bleiben unbeschränkt."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "a.db")
+        self.store = Store(self.path, [], 0.3)
+        self.addCleanup(self.store._db.close)
+
+    def _access(self, name):
+        return self.store._db.execute(
+            "SELECT access FROM account WHERE name = ?", (name,)
+        ).fetchone()[0]
+
+    def test_new_account_without_list_sees_nothing(self):
+        self.store.add_account("Neu", USER, "pw", 0, access=None, flags={})
+        self.assertEqual(self._access("Neu"), "[]")
+
+    def test_legacy_user_keeps_unrestricted_access_on_resave(self):
+        self.store.add_account("Alt", USER, "pw", 0, access=None, flags={})
+        # so sieht ein Konto aus, das vor der Spalte angelegt wurde
+        self.store._db.execute("UPDATE account SET access = NULL WHERE name = 'Alt'")
+        self.assertTrue(self.store.set_account_role("Alt", USER))
+        self.assertIsNone(self._access("Alt"))
+
+    def test_demotion_to_user_still_restricts_legacy_admin(self):
+        self.store.add_account("Chef", ADMIN, "pw", 0, access=None, flags={})
+        self.store._db.execute("UPDATE account SET access = NULL WHERE name = 'Chef'")
+        self.store.add_account("Zweiter", ADMIN, "pw", 0, access=None, flags={})
+        self.assertTrue(self.store.set_account_role("Chef", USER))
+        self.assertEqual(self._access("Chef"), "[]")
+
+    def test_admin_and_manager_without_list_stay_unrestricted(self):
+        # der Trigger gilt nur für Benutzer: ein NULL bei Administratoren heißt "alles"
+        self.store.add_account("Adm", ADMIN, "pw", 0, access=None, flags={})
+        self.store.add_account("Man", MANAGER, "pw", 0, access=None, flags={})
+        self.assertIsNone(self._access("Adm"))
+        self.assertIsNone(self._access("Man"))
+
+    def test_explicit_list_is_not_overwritten(self):
+        self.store.add_account("Li", USER, "pw", 0, access=["kueche"], flags={})
+        self.assertEqual(self._access("Li"), store.dump_access(["kueche"]))
+
+    def test_demoted_manager_and_admin_get_an_empty_list(self):
+        self.store.add_account("Man", MANAGER, "pw", 0, access=None, flags={})
+        self.assertTrue(self.store.set_account_role("Man", USER))
+        self.assertEqual(self._access("Man"), "[]")
+
+    def test_admin_turned_manager_stays_unrestricted(self):
+        self.store.add_account("Adm", ADMIN, "pw", 0, access=None, flags={})
+        self.store.add_account("Zweiter", ADMIN, "pw", 0, access=None, flags={})
+        self.assertTrue(self.store.set_account_role("Adm", MANAGER))
+        self.assertIsNone(self._access("Adm"))
+
+    def test_reopened_database_keeps_legacy_rows(self):
+        self.store.add_account("Alt", USER, "pw", 0, access=None, flags={})
+        self.store._db.execute("UPDATE account SET access = NULL WHERE name = 'Alt'")
+        self.store._db.commit()  # Roh-SQL ohne Commit würde beim Schließen zurückgerollt
+        self.store._db.close()
+        # Start mit bestehendem Trigger: darf nicht scheitern und NULL nicht anfassen
+        reopened = Store(self.path, [], 0.3)
+        self.addCleanup(reopened._db.close)
+        self.assertIsNone(
+            reopened._db.execute(
+                "SELECT access FROM account WHERE name = 'Alt'"
+            ).fetchone()[0]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
