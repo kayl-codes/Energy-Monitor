@@ -111,8 +111,13 @@ def restrict_summary(answer, scope):
 
 
 def group_id(key):
-    """Zahl hinter „g“ bei Gruppen-Schlüsseln (g3 → 3), sonst None."""
-    return int(key[1:]) if key.startswith("g") and key[1:].isdigit() else None
+    """Zahl hinter „g“ bei Gruppen-Schlüsseln (g3 → 3), sonst None. Nur ASCII-Ziffern: „g²“ ist keine Zahl."""
+    digits = key[1:]
+    return (
+        int(digits)
+        if key.startswith("g") and digits.isascii() and digits.isdigit()
+        else None
+    )
 
 
 def _granted(key, scope):

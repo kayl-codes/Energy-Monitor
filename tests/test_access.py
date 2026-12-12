@@ -615,6 +615,16 @@ class UiSettingsTest(unittest.TestCase):
         self.assertEqual(out["selected"], ["kueche"])  # nur der freigegebene Kreis
         self.assertEqual(out["chart"], {"kueche": 1, "theme": "dark"})
 
+    def test_superscript_digits_are_no_group_key(self):
+        # „g²“ besteht aus ASCII-fremden Ziffern: keine Gruppe, und die Filterung darf nicht abbrechen
+        self.assertIsNone(access.group_id("g²"))
+        out = access.restrict_ui(
+            {"selected": ["g²"]}, access.scope_for(user(["kueche"]), {"kueche"}, GROUPS)
+        )
+        self.assertEqual(
+            out["selected"], ["g²"]
+        )  # kein Schlüssel dieses Kontos, aber auch kein Absturz
+
     def test_unrestricted_accounts_get_the_settings_unchanged(self):
         self.assertIs(access.restrict_ui(UI_ANSWER, None), UI_ANSWER)
 
