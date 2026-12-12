@@ -8,8 +8,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 ### Added
 
 - Kanal-Schlüssel in `config.json` müssen eindeutig sein und dürfen nicht wie Quellen oder Gruppen heißen
-  (`pv`, `grid_import`, `house`, `g1` …). Der Server startet sonst nicht und nennt den Schlüssel.
-
+  (`pv`, `grid_import`, `house`, `soc`, `meter_import`, `g1` …). Der Server startet sonst nicht und
+  nennt den Schlüssel. `--reset-password` geht trotzdem.
+- Umgebungsvariable `ENERGIE_HOME`: Ordner für `config.json`, Datenbank und Sicherungen, getrennt
+  vom Programmordner. Ohne sie bleibt alles wie bisher. Fehlt dort die Datenbank oder die
+  Konfiguration, während die bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine
+  fehlende Datei zeigt. Vorbereitung für die Versionsordner
+  (`docs/VERSIONSORDNER.md`).
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach

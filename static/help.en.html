@@ -305,6 +305,11 @@
     <p>In an SQLite file (for you <code>data\live.db</code>). Settings → System → Database backup
       makes a verified copy daily. The folder should be on a different drive or
       network drive, otherwise it does not protect against a disk failure.</p>
+    <p>Without further settings the configuration, database and backups are in the program folder.
+      With the environment variable <code>ENERGIE_HOME</code> the server uses a folder of its own.
+      To switch, stop the server, move the existing data there and start it again. Older versions do
+      not know the variable: before going back to one of them, move the data back to the program
+      folder.</p>
   </details>
   <details>
     <summary>After an update functions are missing or show “undefined”.</summary>
