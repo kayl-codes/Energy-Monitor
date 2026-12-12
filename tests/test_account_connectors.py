@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -12,6 +13,8 @@ from energie.connectors import CATEGORIES, MASK, type_infos
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 HARNESS = Path(__file__).resolve().parent / "js" / "account_connectors_page.mjs"
+# Fest benannte Prüfungen des Harness; Namen aus Vorlagen-Texten (`...${x}...`) fehlen hier bewusst
+CHECK_NAME = re.compile(r'check\(\s*"([^"]+)"')
 
 
 class AccountAndConnectorsPageTest(unittest.TestCase):
@@ -53,8 +56,13 @@ class AccountAndConnectorsPageTest(unittest.TestCase):
             ) from exc
 
     def test_the_harness_ran_every_scenario(self):
-        # Ohne diese Grenze ließe ein Harness, der nichts ausführt, den Test grün
-        self.assertGreaterEqual(len(self.checks), 70)
+        # Ein Harness, der nichts oder nur einen Teil ausführt, ließe den Test sonst grün:
+        # Jeder im Quelltext fest benannte Check muss in der Ausgabe stehen (ein Szenario, das
+        # durch einen frühen Abbruch oder einen umgangenen Zweig ausfällt, fällt hier auf).
+        declared = set(CHECK_NAME.findall(HARNESS.read_text(encoding="utf-8")))
+        ran = {c["name"] for c in self.checks}
+        self.assertGreater(len(declared), 70)
+        self.assertEqual(sorted(declared - ran), [])
 
     def test_every_check_holds(self):
         # Fehlgeschlagene Prüfungen mit Name, Ist- und Sollwert; ein Szenario mit Fehler zählt auch
