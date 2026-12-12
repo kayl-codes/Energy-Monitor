@@ -10,6 +10,8 @@ EN = {
     # ---------------------------------------------------------------- Allgemein
     "Alle Rechte vorbehalten (proprietär)": "All rights reserved (proprietary)",
     "nicht gefunden": "not found",
+    "Kanal-Schlüssel {} kommt doppelt vor": "channel key {} occurs twice",
+    "Kanal-Schlüssel {} ist für Quellen oder Gruppen reserviert": "channel key {} is reserved for sources or groups",
     "Anfrage zu groß": "Request too large",
     "JSON-Objekt erwartet": "JSON object expected",
     "ungültiges JSON": "invalid JSON",

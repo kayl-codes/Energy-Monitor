@@ -4,6 +4,9 @@
 import json
 import logging
 import os
+import re
+
+from .i18n import fmt
 
 LOG = logging.getLogger("energie")
 
@@ -69,6 +72,28 @@ DEFAULTS = {
 }
 
 
+# Kanal-Schlüssel dürfen nicht wie Quellen oder Gruppen aussehen: Die Auswertung legt beide in
+# denselben Reihen ab, ein Kreis mit diesem Namen würde deren Werte überschreiben.
+RESERVED_CHANNEL_KEYS = frozenset(
+    {"house", "grid_import", "grid_export", "pv", "bat_discharge", "bat_charge"}
+)
+GROUP_KEY = re.compile(r"g[0-9]+")
+
+
+def check_channel_keys(channels):
+    """Jeder Schlüssel nur einmal und nicht reserviert; sonst startet der Server nicht."""
+    seen = set()
+    for channel in channels:
+        key = channel["key"]
+        if key in seen:
+            raise ValueError(fmt("Kanal-Schlüssel {} kommt doppelt vor", key))
+        if key in RESERVED_CHANNEL_KEYS or GROUP_KEY.fullmatch(key):
+            raise ValueError(
+                fmt("Kanal-Schlüssel {} ist für Quellen oder Gruppen reserviert", key)
+            )
+        seen.add(key)
+
+
 def default_channels():
     """Drei Hauptphasen und 16 Branch-Kreise der Vue-3-Entitäten in Home Assistant."""
     mains = [
@@ -100,6 +125,7 @@ def load_config(path, base_dir):
         with open(path, encoding="utf-8") as fh:
             cfg |= json.load(fh)
     cfg["channels"] = cfg.get("channels") or default_channels()
+    check_channel_keys(cfg["channels"])
     if not isinstance(cfg["trust_proxy"], bool):
         # "false" in Anführungszeichen darf nicht als eingeschaltet gelten
         LOG.warning(
