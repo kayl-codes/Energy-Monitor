@@ -80,6 +80,12 @@ def check_data_dir(home, config_path, db_path):
     if home == BASE_DIR:
         return
     LOG.info("Datenordner: %s", home)
+    # z. B. die alte Zeile in energie.service nach dem Umzug: sonst gälten still die Vorgaben
+    if os.environ.get(CONFIG_ENV) and not os.path.isfile(config_path):
+        raise SystemExit(
+            f"{CONFIG_ENV} zeigt auf {config_path}, die Datei fehlt. Den Pfad anpassen oder "
+            f"{CONFIG_ENV} entfernen (dann gilt config.json in {home})."
+        )
     if not os.path.isfile(config_path):
         LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
     if has_content(db_path):

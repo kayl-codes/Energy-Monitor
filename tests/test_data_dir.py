@@ -9,6 +9,10 @@ from unittest import mock
 
 import app as program
 
+CONFIG_NAME = "config.json"
+DB_NAME = "energie.db"
+OLD_DB = "alt.db"
+
 
 def write(path, content=b"Daten"):
     with open(path, "wb") as fh:
@@ -23,8 +27,8 @@ class DataDirTest(unittest.TestCase):
         # nie der Ordner des Repos: dort kann eine echte Datenbank liegen
         self.program = self.program_folder()
 
-    def config(self, name, db_path):
-        path = os.path.join(self.home, name)
+    def config(self, name, db_path, folder=None):
+        path = os.path.join(folder or self.home, name)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump({"db_path": db_path}, fh)
         return path
@@ -59,7 +63,7 @@ class DataDirTest(unittest.TestCase):
         return required.call_args.args
 
     def test_config_and_database_come_from_the_data_folder(self):
-        config = self.config("config.json", "daten.db")
+        config = self.config(CONFIG_NAME, "daten.db")
         self.assertEqual(
             self.opened({program.HOME_ENV: self.home}),
             (config, os.path.join(self.home, "daten.db")),
@@ -67,16 +71,18 @@ class DataDirTest(unittest.TestCase):
         self.assertEqual(self.cfg["backup_dir"], os.path.join(self.home, "backups"))
 
     def test_explicit_config_wins_and_its_paths_stay_in_the_data_folder(self):
-        config = self.config("andere.json", "daten.db")
+        # außerhalb des Datenordners: relative Pfade zählen nicht ab der Konfiguration
+        config = self.config("andere.json", "daten.db", self.program)
         env = {program.HOME_ENV: self.home, program.CONFIG_ENV: config}
         self.assertEqual(
             self.opened(env), (config, os.path.join(self.home, "daten.db"))
         )
+        self.assertEqual(self.cfg["backup_dir"], os.path.join(self.home, "backups"))
 
     def test_a_missing_database_names_both_variables(self):
         with self.assertRaisesRegex(SystemExit, "ENERGIE_CONFIG oder ENERGIE_HOME"):
             program.require_database(
-                os.path.join(self.home, "config.json"),
+                os.path.join(self.home, CONFIG_NAME),
                 os.path.join(self.home, "fehlt.db"),
             )
 
@@ -106,9 +112,9 @@ class DataDirTest(unittest.TestCase):
     def test_old_data_outside_the_data_folder_stops_the_start(self):
         folder = self.program
         # auch ein eingestellter Pfad der bisherigen Konfiguration zählt
-        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"db_path": "alt.db"}, fh)
-        old = os.path.join(folder, "alt.db")
+        with open(os.path.join(folder, CONFIG_NAME), "w", encoding="utf-8") as fh:
+            json.dump({"db_path": OLD_DB}, fh)
+        old = os.path.join(folder, OLD_DB)
         write(old)
         store = mock.Mock()
         with self.assertRaisesRegex(SystemExit, "fehlt, die bisherige liegt in .*alt"):
@@ -120,22 +126,34 @@ class DataDirTest(unittest.TestCase):
         folder = self.program
         config = os.path.join(folder, "eigene.json")
         with open(config, "w", encoding="utf-8") as fh:
-            json.dump({"db_path": "alt.db"}, fh)
-        write(os.path.join(folder, "alt.db"))
+            json.dump({"db_path": OLD_DB}, fh)
+        write(os.path.join(folder, OLD_DB))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha(config=config)
 
     def test_the_old_file_counts_when_the_service_points_to_a_new_one(self):
         folder = self.program
-        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"db_path": "alt.db"}, fh)
-        write(os.path.join(folder, "alt.db"))
+        with open(os.path.join(folder, CONFIG_NAME), "w", encoding="utf-8") as fh:
+            json.dump({"db_path": OLD_DB}, fh)
+        write(os.path.join(folder, OLD_DB))
+        new = os.path.join(self.home, CONFIG_NAME)
+        write(new, b"{}")
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
-            self.import_ha(config=os.path.join(self.home, "config.json"))
+            self.import_ha(config=new)
+
+    def test_a_stale_config_variable_stops_the_start(self):
+        # Konfiguration und eigene Datenbank sind umgezogen, die Variable zeigt noch auf alt
+        self.config(CONFIG_NAME, "eigene.db")
+        write(os.path.join(self.home, "eigene.db"))
+        stale = os.path.join(self.program, CONFIG_NAME)
+        store = mock.Mock()
+        with self.assertRaisesRegex(SystemExit, "ENERGIE_CONFIG zeigt auf .*fehlt"):
+            self.import_ha(store, config=stale)
+        store.assert_not_called()
 
     def test_an_unreadable_old_configuration_is_named(self):
         folder = self.program
-        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(folder, CONFIG_NAME), "w", encoding="utf-8") as fh:
             fh.write("{")
         with self.assertRaisesRegex(
             SystemExit, "Bisherige Konfiguration .*config.json"
@@ -144,7 +162,7 @@ class DataDirTest(unittest.TestCase):
 
     def test_without_an_own_data_folder_an_old_database_does_not_stop(self):
         folder = self.program
-        write(os.path.join(folder, "energie.db"))
+        write(os.path.join(folder, DB_NAME))
         new = os.path.join(folder, "neu.db")
         config = os.path.join(folder, "eigene.json")
         with open(config, "w", encoding="utf-8") as fh:
@@ -154,34 +172,34 @@ class DataDirTest(unittest.TestCase):
 
     def test_a_moved_config_without_its_database_stops_the_start(self):
         folder = self.program
-        self.config("config.json", "alt.db")
-        write(os.path.join(folder, "alt.db"))
+        self.config(CONFIG_NAME, OLD_DB)
+        write(os.path.join(folder, OLD_DB))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha()
-        self.assertEqual(os.listdir(self.home), ["config.json"])
+        self.assertEqual(os.listdir(self.home), [CONFIG_NAME])
 
     def test_an_empty_file_in_the_data_folder_does_not_count_as_moved(self):
-        write(os.path.join(self.program, "energie.db"))
-        write(os.path.join(self.home, "energie.db"), b"")
+        write(os.path.join(self.program, DB_NAME))
+        write(os.path.join(self.home, DB_NAME), b"")
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
             self.import_ha()
 
     def test_an_empty_file_beside_the_program_does_not_stop_the_start(self):
-        write(os.path.join(self.program, "energie.db"), b"")
+        write(os.path.join(self.program, DB_NAME), b"")
         with self.assertLogs(program.LOG, "WARNING") as logs:
             store = self.import_ha()
         store.assert_called_once()
         self.assertIn("Noch keine Datenbank", "".join(logs.output))
 
     def test_the_password_reset_names_the_database_left_behind(self):
-        write(os.path.join(self.program, "energie.db"))
+        write(os.path.join(self.program, DB_NAME))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
             self.opened({program.HOME_ENV: self.home})
 
     def test_a_database_in_the_data_folder_is_used(self):
         folder = self.program
-        write(os.path.join(folder, "energie.db"))
-        new = os.path.join(self.home, "energie.db")
+        write(os.path.join(folder, DB_NAME))
+        new = os.path.join(self.home, DB_NAME)
         write(new)
         self.assertEqual(self.import_ha().call_args.args[0], new)
 
@@ -193,7 +211,7 @@ class DataDirTest(unittest.TestCase):
         self.assertIn("Noch keine Datenbank", "".join(logs.output))
 
     def test_an_empty_config_variable_counts_as_unset(self):
-        config = self.config("config.json", "daten.db")
+        config = self.config(CONFIG_NAME, "daten.db")
         env = {program.HOME_ENV: self.home, program.CONFIG_ENV: ""}
         self.assertEqual(self.opened(env)[0], config)
 
