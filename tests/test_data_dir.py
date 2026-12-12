@@ -55,11 +55,13 @@ class DataDirTest(unittest.TestCase):
         )
 
     def test_without_the_variable_the_program_folder_is_used(self):
-        for env in ({}, {program.HOME_ENV: ""}):
-            with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                if not env:
-                    os.environ.pop(program.HOME_ENV, None)
-                self.assertEqual(program.data_dir(), program.BASE_DIR)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(program.HOME_ENV, None)
+            self.assertEqual(program.data_dir(), program.BASE_DIR)
+
+    def test_an_empty_variable_counts_as_unset(self):
+        with mock.patch.dict(os.environ, {program.HOME_ENV: ""}):
+            self.assertEqual(program.data_dir(), program.BASE_DIR)
 
     def test_a_missing_data_folder_stops_before_anything_is_created(self):
         missing = os.path.join(self.home, "fehlt")
