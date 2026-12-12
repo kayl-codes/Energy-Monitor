@@ -111,7 +111,7 @@ class StartupTest(unittest.TestCase):
         # die Datenordner-Prüfung braucht nur den Pfad, nicht die Kanäle
         self.assertEqual(
             program.database_beside_program(self.path),
-            load_config(self.path, program.BASE_DIR)["db_path"],
+            os.path.join(program.BASE_DIR, "energie.db"),
         )
 
 
@@ -161,7 +161,7 @@ class LegacyRowTest(unittest.TestCase):
             store = Store(self.path, channels("kueche"), 0.3)
         self.addCleanup(store._db.close)
         self.assertEqual([c["key"] for c in store.channels()], ["kueche"])
-        self.assertIn("None (Ohne) gilt nicht mehr", "\n".join(logs.output))
+        self.assertIn("None ('Ohne') gilt nicht mehr", "\n".join(logs.output))
 
     def test_a_group_without_known_circuit_has_no_history(self):
         missing = os.path.join(os.path.dirname(self.path), "none.json")
@@ -173,13 +173,20 @@ class LegacyRowTest(unittest.TestCase):
         self.assertIn("kwh", series[f"g{self.mixed}"])
         self.assertNotIn(f"g{self.only}", series)
 
+    def test_a_line_break_in_a_stored_name_makes_no_extra_log_line(self):
+        self.store.update_channel("pv", "Alt\npv", "", None, 100)
+        self.store.write_group(self.only, "Nur\nalt", ["pv"], 100)
+        with self.assertLogs("energie", "WARNING") as logs:
+            Store(self.path, channels("kueche"), 0.3)._db.close()
+        self.assertNotIn("\n", "".join(logs.output))
+
     def test_opening_the_database_names_the_values_that_no_longer_apply(self):
         with self.assertLogs("energie", "WARNING") as logs:
             Store(self.path, channels("kueche"), 0.3)._db.close()
         self.assertEqual(len(logs.output), len(self.OLD))
-        self.assertIn("pv (Alt pv) gilt nicht mehr", logs.output[-1])
+        self.assertIn("'pv' ('Alt pv') gilt nicht mehr", logs.output[-1])
         self.assertIn(
-            "Alarmschwelle 100.0, Gruppen: Gemischt, Nur alt", logs.output[-1]
+            "Alarmschwelle 100.0, Gruppen: 'Gemischt', 'Nur alt'", logs.output[-1]
         )
 
 

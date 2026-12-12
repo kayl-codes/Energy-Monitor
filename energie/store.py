@@ -205,14 +205,15 @@ class Store:
                 "WHERE m.channel_key = ? ORDER BY g.name",
                 (key,),
             )
+            # Namen mit %r: ein Zeilenumbruch darin darf keine eigene Protokollzeile erzeugen
             LOG.warning(
-                "Gespeicherter Kanal %s (%s) gilt nicht mehr: Preis %s, Alarmschwelle %s, "
+                "Gespeicherter Kanal %r (%r) gilt nicht mehr: Preis %s, Alarmschwelle %s, "
                 "Gruppen: %s",
                 key,
                 name,
                 "-" if price is None else price,
                 "-" if alarm_w is None else alarm_w,
-                ", ".join(g for (g,) in groups) or "-",
+                ", ".join(repr(g) for (g,) in groups) or "-",
             )
 
     def _add_columns(self):
