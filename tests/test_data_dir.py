@@ -175,6 +175,38 @@ class DataDirTest(unittest.TestCase):
         store = self.import_ha(config=os.path.join(self.program, "fehlt.json"))
         store.assert_called_once()
 
+    def test_a_config_left_beside_the_program_stops_the_start(self):
+        # nur die Datenbank ist umgezogen: sonst gälten still die Vorgaben
+        write(os.path.join(self.program, CONFIG_NAME), b"{}")
+        write(os.path.join(self.home, DB_NAME))
+        store = mock.Mock()
+        with self.assertRaisesRegex(
+            SystemExit, "Konfiguration .* fehlt, die bisherige"
+        ):
+            self.import_ha(store)
+        store.assert_not_called()
+
+    def old_backup(self):
+        folder = os.path.join(self.program, "backups")
+        os.mkdir(folder)
+        write(os.path.join(folder, "energie-20260101-030000.db"))
+        write(os.path.join(self.home, DB_NAME))
+        return folder
+
+    def test_backups_left_beside_the_program_are_named(self):
+        folder = self.old_backup()
+        with self.assertLogs(program.LOG, "WARNING") as logs:
+            self.import_ha().assert_called_once()
+        self.assertIn(f"noch Sicherungen: {folder}", "".join(logs.output))
+
+    def test_a_backup_folder_still_in_use_is_not_reported(self):
+        folder = self.old_backup()
+        with open(os.path.join(self.home, CONFIG_NAME), "w", encoding="utf-8") as fh:
+            json.dump({"backup_dir": folder}, fh)
+        with self.assertLogs(program.LOG, "INFO") as logs:
+            self.import_ha()
+        self.assertNotIn("Sicherungen", "".join(logs.output))
+
     def test_a_moved_config_without_its_database_stops_the_start(self):
         folder = self.program
         self.config(CONFIG_NAME, OLD_DB)

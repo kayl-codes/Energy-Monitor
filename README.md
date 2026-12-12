@@ -17,8 +17,9 @@ python app.py
 Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
 (Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite). Beides und die Sicherungen
 liegen im Programmordner, mit der Umgebungsvariable `ENERGIE_HOME` in einem eigenen Ordner. Dafür
-den Server beenden und die vorhandenen Daten dorthin verschieben (die Datenbank samt `-wal` und
-`-shm`): Sonst bricht der Start ab, statt leer anzufangen. Zeigt `ENERGIE_CONFIG` (etwa in
+den Server beenden und die vorhandenen Daten dorthin verschieben (`config.json`, die Datenbank samt
+`-wal` und `-shm`, den Ordner `backups/`): Bleiben Datenbank oder Konfiguration zurück, bricht der
+Start ab, statt leer oder mit den Vorgaben anzufangen. Zeigt `ENERGIE_CONFIG` (etwa in
 `energie.service`) noch auf den alten Ort, den Pfad anpassen oder die Zeile entfernen.
 
 Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf legst du das Admin-Konto an; dafür brauchst du den Einrichtungscode aus dem

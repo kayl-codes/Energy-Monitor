@@ -8,6 +8,7 @@ Die Logik liegt im Paket 'energie'.
 
 import argparse
 import getpass
+import glob
 import logging
 import os
 import sqlite3
@@ -23,7 +24,7 @@ from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
-from energie.config import load_config
+from energie.config import DEFAULTS, load_config
 from energie.connectors import ConnectorManager
 from energie.ha_import import open_statistics, run_import
 from energie.mdns import DEFAULT_HOSTNAME, MdnsResponder, MdnsWatchdog
@@ -38,6 +39,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 LOG = logging.getLogger("energie")
 CONFIG_ENV = "ENERGIE_CONFIG"
+CONFIG_NAME = "config.json"
 HOME_ENV = "ENERGIE_HOME"  # Datenordner, wenn Programm und Daten getrennt liegen
 
 
@@ -57,7 +59,7 @@ def data_dir():
 
 def config_file(folder):
     """`ENERGIE_CONFIG`, sonst `config.json` im Ordner; eine leere Variable zählt nicht."""
-    return os.environ.get(CONFIG_ENV) or os.path.join(folder, "config.json")
+    return os.environ.get(CONFIG_ENV) or os.path.join(folder, CONFIG_NAME)
 
 
 def has_content(path):
@@ -75,26 +77,15 @@ def database_beside_program(config_path):
         ) from exc
 
 
-def check_data_dir(home, config_path, db_path):
-    """Mit eigenem Datenordner nie still leer starten, solange die bisherigen Daten woanders liegen."""
-    if home == BASE_DIR:
-        return
-    LOG.info("Datenordner: %s", home)
-    # z. B. die alte Zeile in energie.service nach dem Umzug: sonst gälten still die Vorgaben
-    if os.environ.get(CONFIG_ENV) and not os.path.isfile(config_path):
-        raise SystemExit(
-            f"{CONFIG_ENV} zeigt auf {config_path}, die Datei fehlt. Den Pfad anpassen oder "
-            f"{CONFIG_ENV} entfernen (dann gilt config.json in {home})."
-        )
-    if not os.path.isfile(config_path):
-        LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
+def check_database(home, config_path, db_path):
+    """Nie still leer anfangen, solange die bisherige Datenbank im Programmordner liegt."""
     if has_content(db_path):
         return
-    # im Programmordner: ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen
-    # auch die Datei im Programmordner: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
+    # ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen; auch die Datei
+    # im Programmordner zählt: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
     configs = (
         config_file(BASE_DIR),
-        os.path.join(BASE_DIR, "config.json"),
+        os.path.join(BASE_DIR, CONFIG_NAME),
         config_path,
     )
     candidates = map(database_beside_program, configs)
@@ -105,6 +96,48 @@ def check_data_dir(home, config_path, db_path):
             f"{home} verschieben oder {HOME_ENV} entfernen."
         )
     LOG.warning("Noch keine Datenbank unter %s", db_path)
+
+
+def check_config(home, config_path):
+    """Nie still mit den Vorgaben laufen, während die bisherige Konfiguration zurückblieb."""
+    if os.path.isfile(config_path):
+        return
+    previous = os.path.join(BASE_DIR, CONFIG_NAME)
+    if os.path.isfile(previous):
+        raise SystemExit(
+            f"Konfiguration {config_path} fehlt, die bisherige liegt in {previous}. "
+            f"Die Datei nach {home} verschieben oder {HOME_ENV} entfernen."
+        )
+    LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
+
+
+def warn_old_backups(backup_dir):
+    """Sicherungen, die im Programmordner blieben, zeigt die Oberfläche nicht mehr."""
+    old = os.path.join(BASE_DIR, DEFAULTS["backup_dir"])
+    if os.path.normcase(old) == os.path.normcase(backup_dir):
+        return
+    if glob.glob(os.path.join(glob.escape(old), "*.db")):
+        LOG.warning(
+            "Im Programmordner liegen noch Sicherungen: %s (verwendet wird %s)",
+            old,
+            backup_dir,
+        )
+
+
+def check_data_dir(home, config_path, cfg):
+    """Mit eigenem Datenordner nie still ohne die bisherigen Daten starten."""
+    if home == BASE_DIR:
+        return
+    LOG.info("Datenordner: %s", home)
+    # z. B. die alte Zeile in energie.service nach dem Umzug: sonst gälten still die Vorgaben
+    if os.environ.get(CONFIG_ENV) and not os.path.isfile(config_path):
+        raise SystemExit(
+            f"{CONFIG_ENV} zeigt auf {config_path}, die Datei fehlt. Den Pfad anpassen oder "
+            f"{CONFIG_ENV} entfernen (dann gilt {CONFIG_NAME} in {home})."
+        )
+    check_database(home, config_path, cfg["db_path"])
+    check_config(home, config_path)
+    warn_old_backups(cfg["backup_dir"])
 
 
 def import_ha(store, cfg, args):
@@ -299,7 +332,7 @@ def main():
     home = data_dir()
     config_path = config_file(home)
     cfg = load_config(config_path, home)
-    check_data_dir(home, config_path, cfg["db_path"])
+    check_data_dir(home, config_path, cfg)
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return

@@ -8,8 +8,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 ### Added
 
 - Umgebungsvariable `ENERGIE_HOME`: Ordner für `config.json`, Datenbank und Sicherungen, getrennt
-  vom Programmordner. Ohne sie bleibt alles wie bisher. Fehlt dort die Datenbank, während die
-  bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine
+  vom Programmordner. Ohne sie bleibt alles wie bisher. Fehlt dort die Datenbank oder die
+  Konfiguration, während die bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine
   fehlende Datei zeigt. Vorbereitung für die Versionsordner
   (`docs/VERSIONSORDNER.md`).
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
