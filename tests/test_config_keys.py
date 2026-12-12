@@ -106,35 +106,53 @@ class StartupTest(unittest.TestCase):
 
 
 class LegacyRowTest(unittest.TestCase):
-    """Datenbank einer Installation, die einen heute abgelehnten Kanal-Namen benutzt hat."""
+    """Datenbank einer Installation, die heute abgelehnte Kanal-Namen benutzt hat."""
+
+    OLD = ("g1", "meter_import", "pv")
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.store = Store(
-            os.path.join(tmp.name, "a.db"), channels("kueche", "pv"), 0.3
-        )
+        self.path = os.path.join(tmp.name, "a.db")
+        self.store = Store(self.path, channels("kueche", *self.OLD), 0.3)
         self.addCleanup(self.store._db.close)
-        self.store.update_channel("pv", "Alter Kreis", "", None, 100)
-        self.mixed = self.store.write_group(None, "Gemischt", ["kueche", "pv"], 100)
-        self.only = self.store.write_group(None, "Nur alt", ["pv"], 100)
+        for key in self.OLD:
+            self.store.update_channel(key, f"Alt {key}", "", None, 100)
+        members = ["kueche", *self.OLD]
+        self.mixed = self.store.write_group(None, "Gemischt", members, 100)
+        self.only = self.store.write_group(None, "Nur alt", list(self.OLD), 100)
+        self.store.set_json_setting(SETTING_KEY, {"delay_s": 0})
 
-    def test_the_old_row_is_no_channel_and_no_group_member(self):
+    def test_old_rows_are_no_channels_and_no_group_members(self):
         self.assertEqual([c["key"] for c in self.store.channels()], ["kueche"])
         members = {g["id"]: g["members"] for g in self.store.groups()}
         self.assertEqual(members, {self.mixed: ["kueche"], self.only: []})
 
-    def test_source_power_raises_no_alarm_of_the_old_circuit(self):
-        self.store.set_json_setting(SETTING_KEY, {"delay_s": 0})
-        monitor = AlarmMonitor(self.store)
-        monitor.check({"pv": 5000.0, "kueche": 10.0}, 1000)
-        self.assertEqual(self.store.alarms(), [])
+    def test_old_rows_stay_in_the_database(self):
+        rows = self.store._rows("SELECT key FROM channel ORDER BY key")
+        self.assertEqual([k for (k,) in rows], ["g1", "kueche", "meter_import", "pv"])
+        rows = self.store._rows("SELECT COUNT(*) FROM grp_member")
+        self.assertEqual(rows[0][0], 7)
+
+    def test_only_the_remaining_member_raises_an_alarm(self):
+        AlarmMonitor(self.store).check({"pv": 5000.0, "kueche": 500.0}, 1000)
+        opened = [(a["kind"], a["ref"], a["max_value"]) for a in self.store.alarms()]
+        self.assertEqual(opened, [(KIND_GROUP, str(self.mixed), 500.0)])
 
     def test_running_alarms_of_the_old_circuit_are_closed(self):
         for kind, ref in ((KIND_CHANNEL, "pv"), (KIND_GROUP, str(self.only))):
             self.store.open_alarm(kind, ref, "alt", 100, 900, 500)
         AlarmMonitor(self.store).check({"pv": 5000.0}, 1000)
         self.assertEqual(self.store.alarms(active_only=True), [])
+
+    def test_opening_the_database_names_the_values_that_no_longer_apply(self):
+        with self.assertLogs("energie", "WARNING") as logs:
+            Store(self.path, channels("kueche"), 0.3)._db.close()
+        self.assertEqual(len(logs.output), len(self.OLD))
+        self.assertIn("pv (Alt pv) gilt nicht mehr", logs.output[-1])
+        self.assertIn(
+            "Alarmschwelle 100.0, Gruppen: Gemischt, Nur alt", logs.output[-1]
+        )
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ Reserviert sind `house`, `soc`, `grid_import`, `grid_export`, `pv`, `bat_dischar
 `meter_import`, `meter_export` und Gruppen-Schlüssel wie `g1`. Bei einem doppelten oder reservierten
 Schlüssel startet der Server nicht und nennt ihn im Protokoll: den Schlüssel in `config.json` ändern
 und neu starten. Der Kanal beginnt dann mit leerem Verlauf; Name, Preis, Alarmschwelle und Gruppe in
-der Oberfläche neu setzen. Werte, die früher unter dem Namen einer Quelle oder eines Zählerstands
+der Oberfläche neu setzen (die alten nennt der Server beim Start im Protokoll). Werte, die früher unter dem Namen einer Quelle oder eines Zählerstands
 gespeichert wurden, bleiben in der Datenbank und erscheinen im Verlauf der gleichnamigen Quelle.
 
 Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf legst du das Admin-Konto an; dafür brauchst du den Einrichtungscode aus dem

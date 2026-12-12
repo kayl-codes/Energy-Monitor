@@ -9,7 +9,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Kanal-Schlüssel in `config.json` müssen eindeutig sein und dürfen nicht wie Quellen oder Gruppen heißen
   (`pv`, `grid_import`, `house`, `soc`, `meter_import`, `g1` …). Der Server startet sonst nicht und
-  nennt den Schlüssel. `--reset-password` geht trotzdem.
+  nennt den Schlüssel. `--reset-password` geht trotzdem. Bereits gespeicherte
+  Einträge unter so einem Namen gelten nicht mehr als Kanal (kein Alarm, kein Gruppenmitglied) und
+  werden beim Start im Protokoll genannt.
 - Umgebungsvariable `ENERGIE_HOME`: Ordner für `config.json`, Datenbank und Sicherungen, getrennt
   vom Programmordner. Ohne sie bleibt alles wie bisher. Fehlt dort die Datenbank oder die
   Konfiguration, während die bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine

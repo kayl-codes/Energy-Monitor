@@ -9,12 +9,15 @@ zweier Zählerstände.
 import bisect
 import contextlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import threading
 
 from .config import is_reserved_key
+
+LOG = logging.getLogger("energie")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channel (
@@ -189,6 +192,28 @@ class Store:
                 "INSERT OR IGNORE INTO price_export(valid_from, price) VALUES (0, 0)"
             )
             self._db.execute(SQL_BACKFILL_HOURS)
+        self._report_refused_rows()
+
+    def _report_refused_rows(self):
+        """Je Start nennen, was an Zeilen mit abgelehntem Namen nicht mehr gilt."""
+        rows = self._rows("SELECT key, name, price, alarm_w FROM channel")
+        for key, name, price, alarm_w in rows:
+            if not is_reserved_key(key):
+                continue
+            groups = self._rows(
+                "SELECT g.name FROM grp g JOIN grp_member m ON m.grp_id = g.id "
+                "WHERE m.channel_key = ? ORDER BY g.name",
+                (key,),
+            )
+            LOG.warning(
+                "Gespeicherter Kanal %s (%s) gilt nicht mehr: Preis %s, Alarmschwelle %s, "
+                "Gruppen: %s",
+                key,
+                name,
+                "-" if price is None else price,
+                "-" if alarm_w is None else alarm_w,
+                ", ".join(g for (g,) in groups) or "-",
+            )
 
     def _add_columns(self):
         """Ältere Datenbanken um neue Spalten ergänzen."""
