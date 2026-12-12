@@ -3,10 +3,14 @@
 
 import json
 import os
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import app as program
 from energie.config import check_channel_keys, default_channels, load_config
+from energie.flows import METER_STORE_KEYS, SOURCE_KEYS
 
 
 def channels(*keys):
@@ -22,7 +26,7 @@ class ChannelKeyTest(unittest.TestCase):
             check_channel_keys(channels("kueche", "kueche"))
 
     def test_source_names_are_reserved(self):
-        for key in ("pv", "grid_import", "house", "bat_charge"):
+        for key in ("house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()):
             with (
                 self.subTest(key=key),
                 self.assertRaisesRegex(ValueError, "reserviert"),
@@ -40,13 +44,51 @@ class ChannelKeyTest(unittest.TestCase):
     def test_superscript_digits_are_not_group_shaped(self):
         check_channel_keys(channels("g²"))  # nur ASCII-Ziffern zählen als Gruppe
 
-    def test_load_config_refuses_a_bad_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "config.json")
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"channels": channels("pv")}, fh)
-            with self.assertRaises(ValueError):
-                load_config(path, tmp)
+
+class StartupTest(unittest.TestCase):
+    """main() mit einer echten config.json, deren Kanal-Schlüssel abgelehnt wird."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.path = os.path.join(self.home, "config.json")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump({"channels": channels("pv")}, fh)
+
+    def run_main(self, *argv):
+        with (
+            mock.patch.object(sys, "argv", ["app.py", *argv]),
+            mock.patch.object(program.logging, "basicConfig"),
+            mock.patch.object(program, "startup_guard", return_value=False),
+            mock.patch.object(program, "data_dir", return_value=self.home),
+            mock.patch.object(program, "config_file", return_value=self.path),
+            mock.patch.object(program, "check_data_dir"),
+            mock.patch.object(program, "require_database"),
+            mock.patch.object(program, "reset_password") as reset,
+            mock.patch.object(program, "Store") as store,
+        ):
+            self.store, self.reset = store, reset
+            program.main()
+
+    def test_server_start_and_import_refuse_before_touching_the_database(self):
+        for argv in ((), ("--import-ha",)):
+            with self.subTest(argv=argv):
+                with self.assertRaisesRegex(ValueError, "reserviert"):
+                    self.run_main(*argv)
+                self.store.assert_not_called()
+
+    def test_password_reset_still_works_and_stores_no_channels(self):
+        self.run_main("--reset-password", "Chef")
+        self.reset.assert_called_once_with(self.store.return_value, "Chef")
+        self.assertEqual(self.store.call_args.args[1], [])
+
+    def test_the_old_database_path_is_still_readable(self):
+        # die Datenordner-Prüfung braucht nur den Pfad, nicht die Kanäle
+        self.assertEqual(
+            program.database_beside_program(self.path),
+            load_config(self.path, program.BASE_DIR)["db_path"],
+        )
 
 
 if __name__ == "__main__":

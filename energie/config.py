@@ -6,6 +6,7 @@ import logging
 import os
 import re
 
+from .flows import METER_STORE_KEYS, SOURCE_KEYS
 from .i18n import fmt
 
 LOG = logging.getLogger("energie")
@@ -72,16 +73,20 @@ DEFAULTS = {
 }
 
 
-# Kanal-Schlüssel dürfen nicht wie Quellen oder Gruppen aussehen: Die Auswertung legt beide in
-# denselben Reihen ab, ein Kreis mit diesem Namen würde deren Werte überschreiben.
+# Kanal-Schlüssel dürfen nicht wie Quellen oder Gruppen aussehen: Messung und Auswertung legen sie
+# in denselben Reihen ab, ein Kreis mit diesem Namen und deren Werte würden sich überschreiben.
 RESERVED_CHANNEL_KEYS = frozenset(
-    {"house", "grid_import", "grid_export", "pv", "bat_discharge", "bat_charge"}
+    {"house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()}
 )
 GROUP_KEY = re.compile(r"g[0-9]+")
 
 
 def check_channel_keys(channels):
-    """Jeder Schlüssel nur einmal und nicht reserviert; sonst startet der Server nicht."""
+    """Jeder Schlüssel nur einmal und nicht reserviert; sonst startet der Server nicht.
+
+    Nicht Teil von `load_config`: Passwort-Reset und Datenordner-Prüfung müssen auch eine
+    Konfiguration lesen können, mit der der Server nicht startet.
+    """
     seen = set()
     for channel in channels:
         key = channel["key"]
@@ -125,7 +130,6 @@ def load_config(path, base_dir):
         with open(path, encoding="utf-8") as fh:
             cfg |= json.load(fh)
     cfg["channels"] = cfg.get("channels") or default_channels()
-    check_channel_keys(cfg["channels"])
     if not isinstance(cfg["trust_proxy"], bool):
         # "false" in Anführungszeichen darf nicht als eingeschaltet gelten
         LOG.warning(
