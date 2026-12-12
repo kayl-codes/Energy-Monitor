@@ -245,15 +245,19 @@ class DataDirTest(unittest.TestCase):
             self.import_ha()
         self.assertNotIn("Sicherungen", "".join(logs.output))
 
-    def test_a_broken_old_config_does_not_stop_a_moved_installation(self):
+    def start_beside_old_config(self, content):
+        write(os.path.join(self.program, CONFIG_NAME), content)
         write(os.path.join(self.home, CONFIG_NAME), b"{}")
         write(os.path.join(self.home, DB_NAME))
-        for broken in (b"{", b"null"):
-            with self.subTest(broken=broken):
-                write(os.path.join(self.program, CONFIG_NAME), broken)
-                with self.assertLogs(program.LOG, "WARNING") as logs:
-                    self.import_ha().assert_called_once()
-                self.assertIn("nicht lesbar", "".join(logs.output))
+        with self.assertLogs(program.LOG, "WARNING") as logs:
+            self.import_ha().assert_called_once()
+        self.assertIn("nicht lesbar", "".join(logs.output))
+
+    def test_a_broken_old_config_does_not_stop_a_moved_installation(self):
+        self.start_beside_old_config(b"{")
+
+    def test_an_old_config_of_the_wrong_type_does_not_stop_it_either(self):
+        self.start_beside_old_config(b"null")
 
     def test_a_moved_config_without_its_database_stops_the_start(self):
         folder = self.program
