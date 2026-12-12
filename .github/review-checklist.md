@@ -31,6 +31,13 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   folgt ihr auch dann, wenn das Aufräumen danach scheiterte. Ein vermerkter Tag gilt nur zusammen
   mit seinem Repo (Paar aus Tag und Repo, siehe `_history`): Derselbe Tag aus einem anderen Repo
   ist ein anderes Release. Jede Stelle, die Tags aus Marken vergleicht, vergleicht beides.
+- Ändert sich, **wo** etwas liegt (Datenordner, Umgebungsvariable, Aufbau der Installation), geht
+  der Diff jede Datei einzeln durch: Datenbank samt `-wal`, `-shm` und `-journal`, `config.json`,
+  Sicherungen (auch ein in `config.json` oder in der Oberfläche eingestellter Ordner; die
+  Oberfläche geht vor) und die Zustandsdateien unter `.update/`. Für jede steht fest, was beim
+  Update, beim Downgrade von Hand und beim automatischen Rückfall passiert, auch auf eine Version,
+  die den neuen Ort nicht kennt. Am alten Ort Liegengebliebenes wird gemeldet, und ein leerer
+  Datenstand entsteht nie stillschweigend (Funde aus PR #38).
 
 ## Geheimnisse und Eingaben
 
