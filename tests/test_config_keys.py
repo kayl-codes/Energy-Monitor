@@ -78,6 +78,14 @@ class StartupTest(unittest.TestCase):
                     self.run_main(*argv)
                 self.store.assert_not_called()
 
+    def test_import_with_good_keys_stores_the_configured_channels(self):
+        # Gegenfall zum Reset: nur dort wird bewusst ohne Kanäle geöffnet
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump({"channels": channels("kueche")}, fh)
+        with mock.patch.object(program, "import_ha"):
+            self.run_main("--import-ha")
+        self.assertEqual(self.store.call_args.args[1], channels("kueche"))
+
     def test_password_reset_still_works_and_stores_no_channels(self):
         self.run_main("--reset-password", "Chef")
         self.reset.assert_called_once_with(self.store.return_value, "Chef")
