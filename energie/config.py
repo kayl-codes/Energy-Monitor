@@ -95,6 +95,11 @@ def check_channel_keys(channels):
     seen = set()
     for channel in channels:
         key = channel["key"]
+        # 1 und "1" wären in der Datenbank derselbe Schlüssel
+        if not isinstance(key, str):
+            raise TypeError(
+                fmt("Kanal-Schlüssel {} muss in Anführungszeichen stehen", key)
+            )
         if key in seen:
             raise ValueError(fmt("Kanal-Schlüssel {} kommt doppelt vor", key))
         if is_reserved_key(key):

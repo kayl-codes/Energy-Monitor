@@ -1,4 +1,3 @@
-# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Kanal-Schlüssel: eindeutig und nie wie Quellen oder Gruppen benannt."""
 
 import json
@@ -27,6 +26,15 @@ class ChannelKeyTest(unittest.TestCase):
         doubled = channels("kueche", "kueche")
         with self.assertRaisesRegex(ValueError, "doppelt"):
             check_channel_keys(doubled)
+
+    def test_a_key_that_is_no_text_is_refused(self):
+        for key in (1, None, ["a"]):
+            numbered = [{"key": key, "name": "x", "kind": "circuit"}]
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(TypeError, "Anführungszeichen"),
+            ):
+                check_channel_keys(numbered)
 
     def test_source_names_are_reserved(self):
         for key in ("house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()):
