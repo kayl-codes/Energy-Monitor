@@ -1,6 +1,6 @@
 // Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Gemeinsame Hilfen: API-Aufrufe, Formatierung, DOM-Erzeugung.
-import { EN, language, locale } from "./i18n.js";
+import { EN, language, locale, t } from "./i18n.js";
 
 export { t } from "./i18n.js";
 export { locale, language };
@@ -35,15 +35,29 @@ export function el(tag, text, attrs = {}) {
  * auch wenn er zufällig einem Katalogtext gleicht („Haus“, „Batterie“). */
 export const userText = (name, tag = "span") => el(tag, name, { translate: "no" });
 
-export async function api(path, body) {
+// timeoutMs: nur für Aufrufe, hinter denen andere warten (Warteschlange im Reiter „Konto“); ohne Angabe ohne Frist
+export async function api(path, body, timeoutMs) {
   const opts = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
-  const res = await fetch(path, opts);
+  const res = timeoutMs ? await fetchWithin(path, opts, timeoutMs) : await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) window.location.reload(); // abgemeldet: zur Anmeldung
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
+}
+
+async function fetchWithin(path, opts, timeoutMs) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    return await fetch(path, { ...opts, signal: abort.signal });
+  } catch (err) {
+    if (abort.signal.aborted) throw new Error(t("Server antwortet nicht"));
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function setMsg(node, text, isError = false) {

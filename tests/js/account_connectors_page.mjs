@@ -2,10 +2,11 @@
 // static/connectors.js in Node aus. Ein kleiner DOM-Baum (Elemente, Auswahllisten, Ereignisse, Suche
 // nach id, Name, Klasse), eine Fetch-Attrappe mit festgelegten Antworten und Zeitgeber, die der Test
 // von Hand auslöst. Gemeldet wird je Prüfung {name, got, want}; der Python-Test vergleicht.
-// Aufruf: node account_connectors_page.mjs <static-URL mit / am Ende> <JSON: Konnektor-Typen> <JSON: Kategorien>
+// Aufruf: node account_connectors_page.mjs <static-URL mit / am Ende> <JSON: Konnektor-Typen> <JSON: Kategorien> <Maske für Geheimnisse>
 // Kein Browser, keine Pakete.
 
 const [staticUrl, typesJson, categoriesJson, MASK] = process.argv.slice(2);
+if (MASK === undefined) throw new Error("Aufruf: Maske für Geheimnisse fehlt (vierter Parameter)");
 const TYPES = JSON.parse(typesJson);
 const CATEGORIES = JSON.parse(categoriesJson);
 
@@ -235,12 +236,23 @@ const response = (data, status = 200) => ({ ok: status < 400, status, json: asyn
 const usersReply = (users) => response({ users });
 const connectorsReply = () => response({ types: TYPES, categories: CATEGORIES, items: currentItems });
 
+// Wie das echte fetch: ein ausgelöstes Abbruchsignal beendet die Anfrage mit AbortError
+const withAbort = (result, signal) =>
+  signal
+    ? Promise.race([
+        result,
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(new DOMException("Abgebrochen", "AbortError"))),
+        ),
+      ])
+    : result;
+
 globalThis.fetch = (path, opts = {}) => {
   const method = opts.method ?? "GET";
   const body = opts.body ? JSON.parse(opts.body) : null;
   requests.push({ method, path, body });
   const key = `${method} ${path}`;
-  if (handlers[key]) return Promise.resolve(handlers[key](body));
+  if (handlers[key]) return withAbort(Promise.resolve(handlers[key](body)), opts.signal);
   if (key === "GET /api/connectors") return Promise.resolve(connectorsReply());
   // Eine Anfrage ohne Antwort-Festlegung ist ein Fehler des Tests, sonst bestehen Prüfungen wie „sendet nichts“ leer
   results.push({ name: `unerwartete Anfrage ${key}`, got: key, want: "festgelegte Antwort" });
@@ -381,111 +393,106 @@ await scenario("Konto: Löschen braucht Bestätigung", async () => {
   });
 });
 
-await scenario("Konto: veraltete Antwort überschreibt die neuere nicht", async () => {
+// Gemeinsame Hilfe: Antwort, die der Test von Hand freigibt
+const deferred = (queue) => () => new Promise((resolve) => queue.push(resolve));
+const roleOf = (index) => $("account-users").children[index].querySelector("select").value;
+
+await scenario("Konto: Änderungen laufen nacheinander und die letzte Antwort bleibt sichtbar", async () => {
   buildPage(accountPage());
   const pending = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  handlers["POST /api/auth/users/role"] = deferred(pending);
   const tab = new AccountTab(ADMIN);
   const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
   const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  pending[1](usersReply(sortedUsers));
   await settle();
+  check("Konto: die zweite Änderung wartet auf die erste", pending.length, 1);
   pending[0](usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  await settle();
+  check("Konto: danach geht die zweite Änderung hinaus", requests.map((r) => r.body.role), ["user", "admin"]);
+  pending[1](usersReply(sortedUsers));
   await Promise.all([first, second]);
-  check("Konto: neuere Antwort bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
+  check("Konto: die letzte Antwort bleibt sichtbar", roleOf(1), "admin");
 });
 
-await scenario("Konto: ältere Erfolgsmeldung überschreibt keine neuere Fehlermeldung", async () => {
+await scenario("Konto: Fehler der ersten Änderung lädt vor der zweiten nach", async () => {
   buildPage(accountPage());
   const pending = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  const reloads = [];
+  handlers["POST /api/auth/users/role"] = deferred(pending);
+  handlers["GET /api/auth/users"] = deferred(reloads);
+  const tab = new AccountTab(ADMIN);
+  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  await settle();
+  pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  check("Konto: die zweite Änderung wartet auf die Nachladung", requests.map((r) => `${r.method} ${r.path}`), [
+    "POST /api/auth/users/role",
+    "GET /api/auth/users",
+  ]);
+  reloads[0](usersReply(USERS));
+  await settle();
+  check("Konto: Fehlertext steht vor der zweiten Antwort", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
+  check("Konto: Liste zeigt den gespeicherten Stand vor der zweiten Antwort", roleOf(1), "user");
+  check("Konto: danach geht die zweite Änderung hinaus", requests.at(-1).body, { name: "Anna", role: "admin" });
+  pending[1](usersReply(sortedUsers));
+  const results = await Promise.all([first, second]);
+  check("Konto: erste Änderung meldet Misserfolg, zweite Erfolg", results, [false, true]);
+  check("Konto: Meldung stammt von der zweiten Änderung", $("account-users-msg").textContent, "Gespeichert.");
+  check("Konto: Liste zeigt den Stand der zweiten Änderung", roleOf(1), "admin");
+});
+
+await scenario("Konto: Fehlermeldung der letzten Änderung bleibt stehen", async () => {
+  buildPage(accountPage());
+  const pending = [];
+  handlers["POST /api/auth/users/role"] = deferred(pending);
   handlers["GET /api/auth/users"] = () => usersReply(USERS);
   const tab = new AccountTab(ADMIN);
   const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
   const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  pending[1](response({ error: "Der letzte Administrator bleibt." }, 400));
   await settle();
   pending[0](usersReply(sortedUsers));
+  await settle();
+  pending[1](response({ error: "Der letzte Administrator bleibt." }, 400));
   await Promise.all([first, second]);
-  check("Konto: neuere Fehlermeldung bleibt stehen", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
+  check("Konto: Fehlermeldung bleibt stehen", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
+  check("Konto: Liste zeigt den Server-Stand nach dem Fehler", roleOf(1), "user");
 });
 
-await scenario("Konto: überholte Nachladung überschreibt die neuere Liste nicht", async () => {
+await scenario("Konto: fehlgeschlagene Anlage hält die Schlange nicht an", async () => {
   buildPage(accountPage());
-  const pending = [];
-  const reloads = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
-  const tab = new AccountTab(ADMIN);
-  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
-  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  pending[1](usersReply(sortedUsers));
-  await settle();
-  pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
-  await settle();
-  check("Konto: überholte Änderung lädt nicht nach", reloads.length, 0);
-  await Promise.all([first, second]);
-  check("Konto: neuere Liste bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
-  check("Konto: neuere Erfolgsmeldung bleibt sichtbar", $("account-users-msg").textContent, "Gespeichert.");
-});
-
-await scenario("Konto: überholte Anlage lädt die neuere Liste nicht neu", async () => {
-  buildPage(accountPage());
-  const adds = [];
-  const roles = [];
-  const reloads = [];
-  handlers["POST /api/auth/users"] = () => new Promise((resolve) => adds.push(resolve));
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
+  handlers["POST /api/auth/users"] = () => response({ error: "Name vergeben" }, 400);
+  handlers["POST /api/auth/users/role"] = () => usersReply(sortedUsers);
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
   const tab = new AccountTab(ADMIN);
   const form = $("account-add");
   form.account.value = "Bert";
-  form.role.value = "user";
   form.password.value = "geheim";
-  const first = tab.addUser(form).catch(() => {});
-  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  roles[0](usersReply(sortedUsers));
-  await settle();
-  adds[0](response({ error: "Name vergeben" }, 400));
-  await settle();
-  check("Konto: überholte Anlage lädt nicht nach", reloads.length, 0);
-  await Promise.all([first, second]);
-  check("Konto: neuere Liste bleibt nach überholter Anlage", $("account-users").children[1].querySelector("select").value, "admin");
-});
-
-await scenario("Konto: veraltetes Erstladen überschreibt die neuere Liste nicht", async () => {
-  buildPage(accountPage());
-  const loads = [];
-  const roles = [];
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
-  const tab = new AccountTab(ADMIN);
-  const loading = tab.load();
+  const adding = tab.addUser(form).catch((err) => err.message);
   const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  roles[0](usersReply(sortedUsers));
-  await settle();
-  loads[0](usersReply([ADMIN, { name: "Anna", role: "user" }]));
-  await Promise.all([loading, changing]);
-  check("Konto: neuere Liste bleibt nach veraltetem Erstladen", $("account-users").children[1].querySelector("select").value, "admin");
+  check("Konto: Anlage meldet den Fehler an den Aufrufer", await adding, "Name vergeben");
+  check("Konto: spätere Änderung läuft trotz Fehler", await changing, true);
+  check("Konto: Liste zeigt die spätere Änderung", roleOf(1), "admin");
 });
 
-await scenario("Konto: veraltete Fehlschlag-Nachladung leert kein frisches Token", async () => {
+await scenario("Konto: Token bleibt bei wartenden Änderungen und Fehlern stehen", async () => {
   buildPage(accountPage());
   const pending = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  handlers["POST /api/auth/users/role"] = deferred(pending);
   handlers["GET /api/auth/users"] = () => usersReply(USERS);
   const tab = new AccountTab(ADMIN);
   const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
   const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
   $("account-token-value").append(node("code", {}, "NOTFALL-TOKEN"));
-  pending[1](usersReply(sortedUsers));
   await settle();
   pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  pending[1](usersReply(sortedUsers));
   await Promise.all([first, second]);
-  check("Konto: frisches Token bleibt nach veralteter Änderung", $("account-token-value").children.length, 1);
+  check("Konto: frisches Token bleibt nach Fehler und Nachladung", $("account-token-value").children.length, 1);
 });
 
-await scenario("Konto: fehlgeschlagene aktuelle Änderung leert kein frisches Token", async () => {
+await scenario("Konto: fehlgeschlagene Änderung leert kein frisches Token", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
   handlers["GET /api/auth/users"] = () => usersReply(USERS);
@@ -504,80 +511,62 @@ await scenario("Konto: Öffnen des Reiters leert das Token", async () => {
   check("Konto: Öffnen leert das Token", $("account-token-value").children.length, 0);
 });
 
-await scenario("Konto: zwei Öffnungen überschreiben die neuere Liste nicht", async () => {
+await scenario("Konto: Öffnen leert das Token auch, wenn die Schlange noch arbeitet", async () => {
+  buildPage(accountPage());
+  const pending = [];
+  handlers["POST /api/auth/users/role"] = deferred(pending);
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  $("account-token-value").append(node("code", {}, "NOTFALL-TOKEN"));
+  const opening = tab.load();
+  check("Konto: Token ist beim Öffnen sofort weg", $("account-token-value").children.length, 0);
+  await settle();
+  pending[0](usersReply(sortedUsers));
+  await Promise.all([changing, opening]);
+});
+
+await scenario("Konto: zwei Öffnungen laden nacheinander, die letzte bleibt sichtbar", async () => {
   buildPage(accountPage());
   const loads = [];
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  handlers["GET /api/auth/users"] = deferred(loads);
   const tab = new AccountTab(ADMIN);
   const older = tab.load();
   const newer = tab.load();
-  loads[1](usersReply(sortedUsers));
   await settle();
+  check("Konto: die zweite Öffnung wartet auf die erste", loads.length, 1);
   loads[0](usersReply(USERS));
+  await settle();
+  loads[1](usersReply(sortedUsers));
   await Promise.all([older, newer]);
-  check("Konto: neuere Öffnung bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
+  check("Konto: neuere Öffnung bleibt sichtbar", roleOf(1), "admin");
 });
 
-await scenario("Konto: Nachladung nach Fehler wird von einer neueren Öffnung überholt", async () => {
-  buildPage(accountPage());
-  const roles = [];
-  const reloads = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
-  const tab = new AccountTab(ADMIN);
-  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  roles[0](response({ error: "Der letzte Administrator bleibt." }, 400));
-  await settle();
-  const opening = tab.load();
-  reloads[1](usersReply(sortedUsers));
-  await settle();
-  reloads[0](usersReply(USERS));
-  await Promise.all([changing, opening]);
-  check("Konto: neuere Öffnung bleibt nach überholter Nachladung", $("account-users").children[1].querySelector("select").value, "admin");
-});
-
-await scenario("Konto: Öffnen während einer Änderung zeigt nach ihr keinen alten Stand", async () => {
+await scenario("Konto: Öffnen während einer Änderung zeigt nach ihr den Stand mit ihr", async () => {
   buildPage(accountPage());
   const roles = [];
   const loads = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  handlers["POST /api/auth/users/role"] = deferred(roles);
+  handlers["GET /api/auth/users"] = deferred(loads);
   const tab = new AccountTab(ADMIN);
   const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
   const opening = tab.load();
+  await settle();
+  check("Konto: die Öffnung wartet auf die Änderung", loads.length, 0);
   roles[0](usersReply(sortedUsers));
   await settle();
-  loads[0](usersReply(USERS));
+  check("Konto: die Öffnung fragt nach der Änderung genau einmal ab", loads.length, 1);
+  loads[0](usersReply([...sortedUsers, { name: "Cleo", role: "user" }])); // Stand der Öffnung ist neuer als die Antwort der Änderung
   await Promise.all([changing, opening]);
-  check("Konto: Öffnung während Änderung zeigt nicht den Stand vor ihr", $("account-users").children[1].querySelector("select").value, "admin");
+  check("Konto: Öffnung während Änderung zeigt zuletzt den Stand der Öffnung", $("account-users").children.length, 3);
 });
 
-await scenario("Konto: überholte fehlgeschlagene Änderung verdrängt keine spätere Öffnung", async () => {
-  buildPage(accountPage());
-  const roles = [];
-  const loads = [];
-  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
-  const tab = new AccountTab(ADMIN);
-  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
-  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
-  roles[1](usersReply(sortedUsers));
-  await settle();
-  const opening = tab.load();
-  roles[0](response({ error: "Der letzte Administrator bleibt." }, 400));
-  await settle();
-  loads[0](usersReply(USERS));
-  await Promise.all([first, second, opening]);
-  check("Konto: spätere Öffnung bleibt nach überholter Änderung", $("account-users").children[1].querySelector("select").value, "user");
-  check("Konto: überholte Änderung lädt nicht nach, die Öffnung ist die einzige Abfrage", loads.length, 1);
-});
-
-await scenario("Konto: Öffnen während einer Anlage zeigt nach ihr keinen alten Stand", async () => {
+await scenario("Konto: Öffnen während einer Anlage zeigt nach ihr den Stand mit ihr", async () => {
   buildPage(accountPage());
   const adds = [];
   const loads = [];
-  handlers["POST /api/auth/users"] = () => new Promise((resolve) => adds.push(resolve));
-  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  handlers["POST /api/auth/users"] = deferred(adds);
+  handlers["GET /api/auth/users"] = deferred(loads);
   const tab = new AccountTab(ADMIN);
   const form = $("account-add");
   form.account.value = "Bert";
@@ -585,11 +574,46 @@ await scenario("Konto: Öffnen während einer Anlage zeigt nach ihr keinen alten
   form.password.value = "geheim";
   const adding = tab.addUser(form);
   const opening = tab.load();
-  adds[0](usersReply([ADMIN, USER, { name: "Bert", role: "user" }]));
+  const withBert = [ADMIN, USER, { name: "Bert", role: "user" }];
   await settle();
-  loads[0](usersReply(USERS));
+  adds[0](usersReply(withBert));
+  await settle();
+  check("Konto: die Öffnung fragt nach der Anlage genau einmal ab", loads.length, 1);
+  loads[0](usersReply([...withBert, { name: "Cleo", role: "user" }])); // Stand der Öffnung ist neuer als die Antwort der Anlage
   await Promise.all([adding, opening]);
-  check("Konto: neues Konto bleibt nach Öffnung während der Anlage", $("account-users").children.length, 3);
+  check("Konto: Öffnung während Anlage zeigt zuletzt den Stand der Öffnung", $("account-users").children.length, 4);
+});
+
+await scenario("Konto: Netzfehler der Nachladung hält die Schlange nicht an", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
+  let reload = 0;
+  handlers["GET /api/auth/users"] = () => {
+    if (++reload === 1) throw new TypeError("Failed to fetch"); // fetch selbst scheitert, keine HTTP-Antwort
+    return usersReply(sortedUsers);
+  };
+  const tab = new AccountTab(ADMIN);
+  const saved = await tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  check("Konto: Änderung meldet Misserfolg trotz Netzfehler der Nachladung", saved, false);
+  check("Konto: die Meldung der Änderung bleibt stehen", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
+  await tab.load();
+  check("Konto: spätere Öffnung läuft nach fehlgeschlagener Nachladung", roleOf(1), "admin");
+});
+
+await scenario("Konto: hängende Anfrage endet nach der Frist und gibt die Schlange frei", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users/role"] = () => new Promise(() => {}); // antwortet nie
+  handlers["GET /api/auth/users"] = () => usersReply(sortedUsers);
+  const tab = new AccountTab(ADMIN);
+  const hanging = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  const opening = tab.load();
+  await settle();
+  check("Konto: die Öffnung wartet auf die hängende Anfrage", requests.length, 1);
+  timers[0](); // die Frist der hängenden Anfrage läuft ab
+  check("Konto: hängende Änderung meldet Misserfolg", await hanging, false);
+  await opening;
+  check("Konto: danach lädt die Öffnung die Liste", roleOf(1), "admin");
+  check("Konto: die Meldung der Änderung nennt die Frist", $("account-users-msg").textContent, "Server antwortet nicht");
 });
 
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
@@ -764,6 +788,33 @@ await scenario("Konnektor: Eingaben landen in der Speicherung", async () => {
     enabled: true,
     config: expected,
   });
+});
+
+await scenario("Konnektor: Auswahlfelder und Aktiv-Schalter weichen von den Vorgaben ab", async () => {
+  buildPage(connectorsPage());
+  currentItems = [];
+  const tab = new ConnectorsTab();
+  await tab.load();
+  tab.edit(null);
+  const withSelects = TYPES.find((type) => type.fields.filter((f) => f.kind === "select").length > 1);
+  check("Konnektor: ein Typ mit mehreren Auswahlfeldern ist vorhanden", withSelects !== undefined, true);
+  if (!withSelects) return;
+  const typeSelect = $("conn-form").querySelector("[name=type]");
+  typeSelect.value = withSelects.type;
+  typeSelect.dispatch("change");
+  const form = $("conn-form");
+  const expected = {};
+  check("Konnektor: neuer Konnektor ist vorab aktiv", tab.collect().enabled, true);
+  for (const f of withSelects.fields.filter((f) => f.kind === "select")) {
+    expected[f.key] = f.options.at(-1).value; // nicht die erste Option: die Vorgabe würde sonst jeden Fehler verdecken
+    check(`Konnektor: ${f.key} hat mehrere Optionen`, f.options.length > 1, true);
+    check(`Konnektor: ${f.key} startet mit der ersten Option`, tab.collect().config[f.key], f.options[0].value);
+    form.querySelector(`[name=${f.key}]`).value = expected[f.key];
+  }
+  form.querySelector("[name=enabled]").checked = false;
+  const body = tab.collect();
+  check("Konnektor: Auswahlfelder liefern die gewählten Werte", Object.fromEntries(Object.keys(expected).map((key) => [key, body.config[key]])), expected);
+  check("Konnektor: ausgeschalteter Konnektor meldet enabled false", body.enabled, false);
 });
 
 await scenario("Konnektor: Werte-Liste fügt Zeilen hinzu und entfernt sie", async () => {
