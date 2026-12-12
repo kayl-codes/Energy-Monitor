@@ -28,10 +28,11 @@ class ChannelKeyTest(unittest.TestCase):
             check_channel_keys(doubled)
 
     def test_a_key_that_is_no_text_is_refused(self):
-        for key in (1, None, ["a"]):
-            numbered = [{"key": key, "name": "x", "kind": "circuit"}]
+        # (1, 1): sonst fiele nicht auf, wenn zuerst auf doppelte Schlüssel geprüft würde
+        for keys in ((1,), (None,), (["a"],), (1, 1)):
+            numbered = channels(*keys)
             with (
-                self.subTest(key=key),
+                self.subTest(keys=keys),
                 self.assertRaisesRegex(TypeError, "Anführungszeichen"),
             ):
                 check_channel_keys(numbered)
