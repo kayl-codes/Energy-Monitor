@@ -14,6 +14,8 @@ import secrets
 import sqlite3
 import threading
 
+from .config import is_reserved_key
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channel (
     key TEXT PRIMARY KEY,
@@ -218,10 +220,13 @@ class Store:
     # ------------------------------------------------------------------ Kanäle
 
     def channels(self):
+        """Zeilen früherer Kanäle mit heute abgelehntem Namen bleiben in der Datenbank (die
+        Messwerte darunter können von der Quelle stammen), gelten aber nicht mehr als Kanal."""
         rows = self._rows("SELECT key, name, phase, price, alarm_w FROM channel")
         return [
             {"key": k, "name": n, "phase": p, "price": pr, "alarm_w": a}
             for k, n, p, pr, a in rows
+            if not is_reserved_key(k)
         ]
 
     def update_channel(self, key, name, phase, price, alarm_w=None):
@@ -440,7 +445,8 @@ class Store:
         for gid, key in self._rows(
             "SELECT grp_id, channel_key FROM grp_member ORDER BY channel_key"
         ):
-            members.setdefault(gid, []).append(key)
+            if not is_reserved_key(key):
+                members.setdefault(gid, []).append(key)
         return [
             {"id": gid, "name": name, "members": members.get(gid, []), "alarm_w": a}
             for gid, name, a in groups

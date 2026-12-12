@@ -81,6 +81,11 @@ RESERVED_CHANNEL_KEYS = frozenset(
 GROUP_KEY = re.compile(r"g\d+", re.ASCII)
 
 
+def is_reserved_key(key):
+    """True für Namen, die Quellen, Zählerständen oder Gruppen gehören."""
+    return key in RESERVED_CHANNEL_KEYS or GROUP_KEY.fullmatch(key) is not None
+
+
 def check_channel_keys(channels):
     """Jeder Schlüssel nur einmal und nicht reserviert; sonst startet der Server nicht.
 
@@ -92,7 +97,7 @@ def check_channel_keys(channels):
         key = channel["key"]
         if key in seen:
             raise ValueError(fmt("Kanal-Schlüssel {} kommt doppelt vor", key))
-        if key in RESERVED_CHANNEL_KEYS or GROUP_KEY.fullmatch(key):
+        if is_reserved_key(key):
             raise ValueError(
                 fmt("Kanal-Schlüssel {} ist für Quellen oder Gruppen reserviert", key)
             )
