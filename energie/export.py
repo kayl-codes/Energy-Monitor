@@ -62,7 +62,10 @@ FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 def text_cell(value):
     """Nutzereingaben wie Namen: Zeichen, mit denen Excel eine Formel beginnt, bekommen ein Hochkomma davor."""
-    return f"'{value}" if value.startswith(FORMULA_START) else value
+    # führende Leerzeichen zählen nicht: „ =1+1“ wird in Tabellenkalkulationen trotzdem ausgewertet
+    if value.startswith(FORMULA_START) or value.lstrip().startswith(FORMULA_START):
+        return f"'{value}"
+    return value
 
 
 def tr_energy(part, name):

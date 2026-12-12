@@ -110,7 +110,11 @@ class RestrictTest(unittest.TestCase):
         cut = access.restrict_summary(named, scope(["kueche"], {"export": True}))
         self.assertNotIn("energy", cut)
         rows = export.summary_rows(cut, export.parse_options({}))
-        self.assertTrue(rows)
+        cells = [
+            cell for row in rows[1:] for cell in row
+        ]  # Datenzeilen, nicht nur die Kopfzeile
+        self.assertIn("kueche", cells)
+        self.assertNotIn("garage", cells)
 
     def test_summary_without_totals_keeps_only_allowed_circuits_and_full_groups(self):
         out = access.restrict_summary(self.summary, scope(["kueche"]))
@@ -145,7 +149,10 @@ class RestrictTest(unittest.TestCase):
             "warnings": ["mDNS läuft nicht"],
         }
         shown = access.restrict_alarms(log, scope(["kueche", "wohnzi"]))
-        self.assertEqual(len(shown["log"]), 2)  # Kreis kueche und Gruppe 1
+        self.assertEqual(
+            shown["log"],
+            [{"kind": KIND_CHANNEL, "ref": "kueche"}, {"kind": KIND_GROUP, "ref": "1"}],
+        )  # Kreis kueche und Gruppe 1, sonst nichts
         self.assertEqual(shown["warnings"], [])
         off = access.restrict_alarms(log, scope(["kueche"], {"alarms": False}))
         self.assertEqual(off["log"], [])
@@ -602,6 +609,15 @@ UI_ANSWER = {
     "selected": ["kueche", "wohnzi", "g1", "g2", "pv", "kellerkreis"],
     "chart": {"kueche": 1, "g2": 2, "pv": 3, "theme": "dark"},
 }
+
+
+class TextCellTest(unittest.TestCase):
+    def test_leading_whitespace_does_not_hide_a_formula(self):
+        self.assertEqual(export.text_cell(" =1+1"), "' =1+1")
+        self.assertEqual(export.text_cell("\t+x"), "'\t+x")
+
+    def test_plain_names_stay_unchanged(self):
+        self.assertEqual(export.text_cell("Küche"), "Küche")
 
 
 class UiSettingsTest(unittest.TestCase):
