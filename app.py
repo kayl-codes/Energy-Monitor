@@ -60,6 +60,11 @@ def config_file(folder):
     return os.environ.get(CONFIG_ENV) or os.path.join(folder, "config.json")
 
 
+def has_content(path):
+    """False auch für eine leere Datei: SQLite nähme sie als neue Datenbank."""
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
 def database_beside_program(config_path):
     """Datenbankpfad, den `config_path` mit dem Programmordner als Datenordner ergäbe."""
     try:
@@ -77,7 +82,7 @@ def check_data_dir(home, config_path, db_path):
     LOG.info("Datenordner: %s", home)
     if not os.path.isfile(config_path):
         LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
-    if os.path.isfile(db_path):
+    if has_content(db_path):
         return
     # im Programmordner: ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen
     # auch die Datei im Programmordner: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
@@ -87,12 +92,13 @@ def check_data_dir(home, config_path, db_path):
         config_path,
     )
     candidates = map(database_beside_program, configs)
-    if previous := next(filter(os.path.isfile, candidates), None):
+    if previous := next(filter(has_content, candidates), None):
         raise SystemExit(
             f"Datenbank {db_path} fehlt, die bisherige liegt in {previous}. "
-            f"Die Daten nach {home} verschieben oder {HOME_ENV} entfernen."
+            "Den Server beenden und die Daten (auch -wal und -shm) nach "
+            f"{home} verschieben oder {HOME_ENV} entfernen."
         )
-    LOG.warning("Neue, leere Datenbank wird angelegt: %s", db_path)
+    LOG.warning("Noch keine Datenbank unter %s", db_path)
 
 
 def import_ha(store, cfg, args):
@@ -287,10 +293,10 @@ def main():
     home = data_dir()
     config_path = config_file(home)
     cfg = load_config(config_path, home)
+    check_data_dir(home, config_path, cfg["db_path"])
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return
-    check_data_dir(home, config_path, cfg["db_path"])
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)

@@ -1,4 +1,3 @@
-# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """ENERGIE_HOME: Konfiguration und Daten getrennt vom Programmordner."""
 
 import json
@@ -11,11 +10,18 @@ from unittest import mock
 import app as program
 
 
+def write(path, content=b"Daten"):
+    with open(path, "wb") as fh:
+        fh.write(content)
+
+
 class DataDirTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = os.path.abspath(folder.name)
+        # nie der Ordner des Repos: dort kann eine echte Datenbank liegen
+        self.program = self.program_folder()
 
     def config(self, name, db_path):
         path = os.path.join(self.home, name)
@@ -26,13 +32,14 @@ class DataDirTest(unittest.TestCase):
     def opened(self, env):
         """main() bis zum Öffnen der Datenbank; liefert (Konfigurationsdatei, Datenbank).
 
-        Die von main() geladene Konfiguration bleibt in `self.cfg`.
+        Die erste von main() geladene Konfiguration (die des Servers) bleibt in `self.cfg`.
         """
         load = program.load_config
+        loaded = []
 
         def remember(*args):
-            self.cfg = load(*args)
-            return self.cfg
+            loaded.append(load(*args))
+            return loaded[-1]
 
         with (
             mock.patch.dict(os.environ, env),
@@ -47,6 +54,7 @@ class DataDirTest(unittest.TestCase):
                 if name not in env:
                     os.environ.pop(name, None)
             program.main()
+        self.cfg = loaded[0]
         self.assertEqual(store.call_args.args[0], required.call_args.args[1])
         return required.call_args.args
 
@@ -96,12 +104,12 @@ class DataDirTest(unittest.TestCase):
         return store
 
     def test_old_data_outside_the_data_folder_stops_the_start(self):
-        folder = self.program_folder()
+        folder = self.program
         # auch ein eingestellter Pfad der bisherigen Konfiguration zählt
         with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
             json.dump({"db_path": "alt.db"}, fh)
         old = os.path.join(folder, "alt.db")
-        open(old, "wb").close()
+        write(old)
         store = mock.Mock()
         with self.assertRaisesRegex(SystemExit, "fehlt, die bisherige liegt in .*alt"):
             self.import_ha(store)
@@ -109,24 +117,24 @@ class DataDirTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.home), [])
 
     def test_the_configured_file_of_the_old_service_counts_too(self):
-        folder = self.program_folder()
+        folder = self.program
         config = os.path.join(folder, "eigene.json")
         with open(config, "w", encoding="utf-8") as fh:
             json.dump({"db_path": "alt.db"}, fh)
-        open(os.path.join(folder, "alt.db"), "wb").close()
+        write(os.path.join(folder, "alt.db"))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha(config=config)
 
     def test_the_old_file_counts_when_the_service_points_to_a_new_one(self):
-        folder = self.program_folder()
+        folder = self.program
         with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
             json.dump({"db_path": "alt.db"}, fh)
-        open(os.path.join(folder, "alt.db"), "wb").close()
+        write(os.path.join(folder, "alt.db"))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha(config=os.path.join(self.home, "config.json"))
 
     def test_an_unreadable_old_configuration_is_named(self):
-        folder = self.program_folder()
+        folder = self.program
         with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
             fh.write("{")
         with self.assertRaisesRegex(
@@ -135,8 +143,8 @@ class DataDirTest(unittest.TestCase):
             self.import_ha()
 
     def test_without_an_own_data_folder_an_old_database_does_not_stop(self):
-        folder = self.program_folder()
-        open(os.path.join(folder, "energie.db"), "wb").close()
+        folder = self.program
+        write(os.path.join(folder, "energie.db"))
         new = os.path.join(folder, "neu.db")
         config = os.path.join(folder, "eigene.json")
         with open(config, "w", encoding="utf-8") as fh:
@@ -145,27 +153,37 @@ class DataDirTest(unittest.TestCase):
         self.assertEqual(self.import_ha(config=config).call_args.args[0], new)
 
     def test_a_moved_config_without_its_database_stops_the_start(self):
-        folder = self.program_folder()
+        folder = self.program
         self.config("config.json", "alt.db")
-        open(os.path.join(folder, "alt.db"), "wb").close()
+        write(os.path.join(folder, "alt.db"))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha()
         self.assertEqual(os.listdir(self.home), ["config.json"])
 
+    def test_an_empty_file_in_the_data_folder_does_not_count_as_moved(self):
+        write(os.path.join(self.program, "energie.db"))
+        write(os.path.join(self.home, "energie.db"), b"")
+        with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
+            self.import_ha()
+
+    def test_the_password_reset_names_the_database_left_behind(self):
+        write(os.path.join(self.program, "energie.db"))
+        with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
+            self.opened({program.HOME_ENV: self.home})
+
     def test_a_database_in_the_data_folder_is_used(self):
-        folder = self.program_folder()
-        open(os.path.join(folder, "energie.db"), "wb").close()
+        folder = self.program
+        write(os.path.join(folder, "energie.db"))
         new = os.path.join(self.home, "energie.db")
-        open(new, "wb").close()
+        write(new)
         self.assertEqual(self.import_ha().call_args.args[0], new)
 
     def test_a_fresh_data_folder_starts_and_says_so(self):
-        self.program_folder()
         with self.assertLogs(program.LOG, "WARNING") as logs:
             store = self.import_ha()
         store.assert_called_once()
         self.assertIn("Keine Konfiguration", "".join(logs.output))
-        self.assertIn("Neue, leere Datenbank", "".join(logs.output))
+        self.assertIn("Noch keine Datenbank", "".join(logs.output))
 
     def test_an_empty_config_variable_counts_as_unset(self):
         config = self.config("config.json", "daten.db")
