@@ -166,6 +166,13 @@ class DataDirTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
             self.import_ha()
 
+    def test_an_empty_file_beside_the_program_does_not_stop_the_start(self):
+        write(os.path.join(self.program, "energie.db"), b"")
+        with self.assertLogs(program.LOG, "WARNING") as logs:
+            store = self.import_ha()
+        store.assert_called_once()
+        self.assertIn("Noch keine Datenbank", "".join(logs.output))
+
     def test_the_password_reset_names_the_database_left_behind(self):
         write(os.path.join(self.program, "energie.db"))
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in"):
