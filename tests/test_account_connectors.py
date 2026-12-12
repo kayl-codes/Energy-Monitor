@@ -1,4 +1,3 @@
-# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Reiter „Konto“ und „Konnektoren“ der Einstellungen: die echten Module laufen in Node."""
 
 import json

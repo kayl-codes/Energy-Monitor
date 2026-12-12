@@ -1,4 +1,3 @@
-// Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 // Prüfhelfer für tests/test_account_connectors.py: Führt die echten Reiter static/account.js und
 // static/connectors.js in Node aus. Ein kleiner DOM-Baum (Elemente, Auswahllisten, Ereignisse, Suche
 // nach id, Name, Klasse), eine Fetch-Attrappe mit festgelegten Antworten und Zeitgeber, die der Test
@@ -410,6 +409,50 @@ await scenario("Konto: ältere Erfolgsmeldung überschreibt keine neuere Fehlerm
   check("Konto: neuere Fehlermeldung bleibt stehen", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
 });
 
+await scenario("Konto: überholte Nachladung überschreibt die neuere Liste nicht", async () => {
+  buildPage(accountPage());
+  const pending = [];
+  const reloads = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  pending[1](usersReply(sortedUsers));
+  await settle();
+  pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  check("Konto: Nachladung wurde angestoßen", reloads.length, 1);
+  reloads.at(-1)(usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  await Promise.all([first, second]);
+  check("Konto: neuere Liste bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
+  check("Konto: neuere Erfolgsmeldung bleibt sichtbar", $("account-users-msg").textContent, "Gespeichert.");
+});
+
+await scenario("Konto: überholte Anlage lädt die neuere Liste nicht neu", async () => {
+  buildPage(accountPage());
+  const adds = [];
+  const roles = [];
+  const reloads = [];
+  handlers["POST /api/auth/users"] = () => new Promise((resolve) => adds.push(resolve));
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "user";
+  form.password.value = "geheim";
+  const first = tab.addUser(form).catch(() => {});
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  roles[0](usersReply(sortedUsers));
+  await settle();
+  adds[0](response({ error: "Name vergeben" }, 400));
+  await settle();
+  reloads.at(-1)(usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  await Promise.all([first, second]);
+  check("Konto: neuere Liste bleibt nach überholter Anlage", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
 await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
@@ -708,7 +751,7 @@ await scenario("Konnektor: Löschen braucht Bestätigung", async () => {
   await tab.remove(dach);
   await settle();
   check("Konnektor: Bestätigung nennt den Namen", confirmTexts.at(-1), "Konnektor „Dach“ löschen?");
-  check("Konnektor: Löschen sendet die Kennung", requests.filter((r) => r.path === "/api/connectors/delete").at(-1), {
+  check("Konnektor: Löschen sendet die Kennung", requests.findLast((r) => r.path === "/api/connectors/delete"), {
     method: "POST",
     path: "/api/connectors/delete",
     body: { id: "c1" },

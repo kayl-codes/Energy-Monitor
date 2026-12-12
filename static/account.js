@@ -24,13 +24,15 @@ export class AccountTab {
     return this.user.role === "admin";
   }
 
-  async load() {
+  // isCurrent: überholte Nachladungen dürfen weder Liste noch Meldung überschreiben
+  async load(isCurrent = () => true) {
     $("account-token-value").replaceChildren(); // ein Token bleibt nicht stehen
     if (!this.isAdmin) return;
     try {
-      this.showUsers((await api(USERS_URL)).users);
+      const { users } = await api(USERS_URL);
+      if (isCurrent()) this.showUsers(users);
     } catch (err) {
-      setMsg($("account-users-msg"), err.message, true);
+      if (isCurrent()) setMsg($("account-users-msg"), err.message, true);
     }
   }
 
@@ -56,7 +58,7 @@ export class AccountTab {
     try {
       ({ users } = await api(USERS_URL, data));
     } catch (err) {
-      await this.load(); // eine überholte Änderung zeigt sonst den alten Stand
+      await this.load(() => mine === this.changes); // eine überholte Änderung zeigt sonst den alten Stand
       throw err;
     }
     if (mine === this.changes) this.showUsers(users); // nur die letzte Antwort zeigen
@@ -130,7 +132,7 @@ export class AccountTab {
       }
       return true;
     } catch (err) {
-      await this.load();
+      await this.load(latest);
       if (latest()) setMsg($("account-users-msg"), err.message, true);
       return false;
     }
