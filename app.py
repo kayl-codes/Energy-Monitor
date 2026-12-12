@@ -8,6 +8,7 @@ Die Logik liegt im Paket 'energie'.
 
 import argparse
 import getpass
+import glob
 import logging
 import os
 import sqlite3
@@ -23,7 +24,7 @@ from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
-from energie.config import load_config
+from energie.config import DEFAULTS, load_config
 from energie.connectors import ConnectorManager
 from energie.ha_import import open_statistics, run_import
 from energie.mdns import DEFAULT_HOSTNAME, MdnsResponder, MdnsWatchdog
@@ -38,6 +39,128 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 LOG = logging.getLogger("energie")
 CONFIG_ENV = "ENERGIE_CONFIG"
+CONFIG_NAME = "config.json"
+HOME_ENV = "ENERGIE_HOME"  # Datenordner, wenn Programm und Daten getrennt liegen
+
+
+def data_dir():
+    """Ordner, gegen den `config.json`, Datenbank und Sicherungen aufgelöst werden.
+
+    Ohne `ENERGIE_HOME` der Programmordner. Ein gesetzter, aber fehlender Ordner bricht ab:
+    Sonst liefe der Server still mit den Vorgaben oder einer leeren Datenbank.
+    """
+    home = os.environ.get(HOME_ENV)
+    if not home:
+        return BASE_DIR
+    if not os.path.isdir(home):
+        raise SystemExit(f"{HOME_ENV}={home} ist kein Ordner.")
+    return os.path.abspath(home)
+
+
+def config_file(folder):
+    """`ENERGIE_CONFIG`, sonst `config.json` im Ordner; eine leere Variable zählt nicht."""
+    return os.environ.get(CONFIG_ENV) or os.path.join(folder, CONFIG_NAME)
+
+
+def has_content(path):
+    """False auch für eine leere Datei: SQLite nähme sie als neue Datenbank."""
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def database_beside_program(config_path):
+    """Datenbankpfad, den `config_path` mit dem Programmordner als Datenordner ergäbe."""
+    try:
+        return load_config(config_path, BASE_DIR)["db_path"]
+    except (OSError, ValueError, TypeError) as exc:
+        raise SystemExit(
+            f"Bisherige Konfiguration {config_path} nicht lesbar: {exc}"
+        ) from exc
+
+
+def previous_config_paths(config_path):
+    """Konfigurationen, die ohne ENERGIE_HOME gegolten haben können."""
+    # ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen; auch die Datei
+    # im Programmordner zählt: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
+    paths = (
+        config_file(BASE_DIR),
+        os.path.join(BASE_DIR, CONFIG_NAME),
+        config_path,
+    )
+    return tuple(dict.fromkeys(paths))
+
+
+def check_database(home, config_path, db_path):
+    """Nie still leer anfangen, solange die bisherige Datenbank im Programmordner liegt."""
+    if has_content(db_path):
+        return
+    candidates = map(database_beside_program, previous_config_paths(config_path))
+    if previous := next(filter(has_content, candidates), None):
+        raise SystemExit(
+            f"Datenbank {db_path} fehlt, die bisherige liegt in {previous}. "
+            "Den Server beenden und die Daten (auch -wal und -shm) nach "
+            f"{home} verschieben oder {HOME_ENV} entfernen."
+        )
+    LOG.warning("Noch keine Datenbank unter %s", db_path)
+
+
+def check_config(home, config_path):
+    """Nie still mit den Vorgaben laufen, während die bisherige Konfiguration zurückblieb."""
+    if os.path.isfile(config_path):
+        return
+    previous = os.path.join(BASE_DIR, CONFIG_NAME)
+    if os.path.isfile(previous):
+        raise SystemExit(
+            f"Konfiguration {config_path} fehlt, die bisherige liegt in {previous}. "
+            f"Die Datei nach {home} verschieben oder {HOME_ENV} entfernen."
+        )
+    LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
+
+
+def old_backup_dirs(config_path):
+    """Sicherungsordner, die ohne ENERGIE_HOME in Gebrauch gewesen sein können."""
+    folders = {os.path.join(BASE_DIR, DEFAULTS["backup_dir"])}
+    for path in previous_config_paths(config_path):
+        try:
+            folders.add(load_config(path, BASE_DIR)["backup_dir"])
+        except (OSError, ValueError, TypeError) as exc:
+            # nur für den Hinweis gebraucht: kein Grund, den Start abzubrechen
+            LOG.warning(
+                "Bisherige Konfiguration %s nicht lesbar: %s "
+                "(ein dort eingestellter Sicherungsordner wird nicht geprüft)",
+                path,
+                exc,
+            )
+    return folders
+
+
+def warn_old_backups(config_path, backup_dir):
+    """Sicherungen am bisherigen Ort zeigt die Oberfläche nicht mehr."""
+    used = os.path.normcase(backup_dir)
+    for old in sorted(old_backup_dirs(config_path)):
+        snapshots = os.path.join(glob.escape(old), "energie-*.db")
+        if os.path.normcase(old) != used and glob.glob(snapshots):
+            LOG.warning(
+                "Am bisherigen Ort liegen noch Sicherungen: %s (laut Konfiguration gilt %s; "
+                "ein in der Oberfläche eingestellter Ordner geht vor)",
+                old,
+                backup_dir,
+            )
+
+
+def check_data_dir(home, config_path, cfg):
+    """Mit eigenem Datenordner nie still ohne die bisherigen Daten starten."""
+    if home == BASE_DIR:
+        return
+    LOG.info("Datenordner: %s", home)
+    # z. B. die alte Zeile in energie.service nach dem Umzug: sonst gälten still die Vorgaben
+    if os.environ.get(CONFIG_ENV) and not os.path.isfile(config_path):
+        raise SystemExit(
+            f"{CONFIG_ENV} zeigt auf {config_path}, die Datei fehlt. Den Pfad anpassen oder "
+            f"{CONFIG_ENV} entfernen (dann gilt {CONFIG_NAME} in {home})."
+        )
+    check_database(home, config_path, cfg["db_path"])
+    check_config(home, config_path)
+    warn_old_backups(config_path, cfg["backup_dir"])
 
 
 def import_ha(store, cfg, args):
@@ -122,8 +245,8 @@ def require_database(config_path, db_path):
         raise SystemExit(f"Konfiguration {config_path} nicht gefunden.")
     if not os.path.isfile(db_path):
         raise SystemExit(
-            f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV}, "
-            "die Variable hier genauso setzen."
+            f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV} "
+            f"oder {HOME_ENV}, die Variablen hier genauso setzen."
         )
     try:
         found = is_energy_database(db_path)
@@ -229,8 +352,10 @@ def main():
     command = args.import_ha or resetting  # kein Serverstart
     if not command and startup_guard(BASE_DIR):
         respawn()
-    config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
-    cfg = load_config(config_path, BASE_DIR)
+    home = data_dir()
+    config_path = config_file(home)
+    cfg = load_config(config_path, home)
+    check_data_dir(home, config_path, cfg)
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return

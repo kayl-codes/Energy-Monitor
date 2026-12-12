@@ -15,7 +15,14 @@ python app.py
 ```
 
 Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
-(Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite).
+(Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite). Beides und die Sicherungen
+liegen im Programmordner, mit der Umgebungsvariable `ENERGIE_HOME` in einem eigenen Ordner. Dafür
+den Server beenden und die vorhandenen Daten dorthin verschieben (`config.json`, die Datenbank samt
+`-wal` und `-shm`, den Ordner `backups/`): Bleiben Datenbank oder Konfiguration zurück, bricht der
+Start ab, statt leer oder mit den Vorgaben anzufangen. Zeigt `ENERGIE_CONFIG` (etwa in
+`energie.service`) noch auf den alten Ort, den Pfad anpassen oder die Zeile entfernen. Ältere
+Versionen kennen `ENERGIE_HOME` nicht und fangen im Programmordner leer an: Wer auf eine solche
+Version zurückgeht, verschiebt die Daten vorher dorthin zurück.
 
 Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf legst du das Admin-Konto an; dafür brauchst du den Einrichtungscode aus dem
 Protokoll des Servers (siehe „Ersteinrichtung“ unter „Anmeldung und Benutzer“).
@@ -43,7 +50,7 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   python app.py --reset-password NAME
   ```
   Unter Linux als Dienstbenutzer (`sudo -u energie python3 /opt/energie-web/app.py --reset-password NAME`).
-  Läuft die Installation mit `ENERGIE_CONFIG`, die Variable vorher genauso setzen. Das Konto wird
+  Läuft die Installation mit `ENERGIE_CONFIG` oder `ENERGIE_HOME`, die Variablen vorher genauso setzen. Das Konto wird
   bei Bedarf angelegt und ist danach Administrator.
 - **Sitzungen** gelten 30 Tage und überstehen einen Neustart. Nach fünf Fehlversuchen ist die
   Anmeldung von diesem Gerät 5 Minuten gesperrt.
@@ -475,7 +482,7 @@ python app.py --import-ha --ha-db "X:\home-assistant_v2.db"   # ohne Token, dire
 ```
 
 Aufrufen im Projektordner (dort liegt `app.py`), bei Bedarf mit `$env:ENERGIE_CONFIG` auf die
-verwendete Konfiguration. Beim Import aus der Recorder-Datenbank wird auch der Tageshöchststand
+verwendete Konfiguration (und `$env:ENERGIE_HOME` wie beim Server). Beim Import aus der Recorder-Datenbank wird auch der Tageshöchststand
 des Batterie-Ladestands übernommen.
 
 - Die Adresse kommt aus `ha_url` in `config.json` (nur ohne `--ha-db`). Die Quellen-Zuordnung muss vorher in
