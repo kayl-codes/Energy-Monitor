@@ -371,6 +371,11 @@ await scenario("Konto: Rollenwechsel", async () => {
   own.value = "user";
   own.dispatch("change");
   await settle();
+  check("Konto: eigene Rolle sendet Name und Rolle", requests.findLast((q) => q.method === "POST"), {
+    method: "POST",
+    path: "/api/auth/users/role",
+    body: { name: "Chef", role: "user" },
+  });
   check("Konto: eigene Rolle lädt die Seite neu", reloads, 1);
 });
 
@@ -1175,7 +1180,10 @@ await scenario("Konnektor: Schaltflächen lösen die Aktionen aus", async () => 
   await settle();
   check("Konnektor: „Löschen“ fragt nach", confirmTexts.length, 1);
   const removed = requests.findLast((r) => r.method === "POST");
-  check("Konnektor: „Löschen“ sendet die Löschanfrage", removed?.path, "/api/connectors/delete");
+  check("Konnektor: „Löschen“ sendet die Kennung des angezeigten Konnektors", [removed?.path, removed?.body], [
+    "/api/connectors/delete",
+    { id: "c1" },
+  ]);
 });
 
 await scenario("Konto: hängende Anlage endet nach der Frist und gibt die Schlange frei", async () => {
