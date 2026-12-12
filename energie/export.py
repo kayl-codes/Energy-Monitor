@@ -128,28 +128,39 @@ def summary_rows(summary, options):
     return rows
 
 
-def series_rows(summary, series, options):
-    chosen = [e for e in entries(summary, options["parts"]) if e[1] in series["series"]]
+def _series_head(chosen, options):
     head = [tr("Von")]
     for part, _key, name, _kwh, _cost in chosen:
         label = f"{tr(PART_LABELS[part])} {tr_energy(part, name)}"
-        head.append(f"{label} kWh")
+        # Kreis- und Gruppennamen stehen in den Überschriften: ebenso gegen Formeln schützen
+        head.append(text_cell(f"{label} kWh"))
         if options["costs"]:
-            head.append(f"{label} €")
+            head.append(text_cell(f"{label} €"))
         if options["price"]:
-            head.append(f"{label} €/kWh")
-    rows = [head]
+            head.append(text_cell(f"{label} €/kWh"))
+    return head
+
+
+def _series_cells(chosen, series, i, options):
+    cells = []
+    for _part, key, _name, _kwh, _cost in chosen:
+        data = series["series"][key]
+        kwh = data["kwh"][i]
+        cost = data["cost"][i] if "cost" in data else None
+        cells.append(number(kwh, "kwh"))
+        if options["costs"]:
+            cells.append(number(cost, "cost"))
+        if options["price"]:
+            cells.append(number(price_of(kwh, cost), "price"))
+    return cells
+
+
+def series_rows(summary, series, options):
+    chosen = [e for e in entries(summary, options["parts"]) if e[1] in series["series"]]
+    rows = [_series_head(chosen, options)]
     for i, start in enumerate(series["buckets"][:-1]):
         row = [time.strftime("%Y-%m-%d %H:%M", time.localtime(start))]
-        for _part, key, _name, _kwh, _cost in chosen:
-            data = series["series"][key]
-            kwh = data["kwh"][i]
-            cost = data["cost"][i] if "cost" in data else None
-            row.append(number(kwh, "kwh"))
-            if options["costs"]:
-                row.append(number(cost, "cost"))
-            if options["price"]:
-                row.append(number(price_of(kwh, cost), "price"))
+        row.extend(_series_cells(chosen, series, i, options))
         rows.append(row)
     return rows
 

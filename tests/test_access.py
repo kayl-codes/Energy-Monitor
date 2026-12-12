@@ -21,7 +21,13 @@ GROUPS = [
 
 
 def user(access_keys, flags=None, role=USER):
-    return {"name": "Anna", "role": role, "access": access_keys, "flags": flags}
+    # ohne Angabe gelten die Standardfreigaben, wie beim Anlegen eines Kontos
+    return {
+        "name": "Anna",
+        "role": role,
+        "access": access_keys,
+        "flags": access.DEFAULT_FLAGS if flags is None else flags,
+    }
 
 
 def scope(access_keys, flags=None):
@@ -46,9 +52,16 @@ class ScopeTest(unittest.TestCase):
         found = scope(["kueche", "hauptphase-l1", "unbekannt"])
         self.assertEqual(found["allowed"], {"kueche"})
 
+    def test_unknown_role_sees_nothing(self):
+        # eine unbekannte Rolle in der Datenbank darf nicht als unbeschränkt gelten
+        found = access.scope_for(user(None, role="gast"), CIRCUITS, GROUPS)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["allowed"], set())
+
     def test_defective_flags_count_as_not_granted(self):
+        # fehlende oder defekte Angaben zählen als nicht freigegeben (auch Alarme)
         flags = scope(["kueche"], {"totals": "ja", "export": 1})["flags"]
-        self.assertEqual(flags, access.DEFAULT_FLAGS)
+        self.assertEqual(flags, {"totals": False, "alarms": False, "export": False})
 
 
 class RestrictTest(unittest.TestCase):
@@ -319,6 +332,11 @@ class RefusalTest(unittest.TestCase):
         )
         self.assertIsNone(auth_http.refusal("GET", "/api/summary", {"role": USER}))
 
+    def test_managers_may_export_csv(self):
+        self.assertIsNone(
+            auth_http.refusal("GET", "/api/export.csv", {"role": MANAGER})
+        )
+
 
 class CostAndExportTest(unittest.TestCase):
     def setUp(self):
@@ -425,12 +443,12 @@ _G1_SERIES = {
 
 
 class SeriesKeyTest(unittest.TestCase):
-    def test_granted_circuit_named_like_a_group_is_shown(self):
-        # Ein Kreis namens „g1“ ist ein Kreis, auch wenn Gruppe 1 hier unvollständig ist
+    def test_granted_circuit_named_like_a_group_stays_hidden(self):
+        # Ein Kreis „g1“ kann mit der Gruppenreihe „g1“ zusammenfallen: fail-closed, verborgen
         out = access.restrict_series(
             _G1_SERIES, access.scope_for(user(["g1"]), {"g1", "kueche"}, GROUPS)
         )
-        self.assertIn("g1", out["series"])
+        self.assertEqual(out["series"], {})
 
     def test_ungranted_circuit_named_like_a_group_stays_hidden(self):
         out = access.restrict_series(
@@ -506,6 +524,13 @@ class DefaultAccessTest(unittest.TestCase):
     def test_new_account_without_list_sees_nothing(self):
         self.store.add_account("Neu", USER, "pw", 0, access=None, flags={})
         self.assertEqual(self._access("Neu"), "[]")
+
+    def test_role_only_demotion_by_an_old_process_gets_an_empty_list(self):
+        # ein älterer Prozess schreibt nur die Rolle: der Trigger füllt die Liste
+        self.store.add_account("Chef", ADMIN, "pw", 0, access=None, flags={})
+        self.store.add_account("Zweiter", ADMIN, "pw", 0, access=None, flags={})
+        self.store._db.execute("UPDATE account SET role = 'user' WHERE name = 'Chef'")
+        self.assertEqual(self._access("Chef"), "[]")
 
     def test_legacy_user_keeps_unrestricted_access_on_resave(self):
         self.store.add_account("Alt", USER, "pw", 0, access=None, flags={})

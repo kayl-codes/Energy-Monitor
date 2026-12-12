@@ -46,6 +46,7 @@ export class AccountTab {
     this.circuits = circuits;
     this.deleting = new Set(); // Konten, deren Löschung gerade läuft
     this.saving = new Set(); // Konten, deren Zugriff gerade gespeichert wird: Schalter sind gesperrt
+    this.drafts = new Map(); // Passwort-Entwürfe je Konto, bis sie gespeichert sind
     this.tail = Promise.resolve(); // Laden und Änderungen der Benutzerliste laufen nacheinander
     this.accounts = [];
     this.selected = null;
@@ -324,6 +325,10 @@ export class AccountTab {
   }
 
   resetForm(a) {
+    // Das Passwort eines Administrators setzt nur ein Administrator (der Server lehnt es sonst ab)
+    if (a.role === "admin" && !this.isAdmin) {
+      return h("p", { class: "muted small" }, t("Das Passwort eines Administrators setzt nur ein Administrator zurück."));
+    }
     const input = el("input", null, {
       type: "password",
       name: "password",
@@ -332,6 +337,9 @@ export class AccountTab {
       maxlength: "128",
       autocomplete: "new-password",
     });
+    // Ein Neuaufbau der Detailansicht (etwa durch eine Änderung in der Liste) soll den Entwurf behalten
+    input.value = this.drafts.get(a.name) ?? "";
+    input.addEventListener("input", () => this.drafts.set(a.name, input.value));
     const form = h(
       "form",
       { class: "stack" },
@@ -443,6 +451,7 @@ export class AccountTab {
       await this.refreshList().catch((error_) => console.warn("Kontenliste nach Fehler nicht neu geladen", error_));
       throw err;
     }
+    this.drafts.delete(name);
     form.reset();
     return `Neues Passwort für ${name} gespeichert.`;
   }

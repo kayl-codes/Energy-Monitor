@@ -43,7 +43,10 @@ USER_GET = frozenset(
 USER_POST = frozenset({"/api/ui", "/api/auth/password"})
 # Manager: Kreise, Gruppen, Preise, Alarm-Schwellen, Push und Konten (nicht Konnektoren,
 # Quellen, System, Sicherung, Update, Notfall-Token)
-MANAGER_GET = frozenset({"/api/push", "/api/alarm-settings", "/api/auth/users"})
+USERS_PATH = "/api/auth/users"
+MANAGER_GET = frozenset(
+    {"/api/push", "/api/alarm-settings", USERS_PATH, "/api/export.csv"}
+)
 MANAGER_POST = frozenset(
     {
         "/api/channel",
@@ -54,7 +57,7 @@ MANAGER_POST = frozenset(
         "/api/push",
         "/api/push/test",
         "/api/alarm-settings",
-        "/api/auth/users",
+        USERS_PATH,
         "/api/auth/users/password",
         "/api/auth/users/role",
         "/api/auth/users/access",
@@ -249,14 +252,14 @@ class AuthApi:
     def __init__(self, auth, circuits):
         self.auth = auth
         self.circuits = circuits  # Aufruf liefert die Schlüssel aller Kreise
-        self.get_routes = {"/api/auth": self.state, "/api/auth/users": self.users}
+        self.get_routes = {"/api/auth": self.state, USERS_PATH: self.users}
         self.post_routes = {
             "/api/auth/setup": self.setup,
             "/api/auth/login": self.login,
             "/api/auth/logout": self.logout,
             "/api/auth/emergency": self.emergency,
             "/api/auth/password": self.password,
-            "/api/auth/users": self.add_user,
+            USERS_PATH: self.add_user,
             "/api/auth/users/password": self.reset_password,
             "/api/auth/users/role": self.set_role,
             "/api/auth/users/access": self.set_access,

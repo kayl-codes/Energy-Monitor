@@ -16,6 +16,8 @@ from .alarms import KIND_CHANNEL, KIND_GROUP
 from .i18n import fmt
 
 USER = "user"  # wie auth.USER; hier nicht importiert, sonst entstünde ein Import-Zyklus
+ADMIN = "admin"  # wie auth.ADMIN
+MANAGER = "manager"  # wie auth.MANAGER
 
 FLAGS = ("totals", "alarms", "export")
 DEFAULT_FLAGS = {"totals": False, "alarms": True, "export": False}
@@ -40,7 +42,7 @@ def flags_of(user):
     """Freigaben des Kontos; fehlende oder defekte Angaben zählen als nicht freigegeben."""
     stored = user.get("flags") or {}
     return {
-        key: stored[key] if isinstance(stored.get(key), bool) else DEFAULT_FLAGS[key]
+        key: stored[key] if isinstance(stored.get(key), bool) else False
         for key in FLAGS
     }
 
@@ -50,9 +52,16 @@ def scope_for(user, circuits, groups):
 
     circuits: Schlüssel aller Kreise (ohne Hauptphasen); groups: Gruppen aus dem Speicher.
     """
-    if user is None or user.get("role") != USER or user.get("access") is None:
+    # Nur Administratoren, Manager und Benutzer ohne Liste (Altbestand) sehen alles; jede andere Rolle
+    # bekommt nichts (fail-closed)
+    role = user.get("role") if user else None
+    if (
+        user is None
+        or role in (ADMIN, MANAGER)
+        or (role == USER and user.get("access") is None)
+    ):
         return UNRESTRICTED
-    allowed = set(user["access"]) & set(circuits)
+    allowed = set(user.get("access") or []) & set(circuits)
     full = {
         g["id"]
         for g in groups
@@ -102,10 +111,12 @@ def group_id(key):
 
 
 def _granted(key, scope):
-    """Sieht dieses Konto die Reihe? Kreise zählen zuerst, auch wenn ihr Schlüssel nach Gruppe aussieht."""
+    """Sieht dieses Konto die Reihe? Ein Kreis mit gruppenähnlichem Schlüssel („g1“) ist mehrdeutig:
+    seine Reihe kann die Gruppenreihe sein, also wird sie verborgen (fail-closed)."""
+    gid = group_id(key)
     if key in scope["circuits"]:
-        return key in scope["allowed"]
-    return group_id(key) in scope["groups"]
+        return gid is None and key in scope["allowed"]
+    return gid in scope["groups"]
 
 
 def restrict_series(answer, scope):

@@ -158,6 +158,12 @@ SQL_ACCESS_DEFAULT = (
     "WHEN NEW.access IS NULL AND NEW.role = 'user' BEGIN "
     "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
 )
+# Auch ältere Prozesse, die nur die Rolle schreiben: Herabgestufte ohne Liste sehen nichts
+SQL_ACCESS_DEMOTE = (
+    "CREATE TRIGGER IF NOT EXISTS account_access_demote_v1 AFTER UPDATE OF role ON account "
+    "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+)
 SQL_DELETE_ACCOUNT = (
     "DELETE FROM account WHERE name = ? AND (role != 'admin' "
     "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
@@ -223,6 +229,7 @@ class Store:
                             raise
             # Konten ohne Freigabeliste (etwa von einem älteren Prozess angelegt) sehen nichts
             self._db.execute(SQL_ACCESS_DEFAULT)
+            self._db.execute(SQL_ACCESS_DEMOTE)
 
     # ------------------------------------------------------------------ Hilfen
 
