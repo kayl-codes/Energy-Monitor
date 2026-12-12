@@ -410,6 +410,8 @@ await scenario("Konto: Löschen braucht Bestätigung", async () => {
 // Gemeinsame Hilfe: Antwort, die der Test von Hand freigibt
 const deferred = (queue) => () => new Promise((resolve) => queue.push(resolve));
 const roleOf = (index) => $("account-users").children[index].querySelector("select").value;
+// Namen der angezeigten Konten: prüft, welche Zeilen stehen, nicht nur wie viele
+const accountNames = () => [...$("account-users").children].map((li) => li.querySelector("strong").textContent);
 
 await scenario("Konto: Änderungen laufen nacheinander und die letzte Antwort bleibt sichtbar", async () => {
   buildPage(accountPage());
@@ -747,7 +749,7 @@ await scenario("Konto: zweiter Klick auf Löschen löscht nicht noch einmal", as
   deletes[0](usersReply([ADMIN]));
   await settle();
   check("Konto: Löschen meldet Erfolg", $("account-users-msg").textContent, "Gespeichert.");
-  check("Konto: Liste ohne das gelöschte Konto", $("account-users").children.length, 1);
+  check("Konto: Liste ohne das gelöschte Konto", accountNames(), ["Chef"]);
   // Anna kommt zurück (anderes Gerät): die Löschung ist wieder möglich, die Sperre wurde freigegeben
   handlers["GET /api/auth/users"] = () => usersReply(USERS);
   await tab.load();
@@ -769,7 +771,7 @@ await scenario("Konto: nach fehlgeschlagener Löschung geht ein neuer Versuch", 
   $("account-users").children[1].querySelector("button").dispatch("click");
   await settle();
   check("Konto: zweiter Versuch fragt erneut", confirmTexts.length - asked, 2);
-  check("Konto: zweiter Versuch löscht das Konto", [...$("account-users").children].length, 1);
+  check("Konto: zweiter Versuch löscht das Konto", accountNames(), ["Chef"]);
 });
 
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
@@ -1144,7 +1146,7 @@ await scenario("Konto: Anlegen-Formular sendet beim Absenden", async () => {
     path: "/api/auth/users",
     body: { name: "Bert", role: "user", password: "geheim" },
   });
-  check("Konto: Liste zeigt das neue Konto", $("account-users").children.length, 3);
+  check("Konto: Liste zeigt das neue Konto", accountNames(), ["Chef", "Anna", "Bert"]);
 });
 
 // Schaltfläche einer Zeile oder des Formulars über ihre Beschriftung
