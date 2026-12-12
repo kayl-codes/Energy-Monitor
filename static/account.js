@@ -24,15 +24,20 @@ export class AccountTab {
     return this.user.role === "admin";
   }
 
-  // isCurrent: überholte Nachladungen dürfen weder Liste noch Meldung überschreiben
-  async load(isCurrent = () => true) {
-    $("account-token-value").replaceChildren(); // ein Token bleibt nicht stehen
+  // isCurrent: überholte Nachladungen dürfen weder Liste noch Meldung ändern.
+  // Ohne Vorgabe (Öffnen des Reiters) gilt: seit dem Start kam weder eine Änderung noch ein neueres Laden.
+  async load(isCurrent) {
+    const started = this.changes;
+    const seq = (this.loadSeq = (this.loadSeq ?? 0) + 1);
+    // Jedes Laden zählt mit: ein späteres Laden macht jede ältere Antwort überholt
+    const current = () => (isCurrent ? isCurrent() : this.changes === started) && this.loadSeq === seq;
+    if (!isCurrent) $("account-token-value").replaceChildren(); // beim Öffnen: ein Token bleibt nicht stehen
     if (!this.isAdmin) return;
     try {
       const { users } = await api(USERS_URL);
-      if (isCurrent()) this.showUsers(users);
+      if (current()) this.showUsers(users);
     } catch (err) {
-      if (isCurrent()) setMsg($("account-users-msg"), err.message, true);
+      if (current()) setMsg($("account-users-msg"), err.message, true);
     }
   }
 

@@ -453,6 +453,89 @@ await scenario("Konto: überholte Anlage lädt die neuere Liste nicht neu", asyn
   check("Konto: neuere Liste bleibt nach überholter Anlage", $("account-users").children[1].querySelector("select").value, "admin");
 });
 
+await scenario("Konto: veraltetes Erstladen überschreibt die neuere Liste nicht", async () => {
+  buildPage(accountPage());
+  const loads = [];
+  const roles = [];
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const loading = tab.load();
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  roles[0](usersReply(sortedUsers));
+  await settle();
+  loads[0](usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  await Promise.all([loading, changing]);
+  check("Konto: neuere Liste bleibt nach veraltetem Erstladen", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
+await scenario("Konto: veraltete Fehlschlag-Nachladung leert kein frisches Token", async () => {
+  buildPage(accountPage());
+  const pending = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => pending.push(resolve));
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  $("account-token-value").append(node("code", {}, "NOTFALL-TOKEN"));
+  pending[1](usersReply(sortedUsers));
+  await settle();
+  pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await Promise.all([first, second]);
+  check("Konto: frisches Token bleibt nach veralteter Änderung", $("account-token-value").children.length, 1);
+});
+
+await scenario("Konto: fehlgeschlagene aktuelle Änderung leert kein frisches Token", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  $("account-token-value").append(node("code", {}, "NOTFALL-TOKEN"));
+  await tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  check("Konto: Token bleibt nach fehlgeschlagener Änderung", $("account-token-value").children.length, 1);
+});
+
+await scenario("Konto: Öffnen des Reiters leert das Token", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  $("account-token-value").append(node("code", {}, "NOTFALL-TOKEN"));
+  await tab.load();
+  check("Konto: Öffnen leert das Token", $("account-token-value").children.length, 0);
+});
+
+await scenario("Konto: zwei Öffnungen überschreiben die neuere Liste nicht", async () => {
+  buildPage(accountPage());
+  const loads = [];
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const older = tab.load();
+  const newer = tab.load();
+  loads[1](usersReply(sortedUsers));
+  await settle();
+  loads[0](usersReply(USERS));
+  await Promise.all([older, newer]);
+  check("Konto: neuere Öffnung bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
+await scenario("Konto: Nachladung nach Fehler wird von einer neueren Öffnung überholt", async () => {
+  buildPage(accountPage());
+  const roles = [];
+  const reloads = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => reloads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  roles[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  const opening = tab.load();
+  reloads[1](usersReply(sortedUsers));
+  await settle();
+  reloads[0](usersReply(USERS));
+  await Promise.all([changing, opening]);
+  check("Konto: neuere Öffnung bleibt nach überholter Nachladung", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
 await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
