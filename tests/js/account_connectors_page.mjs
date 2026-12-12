@@ -357,7 +357,8 @@ await scenario("Konto: Rollenwechsel", async () => {
 await scenario("Konto: Zurücksetzen-Formular startet in index.html verborgen", async () => {
   const { readFile } = await import("node:fs/promises");
   const html = await readFile(new URL("index.html", staticUrl), "utf8");
-  const tag = /<form id="account-reset"[^>]*>/.exec(html)?.[0] ?? "";
+  // Reihenfolge der Attribute egal: das Formular über seine id finden, dann auf „hidden“ prüfen
+  const tag = /<form\b[^>]*\bid="account-reset"[^>]*>/.exec(html)?.[0] ?? "";
   check("Konto: index.html blendet das Zurücksetzen-Formular aus", /\shidden[\s>]/.test(tag), true);
 });
 
@@ -422,8 +423,7 @@ await scenario("Konto: überholte Nachladung überschreibt die neuere Liste nich
   await settle();
   pending[0](response({ error: "Der letzte Administrator bleibt." }, 400));
   await settle();
-  check("Konto: Nachladung wurde angestoßen", reloads.length, 1);
-  reloads.at(-1)(usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  check("Konto: überholte Änderung lädt nicht nach", reloads.length, 0);
   await Promise.all([first, second]);
   check("Konto: neuere Liste bleibt sichtbar", $("account-users").children[1].querySelector("select").value, "admin");
   check("Konto: neuere Erfolgsmeldung bleibt sichtbar", $("account-users-msg").textContent, "Gespeichert.");
@@ -448,7 +448,7 @@ await scenario("Konto: überholte Anlage lädt die neuere Liste nicht neu", asyn
   await settle();
   adds[0](response({ error: "Name vergeben" }, 400));
   await settle();
-  reloads.at(-1)(usersReply([ADMIN, { name: "Anna", role: "user" }]));
+  check("Konto: überholte Anlage lädt nicht nach", reloads.length, 0);
   await Promise.all([first, second]);
   check("Konto: neuere Liste bleibt nach überholter Anlage", $("account-users").children[1].querySelector("select").value, "admin");
 });
@@ -534,6 +534,41 @@ await scenario("Konto: Nachladung nach Fehler wird von einer neueren Öffnung ü
   reloads[0](usersReply(USERS));
   await Promise.all([changing, opening]);
   check("Konto: neuere Öffnung bleibt nach überholter Nachladung", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
+await scenario("Konto: Öffnen während einer Änderung zeigt nach ihr keinen alten Stand", async () => {
+  buildPage(accountPage());
+  const roles = [];
+  const loads = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  const opening = tab.load();
+  roles[0](usersReply(sortedUsers));
+  await settle();
+  loads[0](usersReply(USERS));
+  await Promise.all([changing, opening]);
+  check("Konto: Öffnung während Änderung zeigt nicht den Stand vor ihr", $("account-users").children[1].querySelector("select").value, "admin");
+});
+
+await scenario("Konto: überholte Nachladung verdrängt keine spätere Öffnung", async () => {
+  buildPage(accountPage());
+  const roles = [];
+  const loads = [];
+  handlers["POST /api/auth/users/role"] = () => new Promise((resolve) => roles.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const first = tab.change("/api/auth/users/role", { name: "Anna", role: "user" });
+  const second = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  roles[1](usersReply(sortedUsers));
+  await settle();
+  const opening = tab.load();
+  roles[0](response({ error: "Der letzte Administrator bleibt." }, 400));
+  await settle();
+  loads[0](usersReply(USERS));
+  await Promise.all([first, second, opening]);
+  check("Konto: spätere Öffnung bleibt nach überholter Änderung", $("account-users").children[1].querySelector("select").value, "user");
 });
 
 await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async () => {
@@ -830,10 +865,14 @@ await scenario("Konnektor: Löschen braucht Bestätigung", async () => {
   check("Konnektor: Fehler beim Löschen steht im Formular", $("conn-form-msg").textContent, "gesperrt");
   check("Konnektor: Formular bleibt bei Löschfehler offen", $("conn-form").hidden, false);
 
-  handlers["POST /api/connectors/delete"] = () => response({});
+  handlers["POST /api/connectors/delete"] = () => {
+    currentItems = [];
+    return response({});
+  };
   await tab.remove(dach);
   await settle();
   check("Konnektor: Bestätigung nennt den Namen", confirmTexts.at(-1), "Konnektor „Dach“ löschen?");
+  check("Konnektor: gelöschter Konnektor verschwindet aus der Liste", $("conn-list").children[0].textContent, "Noch kein Konnektor eingerichtet.");
   check("Konnektor: Löschen sendet die Kennung", requests.findLast((r) => r.path === "/api/connectors/delete"), {
     method: "POST",
     path: "/api/connectors/delete",

@@ -27,10 +27,12 @@ export class AccountTab {
   // isCurrent: überholte Nachladungen dürfen weder Liste noch Meldung ändern.
   // Ohne Vorgabe (Öffnen des Reiters) gilt: seit dem Start kam weder eine Änderung noch ein neueres Laden.
   async load(isCurrent) {
-    const started = this.changes;
-    const seq = (this.loadSeq = (this.loadSeq ?? 0) + 1);
+    if (isCurrent && !isCurrent()) return; // überholte Änderung: nichts nachladen und kein späteres Laden verdrängen
+    const { changes: started, settled } = this;
     // Jedes Laden zählt mit: ein späteres Laden macht jede ältere Antwort überholt
-    const current = () => (isCurrent ? isCurrent() : this.changes === started) && this.loadSeq === seq;
+    const seq = (this.loadSeq = (this.loadSeq ?? 0) + 1);
+    const current = () =>
+      (isCurrent ? isCurrent() : this.changes === started && this.settled === settled) && this.loadSeq === seq;
     if (!isCurrent) $("account-token-value").replaceChildren(); // beim Öffnen: ein Token bleibt nicht stehen
     if (!this.isAdmin) return;
     try {
@@ -66,6 +68,7 @@ export class AccountTab {
       await this.load(() => mine === this.changes); // eine überholte Änderung zeigt sonst den alten Stand
       throw err;
     }
+    this.markSettled();
     if (mine === this.changes) this.showUsers(users); // nur die letzte Antwort zeigen
     form.reset();
     form.role.value = "user";
@@ -125,12 +128,19 @@ export class AccountTab {
     return this.changes;
   }
 
+  // Erfolgreich gespeicherte Änderung: Ladevorgänge, die während ihr liefen, können veraltete Daten bringen.
+  // Fehlgeschlagene Änderungen verändern den Server nicht und zählen nicht.
+  markSettled() {
+    this.settled = (this.settled ?? 0) + 1;
+  }
+
   // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
   async change(url, data) {
     const mine = this.nextChange();
     const latest = () => mine === this.changes; // nur die letzte Änderung zeigt Liste und Meldung
     try {
       const { users } = await api(url, data);
+      this.markSettled();
       if (latest()) {
         this.showUsers(users);
         setMsg($("account-users-msg"), "Gespeichert.");
