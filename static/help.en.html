@@ -62,6 +62,15 @@
       The language (Deutsch or English) applies to the whole server, so to all devices, push
       messages and reports.</li>
   </ol>
+  <p>Own channels in <code>config.json</code> each need their own <code>key</code>. Reserved are
+    <code>house</code>, <code>soc</code>, <code>grid_import</code>, <code>grid_export</code>,
+    <code>pv</code>, <code>bat_discharge</code>, <code>bat_charge</code>, <code>meter_import</code>,
+    <code>meter_export</code> and group keys such as <code>g1</code>. Otherwise the server does not
+    start and names the key in the log: change it in <code>config.json</code> and restart. The channel
+    then starts with an empty history; set name, price, alarm threshold and group again in the
+    interface; the server lists the old ones in the log at startup. Values stored earlier under the name of a source or meter
+    reading now count towards it; values under <code>house</code>, <code>soc</code> or a group key
+    are no longer shown.</p>
 
   <h3>The views</h3>
   <ul>

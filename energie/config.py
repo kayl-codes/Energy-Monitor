@@ -4,6 +4,10 @@
 import json
 import logging
 import os
+import re
+
+from .flows import METER_STORE_KEYS, SOURCE_KEYS
+from .i18n import fmt
 
 LOG = logging.getLogger("energie")
 
@@ -67,6 +71,45 @@ DEFAULTS = {
     # nur einschalten, wenn ein Proxy auf diesem Rechner X-Forwarded-For selbst setzt (README)
     "trust_proxy": False,
 }
+
+
+# Kanal-Schlüssel dürfen nicht wie Quellen oder Gruppen aussehen: Messung und Auswertung legen sie
+# in denselben Reihen ab, ein Kreis mit diesem Namen und deren Werte würden sich überschreiben.
+RESERVED_CHANNEL_KEYS = frozenset(
+    {"house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()}
+)
+GROUP_KEY = re.compile(r"g\d+", re.ASCII)
+
+
+def is_reserved_key(key):
+    """True für Namen, die Quellen, Zählerständen oder Gruppen gehören, und für alles, was kein
+    Text ist (alte Datenbanken können eine Zeile ohne Schlüssel enthalten)."""
+    if not isinstance(key, str):
+        return True
+    return key in RESERVED_CHANNEL_KEYS or GROUP_KEY.fullmatch(key) is not None
+
+
+def check_channel_keys(channels):
+    """Jeder Schlüssel nur einmal und nicht reserviert; sonst startet der Server nicht.
+
+    Nicht Teil von `load_config`: Passwort-Reset und Datenordner-Prüfung müssen auch eine
+    Konfiguration lesen können, mit der der Server nicht startet.
+    """
+    seen = set()
+    for channel in channels:
+        key = channel["key"]
+        # 1 und "1" wären in der Datenbank derselbe Schlüssel
+        if not isinstance(key, str):
+            raise TypeError(
+                fmt("Kanal-Schlüssel {} muss in Anführungszeichen stehen", key)
+            )
+        if key in seen:
+            raise ValueError(fmt("Kanal-Schlüssel {} kommt doppelt vor", key))
+        if is_reserved_key(key):
+            raise ValueError(
+                fmt("Kanal-Schlüssel {} ist für Quellen oder Gruppen reserviert", key)
+            )
+        seen.add(key)
 
 
 def default_channels():

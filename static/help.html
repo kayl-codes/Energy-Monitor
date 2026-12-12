@@ -65,6 +65,15 @@
       Die Sprache (Deutsch oder English) gilt für den ganzen Server, also für alle Geräte, Push-
       Meldungen und Berichte.</li>
   </ol>
+  <p>Eigene Kanäle in <code>config.json</code> brauchen je einen eigenen <code>key</code>. Reserviert
+    sind <code>house</code>, <code>soc</code>, <code>grid_import</code>, <code>grid_export</code>,
+    <code>pv</code>, <code>bat_discharge</code>, <code>bat_charge</code>, <code>meter_import</code>,
+    <code>meter_export</code> und Gruppen-Schlüssel wie <code>g1</code>. Sonst startet der Server
+    nicht und nennt den Schlüssel im Protokoll: in <code>config.json</code> ändern und neu starten.
+    Der Kanal beginnt dann mit leerem Verlauf; Name, Preis, Alarmschwelle und Gruppe in der
+    Oberfläche neu setzen; die alten nennt der Server beim Start im Protokoll. Früher unter dem Namen einer Quelle oder eines
+    Zählerstands gespeicherte Werte zählen jetzt dort mit; Werte unter <code>house</code>,
+    <code>soc</code> oder einem Gruppen-Schlüssel werden nicht mehr angezeigt.</p>
 
   <h3>Die Ansichten</h3>
   <ul>
