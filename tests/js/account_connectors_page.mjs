@@ -729,6 +729,20 @@ await scenario("Konto: zweiter Klick auf Löschen löscht nicht noch einmal", as
   check("Konto: danach ist die Löschung wieder möglich", [...$("account-users").children].length, 1);
 });
 
+await scenario("Konto: nach fehlgeschlagener Löschung geht ein neuer Versuch", async () => {
+  await adminList();
+  handlers["POST /api/auth/users/delete"] = () => response({ error: "gesperrt" }, 400);
+  const asked = confirmTexts.length;
+  $("account-users").children[1].querySelector("button").dispatch("click");
+  await settle();
+  check("Konto: fehlgeschlagene Löschung meldet den Grund", $("account-users-msg").textContent, "gesperrt");
+  handlers["POST /api/auth/users/delete"] = () => usersReply([ADMIN]);
+  $("account-users").children[1].querySelector("button").dispatch("click");
+  await settle();
+  check("Konto: zweiter Versuch fragt erneut", confirmTexts.length - asked, 2);
+  check("Konto: zweiter Versuch löscht das Konto", [...$("account-users").children].length, 1);
+});
+
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => usersReply(sortedUsers);
