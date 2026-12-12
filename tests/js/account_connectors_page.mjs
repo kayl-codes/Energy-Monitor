@@ -237,13 +237,13 @@ const usersReply = (users) => response({ users });
 const connectorsReply = () => response({ types: TYPES, categories: CATEGORIES, items: currentItems });
 
 // Wie das echte fetch: ein ausgelöstes Abbruchsignal beendet die Anfrage mit AbortError
+const abortion = (signal) =>
+  new Promise((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("Abgebrochen", "AbortError"))));
 const withAbort = (result, signal) =>
   signal
     ? Promise.race([
-        result,
-        new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(new DOMException("Abgebrochen", "AbortError"))),
-        ),
+        result.then((res) => ({ ...res, json: () => Promise.race([res.json(), abortion(signal)]) })),
+        abortion(signal),
       ])
     : result;
 
@@ -289,6 +289,7 @@ const { ConnectorsTab } = await import(new URL("connectors.js", staticUrl).href)
 
 // ---------------------------------------------------------------- Konto
 
+const TIMEOUT_TEXT = "Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein.";
 const ADMIN = { name: "Chef", role: "admin" };
 const USER = { name: "Anna", role: "user" };
 const USERS = [ADMIN, USER];
@@ -613,7 +614,51 @@ await scenario("Konto: hängende Anfrage endet nach der Frist und gibt die Schla
   check("Konto: hängende Änderung meldet Misserfolg", await hanging, false);
   await opening;
   check("Konto: danach lädt die Öffnung die Liste", roleOf(1), "admin");
-  check("Konto: die Meldung der Änderung nennt die Frist", $("account-users-msg").textContent, "Server antwortet nicht");
+  check("Konto: die Meldung der Änderung nennt die Frist", $("account-users-msg").textContent, TIMEOUT_TEXT);
+});
+
+await scenario("Konto: Frist gilt auch für den Antworttext", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }); // Köpfe da, Körper bleibt aus
+  const tab = new AccountTab(ADMIN);
+  const opening = tab.load();
+  await settle();
+  timers[0]();
+  await opening;
+  check("Konto: ausbleibender Antworttext endet mit der Fristmeldung", $("account-users-msg").textContent, TIMEOUT_TEXT);
+  check("Konto: ausbleibender Antworttext lässt die Liste leer", $("account-users").children.length, 0);
+});
+
+await scenario("Konto: ausbleibender Antworttext einer Änderung endet mit der Fristmeldung", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users/role"] = () => ({ ok: true, status: 200, json: () => new Promise(() => {}) });
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  await settle();
+  timers[0]();
+  check("Konto: Änderung ohne Antworttext meldet Misserfolg", await changing, false);
+  check("Konto: Meldung nennt die Frist und die mögliche Speicherung", $("account-users-msg").textContent, TIMEOUT_TEXT);
+});
+
+await scenario("Konto: verspätete Frist nach erfolgreicher Antwort ändert nichts", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  await tab.load();
+  timers[0](); // die Frist läuft erst nach der Antwort ab
+  await settle();
+  check("Konto: Liste bleibt nach verspäteter Frist stehen", $("account-users").children.length, 2);
+  check("Konto: verspätete Frist meldet nichts", $("account-users-msg").textContent, "");
+});
+
+await scenario("Konto: Abmeldung (401) mit Frist lädt die Seite neu und meldet den Grund", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => ({ ok: false, status: 401, json: async () => ({ error: "Nicht angemeldet" }) });
+  const tab = new AccountTab(ADMIN);
+  await tab.load();
+  check("Konto: 401 lädt die Seite neu", reloads, 1);
+  check("Konto: 401 meldet den Fehlertext", $("account-users-msg").textContent, "Nicht angemeldet");
 });
 
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
@@ -882,7 +927,9 @@ await scenario("Konnektor: Speichern schließt das Formular und lädt neu", asyn
   timers.shift()();
   await settle();
   check("Konnektor: nach dem Nachladen ist kein Timer mehr offen", timers.length, 0);
-  check("Konnektor: Liste zeigt den neuen Stand", $("conn-list").children[0].querySelector("small").textContent.startsWith(`${SIGNAL_TYPE.label} · verbunden`), true);
+  check("Konnektor: Liste zeigt genau einen Eintrag", $("conn-list").children.length, 1);
+  check("Konnektor: Liste nennt Name und Kennung des gespeicherten Konnektors", $("conn-list").children[0].querySelector("strong").textContent, "Neu (c9)");
+  check("Konnektor: Liste zeigt den neuen Stand", $("conn-list").children[0].querySelector("small").textContent, `${SIGNAL_TYPE.label} · verbunden`);
 });
 
 await scenario("Konnektor: Speicherfehler bleibt im Formular", async () => {

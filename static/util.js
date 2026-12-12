@@ -40,21 +40,30 @@ export async function api(path, body, timeoutMs) {
   const opts = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
-  const res = timeoutMs ? await fetchWithin(path, opts, timeoutMs) : await fetch(path, opts);
-  const data = await res.json().catch(() => ({}));
+  const { res, data } = timeoutMs ? await readWithin(path, opts, timeoutMs) : await readResponse(path, opts);
   if (res.status === 401) window.location.reload(); // abgemeldet: zur Anmeldung
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-async function fetchWithin(path, opts, timeoutMs) {
+async function readResponse(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+// Die Frist gilt für Anfrage und Antworttext: Bleibt der Körper aus, endet das Lesen mit dem Abbruch.
+// Der Server kann die Änderung trotzdem noch speichern; darauf weist die Meldung hin.
+async function readWithin(path, opts, timeoutMs) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const timedOut = () => new Error(t("Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein."));
   try {
-    return await fetch(path, { ...opts, signal: abort.signal });
+    const out = await readResponse(path, { ...opts, signal: abort.signal });
+    if (abort.signal.aborted) throw timedOut(); // der Abbruch beim Lesen des Körpers wird in readResponse zu {}
+    return out;
   } catch (err) {
-    if (abort.signal.aborted) throw new Error(t("Server antwortet nicht"));
-    throw err;
+    throw abort.signal.aborted ? timedOut() : err;
   } finally {
     clearTimeout(timer);
   }
