@@ -57,6 +57,14 @@ def number(value, kind):
     return f"{value:.{DECIMALS[kind]}f}".replace(".", ",")
 
 
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def text_cell(value):
+    """Nutzereingaben wie Namen: Zeichen, mit denen Excel eine Formel beginnt, bekommen ein Hochkomma davor."""
+    return f"'{value}" if value.startswith(FORMULA_START) else value
+
+
 def tr_energy(part, name):
     """Namen der Energie-Zeilen übersetzen; Namen von Gruppen und Kreisen sind Nutzereingaben."""
     return tr(name) if part == "energy" else name
@@ -74,13 +82,13 @@ def entries(summary, parts):
     out = []
     if "groups" in parts:
         out += [
-            ("groups", g["key"], g["name"], g["kwh"], g["cost"])
+            ("groups", g["key"], g["name"], g["kwh"], g.get("cost"))
             for g in summary["groups"]
         ]
     for part, kind in (("circuits", "circuit"), ("mains", "main")):
         if part in parts:
             out += [
-                (part, c["key"], c["name"], c["kwh"], c["cost"])
+                (part, c["key"], c["name"], c["kwh"], c.get("cost"))
                 for c in summary["channels"]
                 if c["kind"] == kind
             ]
@@ -107,7 +115,11 @@ def summary_rows(summary, options):
         head.append(tr("Preis (€/kWh)"))
     rows = [head]
     for part, _key, name, kwh, cost in entries(summary, options["parts"]):
-        row = [tr(PART_LABELS[part]), tr_energy(part, name), number(kwh, "kwh")]
+        row = [
+            tr(PART_LABELS[part]),
+            text_cell(tr_energy(part, name)),
+            number(kwh, "kwh"),
+        ]
         if options["costs"]:
             row.append(number(cost, "cost"))
         if options["price"]:

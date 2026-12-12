@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from energie import access, auth_http, export
+from energie import access, auth_http, export, store
 from energie.alarms import KIND_CHANNEL, KIND_GROUP
 from energie.auth import ADMIN, MANAGER, USER, Auth, Throttle
 from energie.store import Store
@@ -110,7 +110,8 @@ class RestrictTest(unittest.TestCase):
     def test_totals_flag_adds_house_figures_but_no_other_circuits(self):
         out = access.restrict_summary(self.summary, scope(["kueche"], {"totals": True}))
         self.assertEqual(out["totals"], {"mains_kwh": 9.0})
-        self.assertEqual([c["key"] for c in out["channels"]], ["kueche"])
+        # Hauptphasen gehören zu den Gesamtwerten, andere Kreise bleiben verborgen
+        self.assertEqual([c["key"] for c in out["channels"]], ["kueche", "L1"])
 
     def test_series_drops_other_circuits_sources_and_partial_groups(self):
         out = access.restrict_series(self.series, scope(["kueche", "waschm"]))
@@ -321,3 +322,163 @@ class RefusalTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CostAndExportTest(unittest.TestCase):
+    def setUp(self):
+        self.answer = {
+            "period": {},
+            "channels": [
+                {
+                    "key": "kueche",
+                    "kind": "circuit",
+                    "name": "Küche",
+                    "kwh": 1.0,
+                    "cost": 0.3,
+                },
+                {"key": "L1", "kind": "main", "name": "L1", "kwh": 2.0, "cost": 1.0},
+            ],
+            "groups": [
+                {"id": 1, "key": "g1", "name": "Erdgeschoss", "kwh": 1.0, "cost": 0.3}
+            ],
+            "energy": {},
+        }
+
+    def test_costs_are_cut_without_totals(self):
+        # Im Mischpreis steckt der Hausverbrauch: ohne Gesamtwerte-Freigabe keine Kosten
+        out = access.restrict_summary(self.answer, scope(["kueche", "wohnzi"]))
+        self.assertNotIn("cost", out["channels"][0])
+        self.assertNotIn("cost", out["groups"][0])
+        self.assertEqual([c["key"] for c in out["channels"]], ["kueche"])
+        kept = access.restrict_summary(
+            self.answer, scope(["kueche", "wohnzi"], {"totals": True})
+        )
+        self.assertEqual(kept["channels"][0]["cost"], 0.3)
+        self.assertEqual(
+            kept["channels"][1]["cost"], 1.0
+        )  # Hauptphase mit Gesamtwerten
+        self.assertEqual(kept["groups"][0]["cost"], 0.3)
+
+    def test_series_costs_are_cut_without_totals(self):
+        series = {
+            "period": {},
+            "buckets": [0, 1],
+            "series": {
+                "kueche": {"kwh": [1.0], "cost": [0.3]},
+                "g1": {"kwh": [1.0], "cost": [0.3]},
+                "L1": {"kwh": [2.0], "cost": [1.0]},
+            },
+        }
+        out = access.restrict_series(series, scope(["kueche"]))
+        self.assertEqual(out["series"]["kueche"], {"kwh": [1.0]})
+        self.assertNotIn("g1", out["series"])  # Gruppe nicht vollständig freigegeben
+        full = access.restrict_series(series, scope(["kueche", "wohnzi"]))
+        self.assertEqual(full["series"]["g1"], {"kwh": [1.0]})
+        kept = access.restrict_series(series, scope(["kueche"], {"totals": True}))
+        self.assertEqual(kept["series"]["L1"]["cost"], [1.0])
+        self.assertEqual(kept["series"]["kueche"]["cost"], [0.3])
+
+    def test_export_with_restricted_costs_still_builds_rows(self):
+        cut = access.restrict_summary(self.answer, scope(["kueche"], {"export": True}))
+        rows = export.summary_rows(cut, export.parse_options({"costs": "1"}))
+        self.assertEqual(rows[1][1], "Küche")
+        self.assertEqual(rows[1][3], "")  # keine Kosten ohne Gesamtwerte, kein „None“
+
+    def test_names_that_excel_reads_as_formula_are_marked_as_text(self):
+        self.assertEqual(export.text_cell("=HYPERLINK(x)"), "'=HYPERLINK(x)")
+        self.assertEqual(export.text_cell("Küche"), "Küche")
+        for prefix in export.FORMULA_START:
+            summary = {
+                "channels": [
+                    {
+                        "key": "c",
+                        "kind": "circuit",
+                        "name": f"{prefix}x",
+                        "kwh": 1.0,
+                        "cost": 0.1,
+                    },
+                    {
+                        "key": "m",
+                        "kind": "main",
+                        "name": f"{prefix}y",
+                        "kwh": 1.0,
+                        "cost": 0.1,
+                    },
+                ],
+                "groups": [],
+            }
+            rows = export.summary_rows(
+                summary, export.parse_options({"parts": "circuits,mains"})
+            )
+            for row in rows[1:]:
+                self.assertTrue(row[1].startswith("'"), repr(prefix))
+        summary = {
+            "channels": [],
+            "groups": [{"key": "g1", "name": "-=1+2", "kwh": 1.0, "cost": 0.1}],
+        }
+        rows = export.summary_rows(summary, export.parse_options({"parts": "groups"}))
+        self.assertEqual(rows[1][1], "'-=1+2")
+        self.assertEqual(rows[1][2], "1,000")
+
+
+class SeriesKeyTest(unittest.TestCase):
+    def test_circuit_key_shaped_like_a_group_stays_hidden(self):
+        # Ein Kreis namens „g1“ darf nicht als Gruppe 1 durchrutschen (Gruppe 1 ist hier unvollständig)
+        series = {
+            "period": {},
+            "buckets": [0, 1],
+            "series": {"g1": {"kwh": [1.0], "cost": [0.3]}},
+        }
+        out = access.restrict_series(
+            series, access.scope_for(user(["g1"]), {"g1", "kueche"}, GROUPS)
+        )
+        self.assertEqual(out["series"], {})
+
+    def test_full_group_keeps_its_series_key(self):
+        series = {"period": {}, "buckets": [0, 1], "series": {"g1": {"kwh": [1.0]}}}
+        scope_full = access.scope_for(
+            user(["kueche", "wohnzi"]), {"g1", "kueche", "wohnzi"}, GROUPS
+        )
+        out = access.restrict_series(series, scope_full)
+        self.assertIn("g1", out["series"])
+
+
+class MigrationRaceTest(unittest.TestCase):
+    """Zwei Prozesse ergänzen dieselbe Spalte: der zweite darf nicht abstürzen."""
+
+    def _racing(self, error=None):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        for table, _column, _kind in store.ADDED_COLUMNS:
+            conn.execute(f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER)")
+
+        class Racing:
+            def __init__(self):
+                self.raced = False
+
+            def execute(self, sql, *args):
+                if sql.startswith("ALTER") and not self.raced:
+                    self.raced = True
+                    conn.execute(sql)  # der andere Prozess war schneller
+                    if error is not None:
+                        raise error
+                return conn.execute(sql, *args)
+
+            def __enter__(self):
+                return conn.__enter__()
+
+            def __exit__(self, *exc):
+                return conn.__exit__(*exc)
+
+        racer = store.Store.__new__(store.Store)
+        racer._db = Racing()
+        return racer
+
+    def test_duplicate_column_from_another_process_is_accepted(self):
+        racer = self._racing(sqlite3.OperationalError("duplicate column name: access"))
+        racer._add_columns()  # darf nicht werfen
+
+    def test_other_database_errors_are_raised(self):
+        racer = self._racing(sqlite3.OperationalError("disk I/O error"))
+        with self.assertRaises(sqlite3.OperationalError):
+            racer._add_columns()

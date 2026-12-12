@@ -435,7 +435,8 @@ function renderCircuits(data) {
 
 function renderStatus(data) {
   const since = data.first_ts ? `Daten seit ${fmt.dateTime(data.first_ts)}` : "noch keine Daten";
-  $("status").textContent = `Stand ${fmt.dateTime(data.updated)} · Quelle ${data.source} · ${since}`;
+  const source = data.source ? ` · Quelle ${data.source}` : ""; // ohne Freigabe der Gesamtwerte fehlt die Quelle
+  $("status").textContent = `Stand ${fmt.dateTime(data.updated)}${source} · ${since}`;
 }
 
 // ---------------------------------------------------------------- Laden

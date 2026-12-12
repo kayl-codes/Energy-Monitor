@@ -246,7 +246,7 @@ class AuthApi:
     Kontext: {"session", "user", "client"}. Neue Sitzung "" bedeutet: Cookie löschen.
     """
 
-    def __init__(self, auth, circuits=frozenset):
+    def __init__(self, auth, circuits):
         self.auth = auth
         self.circuits = circuits  # Aufruf liefert die Schlüssel aller Kreise
         self.get_routes = {"/api/auth": self.state, "/api/auth/users": self.users}

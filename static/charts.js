@@ -180,7 +180,8 @@ export class SeriesChart {
               const ds = ctx.dataset;
               const main = unit === "W" ? fmt.w(ctx.parsed.y) : fmt.kwh(ctx.parsed.y);
               const extra = unit === "W" ? ` · ${fmt.kwh(ds.kwh[i])}` : "";
-              return `${ds.label}: ${main}${extra} · ${fmt.eur(ds.cost[i])}`;
+              const cost = ds.cost ? ` · ${fmt.eur(ds.cost[i])}` : ""; // ohne Gesamtwerte fehlen die Kosten
+              return `${ds.label}: ${main}${extra}${cost}`;
             },
           },
         },

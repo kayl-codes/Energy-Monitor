@@ -45,6 +45,7 @@ export class AccountTab {
     this.user = user;
     this.circuits = circuits;
     this.deleting = new Set(); // Konten, deren Löschung gerade läuft
+    this.saving = new Set(); // Konten, deren Zugriff gerade gespeichert wird: Schalter sind gesperrt
     this.tail = Promise.resolve(); // Laden und Änderungen der Benutzerliste laufen nacheinander
     this.accounts = [];
     this.selected = null;
@@ -191,8 +192,14 @@ export class AccountTab {
     }
     this.selected = a.name;
     const parts = [this.header(a)];
-    if (a.role === "user") parts.push(this.accessBlock(a), this.flagsBlock(a));
-    else parts.push(h("p", { class: "muted small" }, t("Administratoren und Manager sehen alle Kreise und Gruppen.")));
+    if (a.role !== "user") {
+      parts.push(h("p", { class: "muted small" }, t("Administratoren und Manager sehen alle Kreise und Gruppen.")));
+    } else if (!this.catalogue().channels.length) {
+      // ohne die Kreisliste ließe sich nichts sicher speichern: erst zeigen, wenn die Auswertung da ist
+      parts.push(h("p", { class: "muted small" }, t("Die Kreise werden noch geladen.")));
+    } else {
+      parts.push(this.accessBlock(a), this.flagsBlock(a));
+    }
     parts.push(this.resetForm(a), this.deleteBlock(a));
     box.replaceChildren(...parts);
   }
@@ -237,6 +244,7 @@ export class AccountTab {
 
   accessBlock(a) {
     const { channels, groups } = this.catalogue();
+    const locked = this.saving.has(a.name);
     const granted = new Set(this.grantedOf(a));
     const nameOf = new Map(channels.map((c) => [c.key, c.name]));
     const save = (next) => void this.setAccess(a.name, [...next], this.flagsOf(a));
@@ -269,12 +277,14 @@ export class AccountTab {
     for (const c of channels.filter((x) => !grouped.has(x.key))) {
       nodes.push(this.checkbox(c.name, granted.has(c.key), (on) => save(toggled(granted, [c.key], on))));
     }
-    return h("fieldset", { class: "stack" }, ...nodes);
+    return h("fieldset", { class: "stack", disabled: locked }, ...nodes);
   }
 
-  // Kreise, die dieses Konto sehen darf; ohne Liste (alles freigegeben) alle Kreise
+  // Kreise, die dieses Konto sehen darf; ohne Liste (alles freigegeben) alle Kreise.
+  // Veraltete Schlüssel (Kreis ist entfernt) fallen weg, sonst lehnt der Server das Speichern ab.
   grantedOf(a) {
-    return a.access === null ? this.catalogue().channels.map((c) => c.key) : a.access;
+    const known = new Set(this.catalogue().channels.map((c) => c.key));
+    return a.access === null ? [...known] : a.access.filter((key) => known.has(key));
   }
 
   flagsOf(a) {
@@ -283,10 +293,11 @@ export class AccountTab {
 
   flagsBlock(a) {
     const flags = this.flagsOf(a);
+    const locked = this.saving.has(a.name);
     const nodes = [h("legend", {}, t("Mehr als Kreise"))];
     for (const [key, label, hint] of FLAG_TEXTS) {
-      const input = el("input", null, { type: "checkbox", checked: flags[key] });
-      input.addEventListener("change", () => void this.setAccess(a.name, this.grantedOf(a), { ...flags, [key]: input.checked }));
+      const input = el("input", null, { type: "checkbox", checked: flags[key], disabled: locked });
+      input.addEventListener("change", () => void this.setAccess(a.name, this.grantedOf(a), { ...this.flagsOf(a), [key]: input.checked }));
       nodes.push(
         h(
           "label",
@@ -296,7 +307,7 @@ export class AccountTab {
         ),
       );
     }
-    return h("fieldset", { class: "stack" }, ...nodes);
+    return h("fieldset", { class: "stack", disabled: locked }, ...nodes);
   }
 
   checkbox(text, checked, onChange, { indeterminate = false } = {}) {
@@ -381,8 +392,26 @@ export class AccountTab {
     }, "Gespeichert.");
   }
 
+  // Während des Speicherns sind die Schalter gesperrt: Eine zweite Änderung würde sonst den alten Stand schicken
   async setAccess(name, access, flags) {
-    await this.run(() => this.change(`${USERS_URL}/access`, { name, access, flags }), "Zugriff gespeichert.");
+    try {
+      this.saving.add(name);
+      this.renderDetail();
+      await this.run(() => this.change(`${USERS_URL}/access`, { name, access, flags }), "Zugriff gespeichert.");
+    } finally {
+      this.saving.delete(name);
+      this.renderDetail();
+    }
+  }
+
+  // Nur die Liste neu holen; die Detailansicht wird nur neu gebaut, wenn das gewählte Konto verschwunden ist
+  refreshList() {
+    return this.queued(async () => {
+      const { users } = await api(USERS_URL, undefined, LIST_TIMEOUT_MS);
+      this.accounts = users;
+      this.renderList();
+      if (!users.some((u) => u.name === this.selected)) this.renderDetail();
+    });
   }
 
   async deleteUser(name) {
@@ -400,8 +429,14 @@ export class AccountTab {
   }
 
   async resetPassword(name, form) {
-    // Kein Nachladen der Liste: ein Neuaufbau der Detailansicht würde das Formular mit der Meldung entfernen
-    await api(`${USERS_URL}/password`, { name, password: form.password.value });
+    // Kein Nachladen bei Erfolg: ein Neuaufbau der Detailansicht würde das Formular mit der Meldung entfernen
+    try {
+      await api(`${USERS_URL}/password`, { name, password: form.password.value });
+    } catch (err) {
+      // nur die Liste nachladen: die Detailansicht bliebe sonst nicht mit dem Formular und der Meldung stehen
+      await this.refreshList().catch((refresh) => console.warn("Kontenliste nach Fehler nicht neu geladen", refresh));
+      throw err;
+    }
     form.reset();
     return `Neues Passwort für ${name} gespeichert.`;
   }

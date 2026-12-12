@@ -76,6 +76,12 @@ function changedUpdate(form, shown) {
   return data;
 }
 
+// Schlüssel der Kreise und Gruppen: ändern sie sich, müssen die Kontenfreigaben neu gezeigt werden
+function circuitSignature(data) {
+  const circuits = (data?.channels || []).filter((c) => c.kind === "circuit").map((c) => c.key);
+  return JSON.stringify([circuits, data?.groups ?? null]);
+}
+
 export class Settings {
   // onSaved: Seite neu laden; getPeriod: {query, label} des gewählten Zeitraums für den Export
   constructor(onSaved, getPeriod, user) {
@@ -126,7 +132,12 @@ export class Settings {
   }
 
   update(data) {
+    const before = circuitSignature(this.data);
     this.data = data;
+    // Kreise oder Gruppen geändert (auch bei offenem Dialog): Freigaben neu zeigen, solange nichts gespeichert wird
+    if (this.account.canManage && before !== circuitSignature(data) && !this.account.saving.size) {
+      this.account.renderDetail();
+    }
     if (this.dialog.open) return; // Eingaben im offenen Dialog nicht überschreiben
     this.build();
   }

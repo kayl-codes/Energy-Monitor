@@ -32,6 +32,7 @@ SUMMARY_KEEP = (
 # nur mit der Freigabe „totals“
 SUMMARY_TOTALS = ("source", "forecast", "phases", "totals", "energy")
 CIRCUIT = "circuit"  # Art der Kreise in den Zeilen der Auswertung
+MAIN = "main"  # Art der Hauptphasen
 UNRESTRICTED = None
 
 
@@ -65,16 +66,31 @@ def scope_for(user, circuits, groups):
     }
 
 
+COST = "cost"
+
+
+def _without_cost(entry):
+    """Ohne Kosten: Im Mischpreis steckt Netzbezug / Hausverbrauch, also die Gesamtwerte."""
+    return {key: value for key, value in entry.items() if key != COST}
+
+
 def restrict_summary(answer, scope):
     if scope is None:
         return answer
     out = {key: answer[key] for key in SUMMARY_KEEP if key in answer}
-    out["channels"] = [
+    totals = scope["flags"]["totals"]
+    channels = [
         row
         for row in answer["channels"]
-        if row["kind"] == CIRCUIT and row["key"] in scope["allowed"]
+        if (row["kind"] == CIRCUIT and row["key"] in scope["allowed"])
+        or (totals and row["kind"] == MAIN)  # Hauptphasen gehören zu den Gesamtwerten
     ]
-    out["groups"] = [g for g in answer["groups"] if g["id"] in scope["groups"]]
+    groups = [g for g in answer["groups"] if g["id"] in scope["groups"]]
+    if not totals:
+        channels = [_without_cost(row) for row in channels]
+        groups = [_without_cost(g) for g in groups]
+    out["channels"] = channels
+    out["groups"] = groups
     if scope["flags"]["totals"]:
         out |= {key: answer[key] for key in SUMMARY_TOTALS if key in answer}
     return out
@@ -89,10 +105,12 @@ def restrict_series(answer, scope):
     if scope is None:
         return answer
     series = answer["series"]
+    # Ein Kreis zählt nur, wenn sein Schlüssel nicht wie ein Gruppenschlüssel aussieht (g3)
     keep = {
         key
         for key in series
-        if key in scope["allowed"] or group_id(key) in scope["groups"]
+        if (key in scope["allowed"] and group_id(key) is None)
+        or group_id(key) in scope["groups"]
     }
     if scope["flags"]["totals"]:
         keep |= {
@@ -100,7 +118,10 @@ def restrict_series(answer, scope):
             for key in series
             if key not in scope["circuits"] and group_id(key) is None
         }
-    return answer | {"series": {key: series[key] for key in series if key in keep}}
+    kept = {key: series[key] for key in series if key in keep}
+    if not scope["flags"]["totals"]:
+        kept = {key: _without_cost(entry) for key, entry in kept.items()}
+    return answer | {"series": kept}
 
 
 def _alarm_visible(alarm, scope):
