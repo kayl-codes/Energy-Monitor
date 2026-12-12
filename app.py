@@ -60,6 +60,16 @@ def config_file(folder):
     return os.environ.get(CONFIG_ENV) or os.path.join(folder, "config.json")
 
 
+def database_beside_program(config_path):
+    """Datenbankpfad, den `config_path` mit dem Programmordner als Datenordner ergäbe."""
+    try:
+        return load_config(config_path, BASE_DIR)["db_path"]
+    except (OSError, ValueError, TypeError) as exc:
+        raise SystemExit(
+            f"Bisherige Konfiguration {config_path} nicht lesbar: {exc}"
+        ) from exc
+
+
 def check_data_dir(home, config_path, db_path):
     """Mit eigenem Datenordner nie still leer starten, solange die bisherigen Daten woanders liegen."""
     if home == BASE_DIR:
@@ -69,9 +79,10 @@ def check_data_dir(home, config_path, db_path):
         LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
     if os.path.isfile(db_path):
         return
-    # die Datenbank, die ohne ENERGIE_HOME benutzt würde
-    previous = load_config(config_file(BASE_DIR), BASE_DIR)["db_path"]
-    if os.path.isfile(previous):
+    # im Programmordner: ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen
+    configs = (config_file(BASE_DIR), config_path)
+    candidates = map(database_beside_program, configs)
+    if previous := next(filter(os.path.isfile, candidates), None):
         raise SystemExit(
             f"Datenbank {db_path} fehlt, die bisherige liegt in {previous}. "
             f"Die Daten nach {home} verschieben oder {HOME_ENV} entfernen."

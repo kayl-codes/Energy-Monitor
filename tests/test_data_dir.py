@@ -81,16 +81,17 @@ class DataDirTest(unittest.TestCase):
         self.addCleanup(patched.stop)
         return program.BASE_DIR
 
-    def import_ha(self):
+    def import_ha(self, store=None, config=None):
         """main() mit --import-ha und ENERGIE_HOME; liefert die Attrappe des Store."""
+        store = store or mock.Mock()
+        env = {program.HOME_ENV: self.home, program.CONFIG_ENV: config or ""}
         with (
-            mock.patch.dict(os.environ, {program.HOME_ENV: self.home}),
+            mock.patch.dict(os.environ, env),
             mock.patch.object(sys, "argv", ["app.py", "--import-ha"]),
             mock.patch.object(program.logging, "basicConfig"),
-            mock.patch.object(program, "Store") as store,
+            mock.patch.object(program, "Store", store),
             mock.patch.object(program, "import_ha"),
         ):
-            os.environ.pop(program.CONFIG_ENV, None)
             program.main()
         return store
 
@@ -101,9 +102,47 @@ class DataDirTest(unittest.TestCase):
             json.dump({"db_path": "alt.db"}, fh)
         old = os.path.join(folder, "alt.db")
         open(old, "wb").close()
+        store = mock.Mock()
         with self.assertRaisesRegex(SystemExit, "fehlt, die bisherige liegt in .*alt"):
-            self.import_ha()
+            self.import_ha(store)
+        store.assert_not_called()  # sonst läge die leere Datenbank schon da
         self.assertEqual(os.listdir(self.home), [])
+
+    def test_the_configured_file_of_the_old_service_counts_too(self):
+        folder = self.program_folder()
+        config = os.path.join(folder, "eigene.json")
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"db_path": "alt.db"}, fh)
+        open(os.path.join(folder, "alt.db"), "wb").close()
+        with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
+            self.import_ha(config=config)
+
+    def test_an_unreadable_old_configuration_is_named(self):
+        folder = self.program_folder()
+        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        with self.assertRaisesRegex(
+            SystemExit, "Bisherige Konfiguration .*config.json"
+        ):
+            self.import_ha()
+
+    def test_without_an_own_data_folder_an_old_database_does_not_stop(self):
+        folder = self.program_folder()
+        open(os.path.join(folder, "energie.db"), "wb").close()
+        new = os.path.join(folder, "neu.db")
+        config = os.path.join(folder, "eigene.json")
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"db_path": "neu.db"}, fh)
+        self.home = folder  # Datenordner und Programmordner sind derselbe
+        self.assertEqual(self.import_ha(config=config).call_args.args[0], new)
+
+    def test_a_moved_config_without_its_database_stops_the_start(self):
+        folder = self.program_folder()
+        self.config("config.json", "alt.db")
+        open(os.path.join(folder, "alt.db"), "wb").close()
+        with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
+            self.import_ha()
+        self.assertEqual(os.listdir(self.home), ["config.json"])
 
     def test_a_database_in_the_data_folder_is_used(self):
         folder = self.program_folder()
@@ -121,11 +160,9 @@ class DataDirTest(unittest.TestCase):
         self.assertIn("Neue, leere Datenbank", "".join(logs.output))
 
     def test_an_empty_config_variable_counts_as_unset(self):
-        with mock.patch.dict(os.environ, {program.CONFIG_ENV: ""}):
-            self.assertEqual(
-                program.config_file(self.home),
-                os.path.join(self.home, "config.json"),
-            )
+        config = self.config("config.json", "daten.db")
+        env = {program.HOME_ENV: self.home, program.CONFIG_ENV: ""}
+        self.assertEqual(self.opened(env)[0], config)
 
     def test_without_the_variable_the_program_folder_is_used(self):
         with mock.patch.dict(os.environ):
