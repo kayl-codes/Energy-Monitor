@@ -35,6 +35,11 @@ SUMMARY_KEEP = (
 SUMMARY_TOTALS = ("source", "forecast", "phases", "totals", "energy")
 CIRCUIT = "circuit"  # Art der Kreise in den Zeilen der Auswertung
 MAIN = "main"  # Art der Hauptphasen
+# Schlüssel der Quellenreihen (flows.SOURCE_KEYS) und des Hausverbrauchs; ein Kreis mit diesem Namen
+# würde die Reihe überschreiben. tests/test_access.py prüft die Übereinstimmung mit flows.
+RESERVED_SERIES_KEYS = frozenset(
+    {"house", "grid_import", "grid_export", "pv", "bat_discharge", "bat_charge"}
+)
 UNRESTRICTED = None
 
 
@@ -111,12 +116,45 @@ def group_id(key):
 
 
 def _granted(key, scope):
-    """Sieht dieses Konto die Reihe? Ein Kreis mit gruppenähnlichem Schlüssel („g1“) ist mehrdeutig:
-    seine Reihe kann die Gruppenreihe sein, also wird sie verborgen (fail-closed)."""
+    """Sieht dieses Konto die Reihe? Ein Kreis mit gruppen- oder quellenähnlichem Schlüssel ist mehrdeutig:
+    seine Reihe kann die Gruppen- oder Quellenreihe sein, also wird sie verborgen (fail-closed)."""
     gid = group_id(key)
     if key in scope["circuits"]:
-        return gid is None and key in scope["allowed"]
+        return (
+            gid is None and key not in RESERVED_SERIES_KEYS and key in scope["allowed"]
+        )
     return gid in scope["groups"]
+
+
+def _hidden_in_ui(key, scope):
+    """Schlüssel in den gespeicherten Diagrammeinstellungen, die dieses Konto nicht sehen darf."""
+    if key in scope["circuits"]:
+        return key not in scope["allowed"]
+    gid = group_id(key)
+    if gid is not None:
+        return gid not in scope["groups"]
+    return key in RESERVED_SERIES_KEYS and not scope["flags"]["totals"]
+
+
+def _is_hidden(value, hidden):
+    return isinstance(value, str) and hidden(value)
+
+
+def _strip(value, hidden):
+    if isinstance(value, dict):
+        return {
+            k: _strip(v, hidden) for k, v in value.items() if not _is_hidden(k, hidden)
+        }
+    if isinstance(value, list):
+        return [_strip(v, hidden) for v in value if not _is_hidden(v, hidden)]
+    return value
+
+
+def restrict_ui(answer, scope):
+    """Gespeicherte Diagrammeinstellungen ohne Kreise und Gruppen, die dieses Konto nicht sieht."""
+    if scope is None:
+        return answer
+    return _strip(answer, lambda key: _hidden_in_ui(key, scope))
 
 
 def restrict_series(answer, scope):
@@ -166,6 +204,7 @@ RESTRICTORS = {
     "/api/summary": restrict_summary,
     "/api/series": restrict_series,
     "/api/alarms": restrict_alarms,
+    "/api/ui": restrict_ui,
 }
 
 
@@ -206,7 +245,10 @@ def load_access(text):
         return None
     try:
         value = json.loads(text)
-    except ValueError:
+    except (
+        ValueError,
+        RecursionError,
+    ):  # zu tief verschachteltes JSON wirft RecursionError
         return []
     if isinstance(value, list) and all(isinstance(key, str) for key in value):
         return value
@@ -216,7 +258,7 @@ def load_access(text):
 def load_flags(text):
     try:
         value = json.loads(text) if text is not None else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         value = {}
     return value if isinstance(value, dict) else {}
 

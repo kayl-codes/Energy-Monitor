@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from energie import access, auth_http, export, store
+from energie import access, auth_http, export, flows, store
 from energie.alarms import KIND_CHANNEL, KIND_GROUP
 from energie.auth import ADMIN, MANAGER, USER, Auth, Throttle
 from energie.store import Store
@@ -581,6 +581,50 @@ class DefaultAccessTest(unittest.TestCase):
                 "SELECT access FROM account WHERE name = 'Alt'"
             ).fetchone()[0]
         )
+
+
+class ReservedKeysTest(unittest.TestCase):
+    def test_reserved_keys_cover_the_source_series(self):
+        # Quellenschlüssel aus flows, dazu der Hausverbrauch
+        self.assertEqual(
+            access.RESERVED_SERIES_KEYS - set(flows.SOURCE_KEYS), {"house"}
+        )
+
+    def test_granted_circuit_named_like_a_source_stays_hidden(self):
+        series = {"period": {}, "buckets": [0, 1], "series": {"pv": {"kwh": [1.0]}}}
+        out = access.restrict_series(
+            series, access.scope_for(user(["pv"]), {"pv", "kueche"}, GROUPS)
+        )
+        self.assertEqual(out["series"], {})
+
+
+UI_ANSWER = {
+    "selected": ["kueche", "wohnzi", "g1", "g2", "pv", "kellerkreis"],
+    "chart": {"kueche": 1, "g2": 2, "pv": 3, "theme": "dark"},
+}
+
+
+class UiSettingsTest(unittest.TestCase):
+    """Gespeicherte Diagrammeinstellungen sind global: Benutzer sehen nur ihre Kreise und Gruppen."""
+
+    def test_hidden_circuits_groups_and_sources_are_removed(self):
+        scope = access.scope_for(
+            user(["kueche"]), {"kueche", "wohnzi", "kellerkreis"}, GROUPS
+        )
+        out = access.restrict_ui(UI_ANSWER, scope)
+        self.assertEqual(out["selected"], ["kueche"])  # nur der freigegebene Kreis
+        self.assertEqual(out["chart"], {"kueche": 1, "theme": "dark"})
+
+    def test_unrestricted_accounts_get_the_settings_unchanged(self):
+        self.assertIs(access.restrict_ui(UI_ANSWER, None), UI_ANSWER)
+
+
+class DamagedStoredJsonTest(unittest.TestCase):
+    def test_deeply_nested_access_counts_as_no_grant(self):
+        self.assertEqual(access.load_access("[" * 100000 + "]" * 100000), [])
+
+    def test_deeply_nested_flags_count_as_not_granted(self):
+        self.assertEqual(access.load_flags("[" * 100000 + "]" * 100000), {})
 
 
 if __name__ == "__main__":
