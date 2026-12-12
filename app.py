@@ -140,7 +140,8 @@ def warn_old_backups(config_path, backup_dir):
         snapshots = os.path.join(glob.escape(old), "energie-*.db")
         if os.path.normcase(old) != used and glob.glob(snapshots):
             LOG.warning(
-                "Am bisherigen Ort liegen noch Sicherungen: %s (verwendet wird %s)",
+                "Am bisherigen Ort liegen noch Sicherungen: %s (laut Konfiguration gilt %s; "
+                "ein in der Oberfläche eingestellter Ordner geht vor)",
                 old,
                 backup_dir,
             )
