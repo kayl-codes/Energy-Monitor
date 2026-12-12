@@ -1799,7 +1799,7 @@ class WatcherTest(TempDirTest):
             status, body = self.post_update_run()
         self.assertEqual(status, 200)
         self.assertIn("Platte voll", body["error"])
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.read("energie/about.py"), 'VERSION = "0.9.0"\n')
         self.assertEqual(self.read("app.py"), "import energie.about\n")
         self.assertEqual(self.read("static/index.html"), "<p>0.9.0</p>")
         self.assertEqual(self.read("energie/__init__.py"), "")
