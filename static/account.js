@@ -33,7 +33,7 @@ export class AccountTab {
     if (this.isAdmin) await this.queued(() => this.refresh());
   }
 
-  // Liste und Meldung erneuern; der Fehler steht bei der Liste
+  // Liste erneuern; der Fehler steht bei der Liste. Die Meldung der letzten Änderung bleibt stehen.
   async refresh() {
     try {
       const { users } = await api(USERS_URL, undefined, LIST_TIMEOUT_MS);
@@ -73,7 +73,7 @@ export class AccountTab {
       try {
         ({ users } = await api(USERS_URL, data, LIST_TIMEOUT_MS));
       } catch (err) {
-        await this.refresh(); // der Server hat nichts geändert: gespeicherten Stand wieder zeigen
+        await this.refresh(); // gespeicherten Stand wieder zeigen (nach einer Frist kann die Anlage dennoch gespeichert sein)
         throw err;
       }
       this.showUsers(users);

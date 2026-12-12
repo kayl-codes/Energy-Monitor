@@ -260,8 +260,13 @@ globalThis.fetch = (path, opts = {}) => {
 };
 
 const timers = [];
-globalThis.setTimeout = (fn) => timers.push(fn);
-globalThis.clearTimeout = () => {};
+const delays = []; // gewünschte Wartezeit je Timer, damit Tests die Frist prüfen können
+globalThis.setTimeout = (fn, ms) => {
+  delays.push(ms);
+  return timers.push(fn);
+};
+const cleared = []; // Kennungen der aufgeräumten Timer
+globalThis.clearTimeout = (id) => cleared.push(id);
 
 function reset() {
   handlers = {};
@@ -269,6 +274,8 @@ function reset() {
   reloads = 0;
   confirmTexts.length = 0;
   timers.length = 0;
+  delays.length = 0;
+  cleared.length = 0;
   confirmAnswer = true;
 }
 
@@ -475,6 +482,12 @@ await scenario("Konto: fehlgeschlagene Anlage hält die Schlange nicht an", asyn
   check("Konto: Anlage meldet den Fehler an den Aufrufer", await adding, "Name vergeben");
   check("Konto: spätere Änderung läuft trotz Fehler", await changing, true);
   check("Konto: Liste zeigt die spätere Änderung", roleOf(1), "admin");
+  check(
+    "Konto: nach dem Fehler lädt die Anlage nach, erst dann läuft die Änderung",
+    requests.map((r) => `${r.method} ${r.path}`),
+    ["POST /api/auth/users", "GET /api/auth/users", "POST /api/auth/users/role"],
+  );
+  check("Konto: Eingaben bleiben nach dem Fehler für einen neuen Versuch stehen", [form.account.value, form.password.value], ["Bert", "geheim"]);
 });
 
 await scenario("Konto: Token bleibt bei wartenden Änderungen und Fehlern stehen", async () => {
@@ -611,6 +624,7 @@ await scenario("Konto: hängende Anfrage endet nach der Frist und gibt die Schla
   const opening = tab.load();
   await settle();
   check("Konto: die Öffnung wartet auf die hängende Anfrage", requests.length, 1);
+  check("Konto: die Frist der Anfrage beträgt 20 Sekunden", delays[0], 20000);
   timers[0](); // die Frist der hängenden Anfrage läuft ab
   check("Konto: hängende Änderung meldet Misserfolg", await hanging, false);
   await opening;
@@ -624,6 +638,7 @@ await scenario("Konto: Frist gilt auch für den Antworttext", async () => {
   const tab = new AccountTab(ADMIN);
   const opening = tab.load();
   await settle();
+  check("Konto: die Frist gilt ab Anfragebeginn 20 Sekunden", delays[0], 20000);
   timers[0]();
   await opening;
   check("Konto: ausbleibender Antworttext endet mit der Fristmeldung", $("account-users-msg").textContent, READ_TIMEOUT_TEXT);
@@ -649,17 +664,19 @@ await scenario("Konto: verspätete Frist nach erfolgreicher Antwort ändert nich
   await tab.load();
   timers[0](); // die Frist läuft erst nach der Antwort ab
   await settle();
+  check("Konto: der Timer der Anfrage wurde nach der Antwort aufgeräumt", [...cleared], [1]);
   check("Konto: Liste bleibt nach verspäteter Frist stehen", $("account-users").children.length, 2);
   check("Konto: verspätete Frist meldet nichts", $("account-users-msg").textContent, "");
 });
 
-await scenario("Konto: Abmeldung (401) mit Frist lädt die Seite neu und meldet den Grund", async () => {
+await scenario("Konto: Abmeldung (401) mit Antworttext lädt die Seite neu und meldet den Grund", async () => {
   buildPage(accountPage());
   handlers["GET /api/auth/users"] = () => ({ ok: false, status: 401, json: async () => ({ error: "Nicht angemeldet" }) });
   const tab = new AccountTab(ADMIN);
   await tab.load();
   check("Konto: 401 lädt die Seite neu", reloads, 1);
   check("Konto: 401 meldet den Fehlertext", $("account-users-msg").textContent, "Nicht angemeldet");
+  check("Konto: der Timer wird auch nach einem Fehler aufgeräumt", [...cleared], [1]);
 });
 
 await scenario("Konto: Abmeldung (401) mit ausbleibendem Antworttext lädt die Seite trotzdem neu", async () => {
@@ -713,7 +730,7 @@ await scenario("Konto: unveränderte Eingaben werden nach der Anlage geleert", a
 });
 
 await scenario("Konto: zweiter Klick auf Löschen löscht nicht noch einmal", async () => {
-  await adminList();
+  const tab = await adminList();
   const deletes = [];
   handlers["POST /api/auth/users/delete"] = deferred(deletes);
   const remove = $("account-users").children[1].querySelector("button");
@@ -725,8 +742,15 @@ await scenario("Konto: zweiter Klick auf Löschen löscht nicht noch einmal", as
   deletes[0](usersReply([ADMIN]));
   await settle();
   check("Konto: Löschen meldet Erfolg", $("account-users-msg").textContent, "Gespeichert.");
+  check("Konto: Liste ohne das gelöschte Konto", $("account-users").children.length, 1);
+  // Anna kommt zurück (anderes Gerät): die Löschung ist wieder möglich, die Sperre wurde freigegeben
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  await tab.load();
   handlers["POST /api/auth/users/delete"] = () => usersReply([ADMIN]);
-  check("Konto: danach ist die Löschung wieder möglich", [...$("account-users").children].length, 1);
+  $("account-users").children[1].querySelector("button").dispatch("click");
+  await settle();
+  check("Konto: nach Erfolg fragt ein neuer Klick erneut", confirmTexts.length, 2);
+  check("Konto: nach Erfolg geht eine zweite Löschanfrage hinaus", requests.filter((r) => r.path === "/api/auth/users/delete").length, 2);
 });
 
 await scenario("Konto: nach fehlgeschlagener Löschung geht ein neuer Versuch", async () => {
@@ -1147,11 +1171,68 @@ await scenario("Konnektor: Schaltflächen lösen die Aktionen aus", async () => 
 
   buttonLabelled($("conn-list").children[0], "Bearbeiten").dispatch("click");
   handlers["POST /api/connectors/delete"] = () => response({});
-  const before = requests.length;
   buttonLabelled($("conn-form"), "Löschen").dispatch("click");
   await settle();
   check("Konnektor: „Löschen“ fragt nach", confirmTexts.length, 1);
-  check("Konnektor: „Löschen“ sendet eine Anfrage", requests.length > before, true);
+  const removed = requests.findLast((r) => r.method === "POST");
+  check("Konnektor: „Löschen“ sendet die Löschanfrage", removed?.path, "/api/connectors/delete");
+});
+
+await scenario("Konto: hängende Anlage endet nach der Frist und gibt die Schlange frei", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users"] = () => new Promise(() => {}); // antwortet nie
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.password.value = "geheim";
+  const adding = tab.addUser(form).catch((err) => err.message);
+  const opening = tab.load();
+  await settle();
+  check("Konto: die Anlage hat eine Frist von 20 Sekunden", delays[0], 20000);
+  timers[0]();
+  check("Konto: hängende Anlage meldet die Frist", await adding, TIMEOUT_TEXT);
+  await opening;
+  check("Konto: danach lädt die Öffnung die Liste mit eigener Frist", [...delays], [20000, 20000, 20000]);
+  check("Konto: das Formular bleibt nach der Frist stehen", [form.account.value, form.password.value], ["Bert", "geheim"]);
+});
+
+await scenario("Konto: scheitert die eigene Rollenänderung, lädt die Seite nicht neu", async () => {
+  const tab = await adminList();
+  handlers["POST /api/auth/users/role"] = () => response({ error: "Der letzte Administrator bleibt." }, 400);
+  await tab.setRole(ADMIN.name, "user");
+  check("Konto: Seite bleibt nach gescheiterter eigener Änderung stehen", reloads, 0);
+  check("Konto: der Grund wird gemeldet", $("account-users-msg").textContent, "Der letzte Administrator bleibt.");
+});
+
+await scenario("Konto: nach dem Warten bleibt stehen, was der Nutzer geändert hat", async () => {
+  buildPage(accountPage());
+  const adds = [];
+  handlers["POST /api/auth/users"] = deferred(adds);
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "admin";
+  form.password.value = "geheim";
+  const adding = tab.addUser(form);
+  await settle();
+  form.role.value = "user"; // nur die Rolle ändert sich, der Name bleibt
+  adds[0](usersReply([ADMIN, USER, { name: "Bert", role: "admin" }]));
+  await adding;
+  check("Konto: geänderte Rolle bleibt, der Name auch", [form.account.value, form.role.value], ["Bert", "user"]);
+
+  const more = [];
+  handlers["POST /api/auth/users"] = deferred(more);
+  form.account.value = "Cleo";
+  form.role.value = "user";
+  form.password.value = "alt";
+  const second = tab.addUser(form);
+  await settle();
+  form.password.value = "neu"; // nur das Passwort ändert sich
+  more[0](usersReply([ADMIN, USER, { name: "Cleo", role: "user" }]));
+  await second;
+  check("Konto: neues Passwort bleibt stehen", form.password.value, "neu");
+  check("Konto: der abgesendete Name wird geleert", form.account.value, "");
 });
 
 await scenario("Konto: Netzfehler meldet sich statt still zu bestehen", async () => {
