@@ -117,6 +117,14 @@ class DataDirTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
             self.import_ha(config=config)
 
+    def test_the_old_file_counts_when_the_service_points_to_a_new_one(self):
+        folder = self.program_folder()
+        with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"db_path": "alt.db"}, fh)
+        open(os.path.join(folder, "alt.db"), "wb").close()
+        with self.assertRaisesRegex(SystemExit, "die bisherige liegt in .*alt"):
+            self.import_ha(config=os.path.join(self.home, "config.json"))
+
     def test_an_unreadable_old_configuration_is_named(self):
         folder = self.program_folder()
         with open(os.path.join(folder, "config.json"), "w", encoding="utf-8") as fh:

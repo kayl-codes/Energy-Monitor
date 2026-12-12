@@ -80,7 +80,12 @@ def check_data_dir(home, config_path, db_path):
     if os.path.isfile(db_path):
         return
     # im Programmordner: ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen
-    configs = (config_file(BASE_DIR), config_path)
+    # auch die Datei im Programmordner: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
+    configs = (
+        config_file(BASE_DIR),
+        os.path.join(BASE_DIR, "config.json"),
+        config_path,
+    )
     candidates = map(database_beside_program, configs)
     if previous := next(filter(os.path.isfile, candidates), None):
         raise SystemExit(
