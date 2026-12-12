@@ -385,7 +385,7 @@ await scenario("Konto: Zurücksetzen-Formular startet in index.html verborgen", 
   const html = await readFile(new URL("index.html", staticUrl), "utf8");
   // Reihenfolge der Attribute egal: das Formular über seine id finden, dann auf „hidden“ prüfen
   const tag = /<form\b[^>]*\bid="account-reset"[^>]*>/.exec(html)?.[0] ?? "";
-  check("Konto: index.html blendet das Zurücksetzen-Formular aus", /\shidden[\s>]/.test(tag), true);
+  check("Konto: index.html blendet das Zurücksetzen-Formular aus", /\shidden(?=[\s=>/])/.test(tag), true);
 });
 
 await scenario("Konto: Löschen braucht Bestätigung", async () => {
