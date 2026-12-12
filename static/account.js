@@ -76,8 +76,7 @@ export class AccountTab {
         throw err;
       }
       this.showUsers(users);
-      form.reset();
-      form.role.value = "user";
+      clearSubmitted(form, data);
       return "Konto angelegt.";
     });
   }
@@ -143,6 +142,15 @@ export class AccountTab {
         return false;
       }
     });
+  }
+}
+
+// Das abgesendete Passwort wird nicht stehen gelassen; was der Nutzer während des Wartens neu getippt hat, bleibt
+function clearSubmitted(form, data) {
+  if (form.password.value === data.password) form.password.value = "";
+  if (form.account.value === data.name && form.role.value === data.role) {
+    form.account.value = "";
+    form.role.value = "user";
   }
 }
 

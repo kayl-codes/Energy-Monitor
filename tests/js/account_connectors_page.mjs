@@ -661,6 +661,56 @@ await scenario("Konto: Abmeldung (401) mit Frist lädt die Seite neu und meldet 
   check("Konto: 401 meldet den Fehlertext", $("account-users-msg").textContent, "Nicht angemeldet");
 });
 
+await scenario("Konto: Abmeldung (401) mit ausbleibendem Antworttext lädt die Seite trotzdem neu", async () => {
+  buildPage(accountPage());
+  handlers["GET /api/auth/users"] = () => ({ ok: false, status: 401, json: () => new Promise(() => {}) });
+  const tab = new AccountTab(ADMIN);
+  const opening = tab.load();
+  await settle();
+  check("Konto: 401 lädt die Seite schon vor dem Ende der Frist neu", reloads, 1);
+  timers[0]();
+  await opening;
+  check("Konto: danach steht die Fristmeldung", $("account-users-msg").textContent, TIMEOUT_TEXT);
+});
+
+await scenario("Konto: Eingaben während des Wartens bleiben nach der Anlage stehen", async () => {
+  buildPage(accountPage());
+  const roles = [];
+  const adds = [];
+  handlers["POST /api/auth/users/role"] = deferred(roles);
+  handlers["POST /api/auth/users"] = deferred(adds);
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "user";
+  form.password.value = "geheim";
+  const changing = tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  const adding = tab.addUser(form);
+  form.account.value = "Cleo"; // der Nutzer tippt weiter, während die Anlage wartet
+  await settle();
+  roles[0](usersReply(sortedUsers));
+  await settle();
+  adds[0](usersReply([ADMIN, USER, { name: "Bert", role: "user" }]));
+  await Promise.all([changing, adding]);
+  check("Konto: neue Eingabe bleibt nach der Anlage stehen", form.account.value, "Cleo");
+  check("Konto: der gesendete Name ist der alte", requests.at(-1).body.name, "Bert");
+  check("Konto: das gesendete Passwort bleibt nicht im Formular", form.password.value, "");
+});
+
+await scenario("Konto: unveränderte Eingaben werden nach der Anlage geleert", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users"] = () => usersReply([ADMIN, USER, { name: "Bert", role: "user" }]);
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "admin";
+  form.password.value = "geheim";
+  const text = await tab.addUser(form);
+  check("Konto: Anlage meldet Erfolg", text, "Konto angelegt.");
+  check("Konto: Formular ist leer", [form.account.value, form.password.value], ["", ""]);
+  check("Konto: Rolle ist wieder Benutzer", form.role.value, "user");
+});
+
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => usersReply(sortedUsers);

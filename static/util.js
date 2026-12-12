@@ -41,13 +41,13 @@ export async function api(path, body, timeoutMs) {
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
   const { res, data } = timeoutMs ? await readWithin(path, opts, timeoutMs) : await readResponse(path, opts);
-  if (res.status === 401) window.location.reload(); // abgemeldet: zur Anmeldung
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
 async function readResponse(path, opts) {
   const res = await fetch(path, opts);
+  if (res.status === 401) window.location.reload(); // abgemeldet: zur Anmeldung, auch wenn der Antworttext ausbleibt
   const data = await res.json().catch(() => ({}));
   return { res, data };
 }
