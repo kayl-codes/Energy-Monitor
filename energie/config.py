@@ -78,7 +78,7 @@ DEFAULTS = {
 RESERVED_CHANNEL_KEYS = frozenset(
     {"house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()}
 )
-GROUP_KEY = re.compile(r"g[0-9]+")
+GROUP_KEY = re.compile(r"g\d+", re.ASCII)
 
 
 def check_channel_keys(channels):

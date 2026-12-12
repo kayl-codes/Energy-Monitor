@@ -22,27 +22,31 @@ class ChannelKeyTest(unittest.TestCase):
         check_channel_keys(default_channels())
 
     def test_duplicate_key_is_refused(self):
+        doubled = channels("kueche", "kueche")
         with self.assertRaisesRegex(ValueError, "doppelt"):
-            check_channel_keys(channels("kueche", "kueche"))
+            check_channel_keys(doubled)
 
     def test_source_names_are_reserved(self):
         for key in ("house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()):
+            reserved = channels(key)
             with (
                 self.subTest(key=key),
                 self.assertRaisesRegex(ValueError, "reserviert"),
             ):
-                check_channel_keys(channels(key))
+                check_channel_keys(reserved)
 
     def test_group_shaped_keys_are_reserved(self):
         for key in ("g1", "g12"):
+            reserved = channels(key)
             with (
                 self.subTest(key=key),
                 self.assertRaisesRegex(ValueError, "reserviert"),
             ):
-                check_channel_keys(channels(key))
+                check_channel_keys(reserved)
 
-    def test_superscript_digits_are_not_group_shaped(self):
-        check_channel_keys(channels("g²"))  # nur ASCII-Ziffern zählen als Gruppe
+    def test_only_ascii_digits_are_group_shaped(self):
+        # hochgestellte und arabisch-indische Ziffern sind keine Gruppen-Nummern
+        check_channel_keys(channels("g²", "g\u0661"))
 
 
 class StartupTest(unittest.TestCase):
