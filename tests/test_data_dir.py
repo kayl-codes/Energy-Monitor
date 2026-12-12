@@ -170,6 +170,11 @@ class DataDirTest(unittest.TestCase):
         self.home = folder  # Datenordner und Programmordner sind derselbe
         self.assertEqual(self.import_ha(config=config).call_args.args[0], new)
 
+    def test_without_an_own_data_folder_a_missing_config_file_does_not_stop(self):
+        self.home = self.program  # Datenordner und Programmordner sind derselbe
+        store = self.import_ha(config=os.path.join(self.program, "fehlt.json"))
+        store.assert_called_once()
+
     def test_a_moved_config_without_its_database_stops_the_start(self):
         folder = self.program
         self.config(CONFIG_NAME, OLD_DB)
