@@ -82,7 +82,10 @@ GROUP_KEY = re.compile(r"g\d+", re.ASCII)
 
 
 def is_reserved_key(key):
-    """True für Namen, die Quellen, Zählerständen oder Gruppen gehören."""
+    """True für Namen, die Quellen, Zählerständen oder Gruppen gehören, und für alles, was kein
+    Text ist (alte Datenbanken können eine Zeile ohne Schlüssel enthalten)."""
+    if not isinstance(key, str):
+        return True
     return key in RESERVED_CHANNEL_KEYS or GROUP_KEY.fullmatch(key) is not None
 
 

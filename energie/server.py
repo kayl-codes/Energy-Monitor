@@ -524,10 +524,13 @@ class App:
             out[ch["key"]] = entry
         for g in self.store.groups():
             members = [out[k] for k in g["members"] if k in out]
+            # Ohne bekannten Kreis kein Verlauf: ein leerer Eintrag bricht die Tabellenansicht ab
+            if not members:
+                continue
             out[f"g{g['id']}"] = {
                 field: sum_series([m[field] for m in members])
                 for field in ("kwh", "cost", "w")
-                if all(field in m for m in members) and members
+                if all(field in m for m in members)
             }
         return {
             "period": info,

@@ -11,6 +11,7 @@ import app as program
 from energie.alarms import KIND_CHANNEL, KIND_GROUP, SETTING_KEY, AlarmMonitor
 from energie.config import check_channel_keys, default_channels, load_config
 from energie.flows import METER_STORE_KEYS, SOURCE_KEYS
+from energie.server import App
 from energie.store import Store
 
 
@@ -153,6 +154,24 @@ class LegacyRowTest(unittest.TestCase):
             self.store.open_alarm(kind, ref, "alt", 100, 900, 500)
         AlarmMonitor(self.store).check({"pv": 5000.0}, 1000)
         self.assertEqual(self.store.alarms(active_only=True), [])
+
+    def test_a_row_without_key_does_not_block_the_start(self):
+        self.store._write("INSERT INTO channel(key, name) VALUES (NULL, 'Ohne')")
+        with self.assertLogs("energie", "WARNING") as logs:
+            store = Store(self.path, channels("kueche"), 0.3)
+        self.addCleanup(store._db.close)
+        self.assertEqual([c["key"] for c in store.channels()], ["kueche"])
+        self.assertIn("None (Ohne) gilt nicht mehr", "\n".join(logs.output))
+
+    def test_a_group_without_known_circuit_has_no_history(self):
+        missing = os.path.join(os.path.dirname(self.path), "none.json")
+        cfg = load_config(missing, os.path.dirname(self.path))
+        collector = mock.Mock()
+        collector.snapshot.return_value = ({}, {})
+        app = App(self.store, collector, cfg | {"channels": channels("kueche")})
+        series = app.series({})["series"]
+        self.assertIn("kwh", series[f"g{self.mixed}"])
+        self.assertNotIn(f"g{self.only}", series)
 
     def test_opening_the_database_names_the_values_that_no_longer_apply(self):
         with self.assertLogs("energie", "WARNING") as logs:
