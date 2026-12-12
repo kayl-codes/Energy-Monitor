@@ -1,0 +1,323 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Zugriff der Benutzerkonten auf Kreise und Gruppen, Rolle Manager, Freigaben."""
+
+import os
+import sqlite3
+import tempfile
+import unittest
+
+from energie import access, auth_http, export
+from energie.alarms import KIND_CHANNEL, KIND_GROUP
+from energie.auth import ADMIN, MANAGER, USER, Auth, Throttle
+from energie.store import Store
+
+HERE = ("127.0.0.1", 1)
+PW = "geheim-123"
+CIRCUITS = {"kueche", "wohnzi", "waschm", "trockner", "garage"}
+GROUPS = [
+    {"id": 1, "name": "Erdgeschoss", "members": ["kueche", "wohnzi"], "alarm_w": None},
+    {"id": 2, "name": "Keller", "members": ["waschm", "trockner"], "alarm_w": None},
+]
+
+
+def user(access_keys, flags=None, role=USER):
+    return {"name": "Anna", "role": role, "access": access_keys, "flags": flags}
+
+
+def scope(access_keys, flags=None):
+    return access.scope_for(user(access_keys, flags), CIRCUITS, GROUPS)
+
+
+class ScopeTest(unittest.TestCase):
+    def test_admin_manager_and_unrestricted_user_see_everything(self):
+        self.assertIsNone(access.scope_for(user(None, role=ADMIN), CIRCUITS, GROUPS))
+        self.assertIsNone(access.scope_for(user([], role=MANAGER), CIRCUITS, GROUPS))
+        self.assertIsNone(access.scope_for(user(None), CIRCUITS, GROUPS))
+        self.assertIsNone(access.scope_for(None, CIRCUITS, GROUPS))
+
+    def test_group_is_visible_only_when_all_members_are_allowed(self):
+        partial = scope(["kueche", "wohnzi", "waschm"])
+        self.assertEqual(
+            partial["groups"], {1}
+        )  # Erdgeschoss vollständig, Keller nicht
+        self.assertEqual(partial["allowed"], {"kueche", "wohnzi", "waschm"})
+
+    def test_unknown_keys_and_mains_are_not_allowed(self):
+        found = scope(["kueche", "hauptphase-l1", "unbekannt"])
+        self.assertEqual(found["allowed"], {"kueche"})
+
+    def test_defective_flags_count_as_not_granted(self):
+        flags = scope(["kueche"], {"totals": "ja", "export": 1})["flags"]
+        self.assertEqual(flags, access.DEFAULT_FLAGS)
+
+
+class RestrictTest(unittest.TestCase):
+    def setUp(self):
+        self.summary = {
+            "period": {"start": 1},
+            "channels": [
+                {"key": "kueche", "kind": "circuit"},
+                {"key": "waschm", "kind": "circuit"},
+                {"key": "L1", "kind": "main"},
+            ],
+            "groups": [{"id": 1, "key": "g1"}, {"id": 2, "key": "g2"}],
+            "phases": [{"phase": "L1"}],
+            "totals": {"mains_kwh": 9.0},
+            "energy": {"kwh": {"house": 3.0}},
+            "source": "sim",
+        }
+        self.series = {
+            "period": {},
+            "series": {
+                "kueche": {"kwh": [1]},
+                "waschm": {"kwh": [2]},
+                "L1": {"kwh": [5]},
+                "g1": {"kwh": [1]},
+                "g2": {"kwh": [2]},
+                "house": {"kwh": [3]},
+            },
+        }
+
+    def test_fully_granted_group_is_kept_with_and_without_totals(self):
+        out = access.restrict_summary(self.summary, scope(["kueche", "wohnzi"]))
+        self.assertEqual([g["id"] for g in out["groups"]], [1])
+        flags = {"totals": True}
+        out = access.restrict_summary(self.summary, scope(["kueche", "wohnzi"], flags))
+        self.assertEqual([g["id"] for g in out["groups"]], [1])
+
+    def test_export_without_totals_builds_rows(self):
+        # Export mit Freigabe, aber ohne Gesamtwerte: kein fehlender "energy"-Schlüssel
+        named = dict(
+            self.summary,
+            channels=[
+                dict(c, name=c["key"], kwh=1.0, cost=0.5)
+                for c in self.summary["channels"]
+            ],
+        )
+        cut = access.restrict_summary(named, scope(["kueche"], {"export": True}))
+        self.assertNotIn("energy", cut)
+        rows = export.summary_rows(cut, export.parse_options({}))
+        self.assertTrue(rows)
+
+    def test_summary_without_totals_keeps_only_allowed_circuits_and_full_groups(self):
+        out = access.restrict_summary(self.summary, scope(["kueche"]))
+        self.assertEqual([c["key"] for c in out["channels"]], ["kueche"])
+        self.assertEqual([g["id"] for g in out["groups"]], [])
+        for hidden in ("phases", "totals", "energy", "source"):
+            self.assertNotIn(hidden, out)
+        self.assertEqual(out["period"], {"start": 1})
+
+    def test_totals_flag_adds_house_figures_but_no_other_circuits(self):
+        out = access.restrict_summary(self.summary, scope(["kueche"], {"totals": True}))
+        self.assertEqual(out["totals"], {"mains_kwh": 9.0})
+        self.assertEqual([c["key"] for c in out["channels"]], ["kueche"])
+
+    def test_series_drops_other_circuits_sources_and_partial_groups(self):
+        out = access.restrict_series(self.series, scope(["kueche", "waschm"]))
+        self.assertEqual(set(out["series"]), {"kueche", "waschm"})
+
+    def test_series_with_totals_keeps_mains_and_sources_but_not_other_circuits(self):
+        out = access.restrict_series(self.series, scope(["kueche"], {"totals": True}))
+        self.assertEqual(set(out["series"]), {"kueche", "L1", "house"})
+
+    def test_alarms_follow_the_flag_and_the_allowed_refs(self):
+        log = {
+            "log": [
+                {"kind": KIND_CHANNEL, "ref": "kueche"},
+                {"kind": KIND_CHANNEL, "ref": "garage"},
+                {"kind": KIND_GROUP, "ref": "1"},
+                {"kind": KIND_GROUP, "ref": "2"},
+            ],
+            "warnings": ["mDNS läuft nicht"],
+        }
+        shown = access.restrict_alarms(log, scope(["kueche", "wohnzi"]))
+        self.assertEqual(len(shown["log"]), 2)  # Kreis kueche und Gruppe 1
+        self.assertEqual(shown["warnings"], [])
+        off = access.restrict_alarms(log, scope(["kueche"], {"alarms": False}))
+        self.assertEqual(off["log"], [])
+
+    def test_unrestricted_answers_pass_unchanged(self):
+        self.assertIs(access.restrict_summary(self.summary, None), self.summary)
+        self.assertIs(access.restrict_series(self.series, None), self.series)
+
+    def test_export_needs_the_export_flag(self):
+        with self.assertRaises(PermissionError):
+            access.check_export(scope(["kueche"]))
+        access.check_export(scope(["kueche"], {"export": True}))
+        access.check_export(None)
+
+
+class CleanTest(unittest.TestCase):
+    def test_access_is_sorted_unique_list_or_none(self):
+        self.assertIsNone(access.clean_access(None, CIRCUITS))
+        self.assertEqual(
+            access.clean_access(["waschm", "kueche", "kueche"], CIRCUITS),
+            ["kueche", "waschm"],
+        )
+
+    def test_unknown_or_wrong_access_is_refused(self):
+        with self.assertRaises(ValueError):
+            access.clean_access(["niemand"], CIRCUITS)
+        with self.assertRaises(TypeError):
+            access.clean_access("kueche", CIRCUITS)
+        with self.assertRaises(TypeError):
+            access.clean_access([1], CIRCUITS)
+
+    def test_flags_default_and_must_be_booleans(self):
+        self.assertEqual(access.clean_flags(None), access.DEFAULT_FLAGS)
+        self.assertEqual(
+            access.clean_flags({"export": True}),
+            access.DEFAULT_FLAGS | {"export": True},
+        )
+        with self.assertRaises(TypeError):
+            access.clean_flags({"totals": "ja"})
+        with self.assertRaises(TypeError):
+            access.clean_flags(["totals"])
+
+    def test_damaged_stored_access_fails_closed(self):
+        self.assertEqual(access.load_access("kein json"), [])
+        self.assertEqual(access.load_access('[["x"], {}]'), [])
+        self.assertEqual(access.load_access('["kueche"]'), ["kueche"])
+        self.assertEqual(access.load_access('"text"'), [])
+        self.assertIsNone(access.load_access(None))
+        self.assertEqual(access.load_flags("kein json"), {})
+
+
+class AccountRulesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(os.path.join(self.tmp.name, "a.db"), [], 0.3)
+        self.addCleanup(self.store._db.close)
+        self.auth = Auth(
+            self.store, Throttle(clock=lambda: 0.0), clock=lambda: 1_000_000.0
+        )
+        self.session, _token = self.auth.setup("Chef", PW, self.auth.setup_code, HERE)
+        self.auth.add_user("Leiter", MANAGER, PW, actor=ADMIN)
+        self.auth.add_user("Gast", USER, PW, actor=ADMIN)
+        self.known = CIRCUITS
+
+    def account(self, name):
+        return next(a for a in self.auth.users() if a["name"] == name)
+
+    def test_new_user_sees_nothing_until_circuits_are_granted(self):
+        self.assertEqual(self.account("Gast")["access"], [])
+        self.assertIsNone(self.account("Leiter")["access"])
+
+    def test_demoted_account_loses_unrestricted_access(self):
+        # Manager hat bisher NULL (unbeschränkt); als Benutzer darf er nichts sehen
+        self.assertIsNone(self.account("Leiter")["access"])
+        self.auth.set_role("Leiter", USER, actor=ADMIN)
+        self.assertEqual(self.account("Leiter")["access"], [])
+
+    def test_manager_grants_circuits_to_users(self):
+        self.auth.set_access(
+            "Gast", ["kueche"], {"export": True}, self.known, actor=MANAGER
+        )
+        self.assertEqual(self.account("Gast")["access"], ["kueche"])
+        self.assertTrue(self.account("Gast")["flags"]["export"])
+
+    def test_set_access_without_list_is_refused(self):
+        with self.assertRaises(TypeError):
+            self.auth.set_access("Gast", None, None, self.known, actor=ADMIN)
+        self.assertEqual(self.account("Gast")["access"], [])
+
+    def test_access_is_only_for_users_and_only_known_circuits(self):
+        with self.assertRaises(ValueError):
+            self.auth.set_access("Leiter", ["kueche"], None, self.known, actor=ADMIN)
+        with self.assertRaises(ValueError):
+            self.auth.set_access("Gast", ["niemand"], None, self.known, actor=ADMIN)
+
+    def test_manager_cannot_touch_administrators(self):
+        self.auth.add_user("Zweit", ADMIN, PW, actor=ADMIN)
+        calls = (
+            lambda: self.auth.add_user("Neu", ADMIN, PW, actor=MANAGER),
+            lambda: self.auth.set_role("Zweit", USER, actor=MANAGER),
+            lambda: self.auth.set_role("Gast", ADMIN, actor=MANAGER),
+            lambda: self.auth.reset_password("Zweit", PW, actor=MANAGER),
+            lambda: self.auth.delete_user("Zweit", "Leiter", actor=MANAGER),
+        )
+        for call in calls:
+            with self.assertRaises(PermissionError):
+                call()
+
+    def test_manager_manages_users_and_managers(self):
+        self.auth.set_role("Gast", MANAGER, actor=MANAGER)
+        self.auth.reset_password("Gast", PW, actor=MANAGER)
+        self.auth.delete_user("Gast", "Leiter", actor=MANAGER)
+        self.assertNotIn("Gast", [a["name"] for a in self.auth.users()])
+
+    def test_last_admin_stays_even_for_admins(self):
+        with self.assertRaises(ValueError):
+            self.auth.set_role("Chef", USER, actor=ADMIN)
+        with self.assertRaises(ValueError):
+            self.auth.delete_user("Chef", "Leiter", actor=ADMIN)
+
+    def test_session_carries_access_and_flags(self):
+        self.auth.set_access(
+            "Gast", ["kueche"], {"alarms": False}, self.known, actor=ADMIN
+        )
+        session = self.auth.login("Gast", PW, HERE)
+        user = self.auth.user_for(session)
+        self.assertEqual(user["access"], ["kueche"])
+        self.assertFalse(user["flags"]["alarms"])
+
+
+class MigrationTest(unittest.TestCase):
+    """Eine Datenbank der Vorversion öffnet sich mit den neuen Spalten; ihre Konten bleiben offen."""
+
+    def test_old_accounts_keep_seeing_everything(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)  # läuft nach dem Schließen der Datenbank (LIFO)
+        path = os.path.join(tmp.name, "alt.db")
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        db.execute(
+            "CREATE TABLE account (name TEXT PRIMARY KEY COLLATE NOCASE, "
+            "role TEXT NOT NULL, pw TEXT NOT NULL, created INTEGER NOT NULL)"
+        )
+        db.execute("INSERT INTO account VALUES ('Gast', 'user', 'x', 1)")
+        db.commit()
+        db.close()
+        store = Store(path, [], 0.3)
+        self.addCleanup(store._db.close)
+        (guest,) = store.accounts()
+        self.assertIsNone(guest["access"])
+        self.assertEqual(guest["flags"], {})
+        user = {"role": "user", "access": guest["access"], "flags": guest["flags"]}
+        self.assertIsNone(access.scope_for(user, CIRCUITS, GROUPS))
+
+
+class RefusalTest(unittest.TestCase):
+    def test_manager_gets_configuration_but_not_connectors_sources_or_system(self):
+        for method, path in (
+            ("POST", "/api/channel"),
+            ("POST", "/api/group"),
+            ("POST", "/api/price"),
+            ("POST", "/api/push"),
+            ("POST", "/api/alarm-settings"),
+            ("POST", "/api/auth/users/access"),
+            ("GET", "/api/auth/users"),
+        ):
+            self.assertIsNone(auth_http.refusal(method, path, {"role": MANAGER}), path)
+        for method, path in (
+            ("POST", "/api/connectors"),
+            ("POST", "/api/sources"),
+            ("POST", "/api/system"),
+            ("POST", "/api/update"),
+            ("POST", "/api/auth/token"),
+            ("GET", "/api/connectors"),
+        ):
+            self.assertEqual(
+                auth_http.refusal(method, path, {"role": MANAGER})[0], 403, path
+            )
+
+    def test_user_cannot_change_configuration(self):
+        self.assertEqual(
+            auth_http.refusal("POST", "/api/channel", {"role": USER})[0], 403
+        )
+        self.assertIsNone(auth_http.refusal("GET", "/api/summary", {"role": USER}))
+
+
+if __name__ == "__main__":
+    unittest.main()

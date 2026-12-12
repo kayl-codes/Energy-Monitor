@@ -290,8 +290,10 @@ function renderKpis(data) {
   balanceKpis();
 }
 
+// Ohne Gesamtwerte (Konto mit eingeschränktem Zugriff) nur die Summe der freigegebenen Kreise
 function kpiTiles(data) {
   if (data.energy?.roles.includes("grid")) return energyTiles(data);
+  if (!data.totals) return circuitTiles(data);
   const tot = data.totals;
   const share = tot.mains_kwh > 0 ? tot.circuits_kwh / tot.mains_kwh : null;
   const tiles = [
@@ -302,6 +304,12 @@ function kpiTiles(data) {
   ];
   if (data.is_now) tiles.splice(2, 0, tile("Live", fmt.w(tot.live_mains_w), "aktuelle Leistung"));
   return tiles;
+}
+
+function circuitTiles(data) {
+  const circuits = data.channels.filter((c) => c.kind === "circuit");
+  const kwh = circuits.reduce((sum, c) => sum + c.kwh, 0);
+  return [tile("Freigegebene Kreise", fmt.kwh(kwh), t("{} Kreise", circuits.length))];
 }
 
 function shareBar(value, max) {
@@ -315,7 +323,7 @@ function renderGroups(data) {
   body.replaceChildren();
   if (!data.groups.length) {
     const tr = el("tr");
-    const how = user.role === "admin" ? " Über Einrichtung → Gruppen." : "";
+    const how = user.role !== "user" ? " Über Einrichtung → Gruppen." : "";
     tr.append(el("td", `Noch keine Gruppe angelegt.${how}`, { colspan: "5", class: "muted" }));
     body.append(tr);
     return;
@@ -343,6 +351,11 @@ function line(label, value) {
 }
 
 function renderPhases(data) {
+  // Hauptphasen gibt es nur mit der Freigabe der Gesamtwerte
+  if (!data.phases) {
+    $("phases").replaceChildren(el("p", t("Die Hauptphasen sind für dieses Konto nicht freigegeben."), { class: "muted" }));
+    return;
+  }
   const cards = data.phases.map((p) => {
     const card = el("article", null, { class: "card phase" });
     card.append(

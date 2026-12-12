@@ -14,6 +14,8 @@ import secrets
 import sqlite3
 import threading
 
+from .access import dump_access, dump_flags, load_access, load_flags
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channel (
     key TEXT PRIMARY KEY,
@@ -93,6 +95,9 @@ ADDED_COLUMNS = (
     ("grp", "alarm_w", "REAL"),
     ("alarm", "push_start", "INTEGER"),  # 1 = Push gesendet, 0 = Fehler, NULL = nicht
     ("alarm", "push_end", "INTEGER"),
+    # Konten: freigegebene Kreise als JSON-Liste (NULL = alle) und Freigaben als JSON-Objekt
+    ("account", "access", "TEXT"),
+    ("account", "flags", "TEXT"),
 )
 PUSH_COLUMNS = {"start": "push_start", "end": "push_end"}
 ALARM_FIELDS = (
@@ -135,11 +140,14 @@ def _latest(rows):
     return max(found, key=lambda r: r[0]) if found else None
 
 
-INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created, access, flags) VALUES (?, ?, ?, ?, ?, ?)"
 # „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
 # ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
+# Wird ein Konto zum Benutzer, bekommt es ohne Freigabeliste (NULL = bisher unbeschränkt)
+# sofort "nichts sichtbar": in derselben Anweisung, damit kein Zwischenzustand offen bleibt.
 SQL_SET_ROLE = (
-    "UPDATE account SET role = ? WHERE name = ? AND (? = 'admin' OR role != 'admin' "
+    "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' THEN COALESCE(access, '[]') "
+    "ELSE access END WHERE name = ? AND (? = 'admin' OR role != 'admin' "
     "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
 )
 SQL_DELETE_ACCOUNT = (
@@ -234,15 +242,38 @@ class Store:
     # ------------------------------------------------------------------ Konten und Sitzungen
 
     def accounts(self):
-        rows = self._rows("SELECT name, role, created FROM account ORDER BY name")
-        return [{"name": n, "role": r, "created": c} for n, r, c in rows]
+        rows = self._rows(
+            "SELECT name, role, created, access, flags FROM account ORDER BY name"
+        )
+        return [
+            {
+                "name": n,
+                "role": r,
+                "created": c,
+                "access": load_access(a),
+                "flags": load_flags(f),
+            }
+            for n, r, c, a, f in rows
+        ]
 
     def account(self, name):
         row = self._one("SELECT name, role, pw FROM account WHERE name = ?", (name,))
         return {"name": row[0], "role": row[1], "pw": row[2]} if row else None
 
-    def add_account(self, name, role, pw, created):
-        self._write(INSERT_ACCOUNT, (name, role, pw, created))
+    def add_account(self, name, role, pw, created, access=None, flags=None):
+        """Konto anlegen; `access` None = alle Kreise sichtbar, sonst die freigegebenen Schlüssel."""
+        self._write(
+            INSERT_ACCOUNT,
+            (name, role, pw, created, dump_access(access), dump_flags(flags or {})),
+        )
+
+    def set_account_access(self, name, access, flags):
+        """Zugriff und Freigaben eines Kontos setzen → False, wenn es das Konto nicht gibt."""
+        found = self._write(
+            "UPDATE account SET access = ?, flags = ? WHERE name = ?",
+            (dump_access(access), dump_flags(flags), name),
+        )
+        return found.rowcount == 1
 
     def create_first_admin(self, account, setting, session):
         """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
@@ -264,7 +295,7 @@ class Store:
 
     def set_account_role(self, name, role):
         """→ False, wenn nichts geändert wurde: kein solches Konto oder letzter Administrator."""
-        return self._write(SQL_SET_ROLE, (role, name, role, name)).rowcount == 1
+        return self._write(SQL_SET_ROLE, (role, role, name, role, name)).rowcount == 1
 
     def set_password(self, name, pw, role=None, keep="", expected=None):
         """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
@@ -310,13 +341,20 @@ class Store:
         return found.rowcount == 1
 
     def session_account(self, key, now):
-        """{name, role} einer gültigen Sitzung; die Rolle gilt immer so, wie sie jetzt ist."""
+        """{name, role, access, flags} einer gültigen Sitzung; alles so, wie es jetzt gespeichert ist."""
         row = self._one(
-            "SELECT a.name, a.role FROM session s JOIN account a ON a.name = s.account "
-            "WHERE s.key = ? AND s.expires > ?",
+            "SELECT a.name, a.role, a.access, a.flags FROM session s "
+            "JOIN account a ON a.name = s.account WHERE s.key = ? AND s.expires > ?",
             (key, now),
         )
-        return {"name": row[0], "role": row[1]} if row else None
+        if row is None:
+            return None
+        return {
+            "name": row[0],
+            "role": row[1],
+            "access": load_access(row[2]),
+            "flags": load_flags(row[3]),
+        }
 
     def delete_session(self, key):
         self._write("DELETE FROM session WHERE key = ?", (key,))

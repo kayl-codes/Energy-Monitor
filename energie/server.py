@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse, urlsplit
 
-from . import export, i18n, periods
+from . import access, export, i18n, periods
 from .about import BASE_DIR, about_info
 from .alarms import DEFAULT_DELAY_S, KIND_CHANNEL, clean_delay
 from .alarms import SETTING_KEY as ALARM_SETTING_KEY
@@ -191,6 +191,16 @@ def _all_known(values):
     return all(v is not None for v in values)
 
 
+def limit_reply(app, user, path, answer):
+    """Antwort auf das gekürzt, was dieses Konto sehen darf.
+
+    Ohne Einschränkung für den Pfad wird die App nicht gebraucht."""
+    restrict = access.RESTRICTORS.get(path)
+    if restrict is None:
+        return visible_to(user, path, answer)
+    return restrict(answer, app.scope(user))
+
+
 class ServerFault(Exception):
     """Fehler auf dem Server, nicht in der Anfrage: wird als HTTP 500 beantwortet.
 
@@ -250,6 +260,14 @@ class App:
     def channel_connector(self):
         """Kennung des Konnektors, von dem Kreise und Hauptphasen kommen; '' = Reader (HA/Push)."""
         return str(self.store.setting("channel_connector", "") or "")
+
+    def circuit_keys(self):
+        """Schlüssel aller Kreise; Hauptphasen gehören nicht dazu."""
+        return {k for k, c in self.config.items() if c["kind"] == "circuit"}
+
+    def scope(self, user):
+        """Was dieses Konto von Kreisen und Gruppen sieht; None = alles."""
+        return access.scope_for(user, self.circuit_keys(), self.store.groups())
 
     def channel_list(self):
         """Konfiguration (Entität, Typ) zusammengeführt mit den gespeicherten Namen und Phasen."""
@@ -824,12 +842,15 @@ class App:
             raise ValueError(f"Backup fehlgeschlagen: {exc}") from exc
         return self.backup.status()
 
-    def export_csv(self, qs):
+    def export_csv(self, qs, user=None):
         """(Inhalt, Dateiname, Typ) des CSV-Exports für den gewählten Zeitraum."""
         options = export.parse_options(qs)
-        summary = self.summary(qs)
+        scope = self.scope(user)
+        access.check_export(scope)
+        summary = access.restrict_summary(self.summary(qs), scope)
         if options["mode"] == "series":
-            rows = export.series_rows(summary, self.series(qs), options)
+            series = access.restrict_series(self.series(qs), scope)
+            rows = export.series_rows(summary, series, options)
         else:
             rows = export.summary_rows(summary, options)
         return export.to_csv(rows), export.filename(qs), "text/csv; charset=utf-8"
@@ -1066,7 +1087,7 @@ def _content_length(headers):
 
 
 def make_handler(app, static_dir):
-    accounts = AuthApi(app.auth)
+    accounts = AuthApi(app.auth, circuits=app.circuit_keys)
     get_routes = {
         "/api/summary": app.summary,
         "/api/series": app.series,
@@ -1172,9 +1193,11 @@ def make_handler(app, static_dir):
                 return self._run(lambda: account_routes[path](data, ctx), port=port)
             routes = get_routes if method == "GET" else post_routes
             if path in routes:
-                return self._run(lambda: visible_to(user, path, routes[path](data)))
+                return self._run(
+                    lambda: limit_reply(app, user, path, routes[path](data))
+                )
             if method == "GET" and path in file_routes:
-                return self._run(lambda: file_routes[path](data), as_file=True)
+                return self._run(lambda: file_routes[path](data, user), as_file=True)
             return self._send_json({"error": NOT_FOUND}, 404)
 
         def _run(self, action, as_file=False, port=None):

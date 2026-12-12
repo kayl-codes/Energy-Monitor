@@ -58,6 +58,13 @@ from energie.sources import make_reader
 from energie.store import Store
 
 PW = "geheim-123"
+
+
+def _who(user):
+    """Name und Rolle einer Sitzung (die Freigaben prüft der jeweilige Test selbst)."""
+    return user["name"], user["role"]
+
+
 NEW_PW = "anders-456"
 HERE = "192.168.1.5"
 STATIC = os.path.join(
@@ -207,7 +214,7 @@ class SetupAndLoginTest(StoreCase):
     def test_setup_creates_admin_and_token_only_once(self):
         self.assertTrue(self.auth.setup_required())
         session, token = self.admin()
-        self.assertEqual(self.auth.user_for(session), {"name": "Chef", "role": ADMIN})
+        self.assertEqual(_who(self.auth.user_for(session)), ("Chef", ADMIN))
         self.assertFalse(self.auth.setup_required())
         stored = self.store.setting("auth_emergency")
         self.assertTrue(
@@ -545,7 +552,7 @@ class SetupAndLoginTest(StoreCase):
         )  # wie nach einem Neustart
         self.addCleanup(reopened._db.close)
         again = Auth(reopened, clock=lambda: self.now)
-        self.assertEqual(again.user_for(session), {"name": "Chef", "role": ADMIN})
+        self.assertEqual(_who(again.user_for(session)), ("Chef", ADMIN))
 
     def test_too_many_failures_lock_even_the_right_password_for_a_while(self):
         self.admin()
@@ -900,9 +907,8 @@ class AccountTest(StoreCase):
         self.auth.set_role("Chef", ADMIN)  # unverändert: kein „letzter Admin“
         self.auth.set_role("Gast", ADMIN)
         self.auth.set_role("Chef", USER)
-        self.assertEqual(
-            self.auth.user_for(self.session), {"name": "Chef", "role": USER}
-        )
+        user = self.auth.user_for(self.session)
+        self.assertEqual((user["name"], user["role"]), ("Chef", USER))
 
     def test_duplicate_name_unknown_role_and_unknown_account_are_rejected(self):
         for call in (
@@ -916,7 +922,8 @@ class AccountTest(StoreCase):
 
     def test_user_list_has_no_hashes(self):
         self.assertEqual(
-            {k for u in self.auth.users() for k in u}, {"name", "role", "created"}
+            {k for u in self.auth.users() for k in u},
+            {"name", "role", "created", "access", "flags"},
         )
 
     def test_emergency_token_resets_admin_password_and_stays_valid(self):
@@ -935,7 +942,7 @@ class AccountTest(StoreCase):
     def test_emergency_token_promotes_a_user_or_creates_the_account(self):
         for name in ("Gast", "Retter"):
             session = self.auth.emergency_reset(self.token, name, NEW_PW, HERE)
-            self.assertEqual(self.auth.user_for(session), {"name": name, "role": ADMIN})
+            self.assertEqual(_who(self.auth.user_for(session)), (name, ADMIN))
 
     def test_renewed_token_replaces_the_old_one_and_needs_the_password(self):
         with self.assertRaises(AuthError):
@@ -1986,8 +1993,10 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
 
         guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
-        for path in ("/api/summary", "/api/about", "/api/system", "/api/export.csv"):
+        for path in ("/api/summary", "/api/about", "/api/system"):
             self.assertEqual(self.call(path, cookie=guest)[0], 200, path)
+        # ein neues Konto darf nicht exportieren, bis ihm die Freigabe gegeben wird
+        self.assertEqual(self.call("/api/export.csv", cookie=guest)[0], 403)
         for path in self.ADMIN_ONLY_GET:
             self.assertEqual(self.call(path, cookie=guest)[0], 403, path)
         self.assertEqual(self.call("/api/auth/users", new_user, guest)[0], 403)
@@ -2040,6 +2049,20 @@ class HttpTest(unittest.TestCase):
         for path in auth_http.USER_POST:  # offen für Konten, nicht für Fremde
             self.assertEqual(self.call(path, {})[0], 401, path)
 
+    def test_restricted_user_gets_cut_answers_over_http(self):
+        admin, _ = self.signed_in("/api/auth/setup", self.chef())
+        circuit = min(self.app.circuit_keys())
+        new_user = {"name": "Gast", "role": USER, "password": PW}
+        self.assertEqual(self.call("/api/auth/users", new_user, admin)[0], 200)
+        grant = {"name": "Gast", "access": [circuit], "flags": {"export": True}}
+        self.assertEqual(self.call("/api/auth/users/access", grant, admin)[0], 200)
+        guest, _ = self.signed_in("/api/auth/login", {"name": "Gast", "password": PW})
+        _status, summary, _ = self.call("/api/summary", cookie=guest)
+        self.assertEqual({c["key"] for c in summary["channels"]}, {circuit})
+        for hidden in ("totals", "energy", "phases"):
+            self.assertNotIn(hidden, summary)
+        self.assertEqual(self.call("/api/export.csv", cookie=guest)[0], 200)
+
     def test_a_guest_sees_only_the_holiday_state_of_the_system_settings(self):
         admin, guest, _token = self.two_accounts()
         saved = {"hostname": "testname", "holiday_state": "BY"}
@@ -2053,9 +2076,11 @@ class HttpTest(unittest.TestCase):
 
     def test_every_route_a_guest_may_read_exists_and_answers(self):
         _admin, guest, _token = self.two_accounts()
-        for path in sorted(auth_http.USER_GET):
+        for path in sorted(auth_http.USER_GET - {"/api/export.csv"}):
             status = self.call(path, cookie=guest)[0]
             self.assertEqual(status, 200, path)
+        # ohne Freigabe „export“ kommt der CSV-Export nicht durch, auch nicht für ein Konto
+        self.assertEqual(self.call("/api/export.csv", cookie=guest)[0], 403)
 
     def test_setup_works_only_once_over_http(self):
         admin, answer = self.signed_in("/api/auth/setup", self.chef())

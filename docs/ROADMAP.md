@@ -13,7 +13,8 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 - mDNS-Name mit Selbstschutz und Warnung auf der Seite.
 - Auto-Update aus GitHub-Releases mit Prüfintervall, Release-Candidate-Schalter und Rückfall.
 - Logo, Icons, Banner (`static/assets/`, `docs/brand/`).
-- Anmeldung mit Rollen Administrator/Benutzer, Notfall-Token und Passwort-Reset.
+- Anmeldung mit Rollen Administrator/Manager/Benutzer, Zugriff der Benutzer auf Kreise und Gruppen,
+  Notfall-Token und Passwort-Reset.
 
 ## Entscheidungen
 

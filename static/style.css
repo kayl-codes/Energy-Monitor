@@ -164,8 +164,21 @@ body.locked > header, body.locked > main, body.locked > nav { display: none !imp
 /* Konto-Reiter auf schmalen Anzeigen: Felder dürfen schrumpfen, Zeilen umbrechen */
 #tab-account fieldset { min-width: 0; }
 #tab-account .group-item { flex-wrap: wrap; }
-/* Bedienelemente für Administratoren; der Server prüft die Rechte unabhängig davon */
-body[data-role="user"] [data-admin] { display: none !important; }
+/* Bedienelemente für Administratoren (data-admin) und Manager (data-manager); der Server prüft
+   die Rechte unabhängig davon. Ein Manager sieht nur, was er auch ändern darf. */
+body[data-role="user"] [data-admin], body[data-role="user"] [data-manager] { display: none !important; }
+body[data-role="manager"] [data-admin]:not([data-manager]) { display: none !important; }
+/* Konten-Liste: fünf Zeilen sichtbar, der Rest scrollt; Schnellsuche bleibt oben stehen */
+.account-list { max-height: 15.5rem; overflow-y: auto; }
+.account-item { cursor: pointer; }
+.account-item[aria-current="true"] { border-color: var(--accent); background: var(--select); }
+.account-item { width: 100%; text-align: left; font: inherit; color: inherit; }
+.grow { flex: 1; min-width: 0; }
+.account-item .badge { font-size: 0.8rem; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.subtabs [aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
+.access-group { margin-left: 1.2rem; }
+.access-group label { font-weight: normal; }
 
 /* ---------------------------------------------------------------- Kopfzeile */
 

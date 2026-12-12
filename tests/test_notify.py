@@ -75,14 +75,22 @@ class NotifierTest(unittest.TestCase):
 
     def test_token_kept_unless_given(self):
         self.notifier.save("https://ntfy.sh/a1", "tk_1")
-        self.notifier.save("https://ntfy.sh/a2")
+        self.notifier.save("https://ntfy.sh/a1")  # gleiches Ziel: Token bleibt
         cfg = self.notifier.config()
-        self.assertEqual((cfg["url"], cfg["token"]), ("https://ntfy.sh/a2", "tk_1"))
+        self.assertEqual((cfg["url"], cfg["token"]), ("https://ntfy.sh/a1", "tk_1"))
+        self.notifier.save("https://ntfy.sh/a2")  # neues Ziel: Token fällt weg
+        cfg = self.notifier.config()
+        self.assertEqual((cfg["url"], cfg["token"]), ("https://ntfy.sh/a2", ""))
         self.notifier.save("https://ntfy.sh/a2", "")
         self.assertEqual(self.notifier.config()["token"], "")
         self.notifier.save("")  # aus: Token fällt mit weg
         cfg = self.notifier.config()
         self.assertEqual((cfg["url"], cfg["token"]), ("", ""))
+
+    def test_token_is_not_sent_to_a_new_target(self):
+        self.notifier.save("https://ntfy.sh/a1", "tk_1")
+        self.notifier.save("https://evil.example/topic")  # neues Ziel ohne Token
+        self.assertEqual(self.notifier.config()["token"], "")
 
     def test_save_rejects_bad_url(self):
         with self.assertRaises(ValueError):

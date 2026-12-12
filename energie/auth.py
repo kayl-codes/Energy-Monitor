@@ -23,11 +23,13 @@ import sqlite3
 import threading
 import time
 
+from .access import DEFAULT_FLAGS, clean_access, clean_flags
 from .i18n import fmt, tr
 
 LOG = logging.getLogger("energie")
-ADMIN, USER = "admin", "user"
-ROLES = (ADMIN, USER)
+ADMIN, MANAGER, USER = "admin", "manager", "user"
+ROLES = (ADMIN, MANAGER, USER)
+ADMIN_NEEDED = "Dafür sind Administrator-Rechte nötig"
 SESSION_S = 30 * 86400
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß ._-]{0,31}$")
@@ -185,6 +187,15 @@ def clean_password(value):
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ValueError(f"Passwort: {MIN_PASSWORD} bis {MAX_PASSWORD} Zeichen")
     return password
+
+
+def _may_manage(actor, *roles):
+    """Ein Manager ändert keine Administratoren und macht niemanden zum Administrator.
+
+    actor: Rolle des angemeldeten Kontos; None heißt: die Prüfung läuft ohne Konto (z. B. Setup).
+    """
+    if actor == MANAGER and ADMIN in roles:
+        raise PermissionError(ADMIN_NEEDED)
 
 
 def _text(value, label):
@@ -439,37 +450,60 @@ class Auth:
     def users(self):
         return self.store.accounts()
 
-    def add_user(self, name, role, password):
+    def add_user(self, name, role, password, actor=None):
         name, role = clean_name(name), clean_role(role)
+        _may_manage(actor, role)
         pw = hash_secret(clean_password(password))  # gehasht wird vor dem Lock
+        # Benutzer sehen nach dem Anlegen nichts, bis ihnen Kreise freigegeben werden
+        access = [] if role == USER else None
         with self._lock:
             if self.store.account(name) is not None:
                 raise ValueError("Diesen Namen gibt es schon")
-            self.store.add_account(name, role, pw, self._now())
+            self.store.add_account(
+                name, role, pw, self._now(), access=access, flags=DEFAULT_FLAGS
+            )
         LOG.info("Konto %r angelegt (%s)", name, role)
 
-    def reset_password(self, name, password):
+    def reset_password(self, name, password, actor=None):
         """Passwort eines Kontos neu setzen; dessen Sitzungen enden."""
         pw = hash_secret(clean_password(password))
         with self._lock:
             account = self._existing(name)
+            _may_manage(actor, account["role"])
             if not self.store.set_password(account["name"], pw):
                 raise ValueError(NO_ACCOUNT)  # im Spalt gelöscht
         LOG.info("Passwort von %r zurückgesetzt", account["name"])
 
-    def set_role(self, name, role):
+    def set_role(self, name, role, actor=None):
         role = clean_role(role)
         with self._lock:
             account = self._existing(name)
+            _may_manage(actor, account["role"], role)
             if not self.store.set_account_role(account["name"], role):
                 raise self._unchanged(account["name"])
         LOG.info("Berechtigung von %r: %s", account["name"], role)
 
-    def delete_user(self, name, acting):
+    def set_access(self, name, access, flags, known, actor=None):
+        """Freigegebene Kreise und Freigaben eines Benutzerkontos."""
+        if access is None:  # fehlende Angabe darf nicht "alle Kreise" heißen
+            raise TypeError("Zugriff muss eine Liste von Kreisen sein")
+        access = clean_access(access, known)
+        flags = clean_flags(flags)
+        with self._lock:
+            account = self._existing(name)
+            _may_manage(actor, account["role"])
+            if account["role"] != USER:
+                raise ValueError("Der Zugriff gilt nur für Benutzer")
+            if not self.store.set_account_access(account["name"], access, flags):
+                raise ValueError(NO_ACCOUNT)
+        LOG.info("Zugriff von %r: %d Kreise", account["name"], len(access or []))
+
+    def delete_user(self, name, acting, actor=None):
         with self._lock:
             account = self._existing(name)
             if _fold(account["name"]) == _fold(acting):
                 raise ValueError("Das eigene Konto kann nicht gelöscht werden")
+            _may_manage(actor, account["role"])
             if not self.store.delete_account(account["name"]):
                 raise self._unchanged(account["name"])
         LOG.info("Konto %r gelöscht", account["name"])

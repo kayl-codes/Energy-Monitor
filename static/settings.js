@@ -23,10 +23,9 @@ const DEFAULT_INTERVAL_S = 3600; // gilt, bis die gespeicherte Einstellung gelad
 const RESTART_POLL_MS = 1500;
 const RESTART_WAIT_MS = 60_000;
 const SCOPES = {
-  setup: { title: "Einrichtung", first: "groups" },
-  settings: { title: "Einstellungen", first: "connectors" },
+  setup: { title: "Einrichtung" },
+  settings: { title: "Einstellungen" },
 };
-const USER_FIRST_TAB = "export"; // erster sichtbarer Tab eines Kontos ohne Admin-Rechte
 const PRICE = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const SIZE_MB = new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const priceText = (v) => PRICE.format(v);
@@ -81,8 +80,8 @@ export class Settings {
   // onSaved: Seite neu laden; getPeriod: {query, label} des gewählten Zeitraums für den Export
   constructor(onSaved, getPeriod, user) {
     this.onSaved = onSaved;
-    this.isAdmin = user.role === "admin";
-    this.account = new AccountTab(user);
+    this.role = user.role;
+    this.account = new AccountTab(user, () => this.data); // Kreise und Gruppen aus der Auswertung
     this.getPeriod = getPeriod;
     this.proxyTurn = 0; // zählt Laden und Speichern: nur die jüngste Antwort setzt den Schalter
     this.data = null;
@@ -132,13 +131,23 @@ export class Settings {
     this.build();
   }
 
+  // Tab darf diese Rolle sehen: data-admin nur für Administratoren, data-manager auch für Manager.
+  // Verborgen wird über das CSS (body[data-role]); hier geht es nur um den Tab, der sich öffnet.
+  allowed(tab) {
+    if (this.role === "admin") return true;
+    if ("manager" in tab.dataset) return this.role === "manager";
+    return !("admin" in tab.dataset);
+  }
+
   // scope: "setup" (Gruppen, Kreise, Preise) oder "settings" (Technik, System, Konto)
   open(scope = "settings") {
-    const { title, first } = SCOPES[scope];
+    const { title } = SCOPES[scope];
     $("settings-title").textContent = title;
-    for (const tab of this.dialog.querySelectorAll("[role=tab]")) tab.hidden = tab.dataset.scope !== scope;
+    const tabs = [...this.dialog.querySelectorAll("[role=tab]")];
+    for (const tab of tabs) tab.hidden = tab.dataset.scope !== scope;
     this.build();
-    this.showTab(this.isAdmin ? first : USER_FIRST_TAB);
+    const first = tabs.find((tab) => tab.dataset.scope === scope && this.allowed(tab));
+    if (first) this.showTab(first.dataset.tab);
     this.dialog.showModal();
   }
 

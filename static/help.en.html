@@ -24,8 +24,10 @@
     <code>journalctl -u energie</code>; without access to it,
     <code>python app.py --reset-password NAME</code> creates the account on the server). After that you are shown the
     <b>emergency token</b> once: write it down or save it as a file and keep it safe.
-    Under Settings → Account the administrator creates further accounts. <b>Users</b> see all
-    analyses, can export and change their own password, but cannot change any settings.</p>
+    Under Settings → Account administrators and managers create further accounts. A <b>manager</b>
+    manages circuits, groups, prices, alarms, push and accounts, but not connectors, sources or system
+    settings. A <b>user</b> sees only the circuits and groups granted to them and can change their own
+    password. A group is only shown when all its circuits are granted.</p>
 
   <h3>Install as an app on the phone</h3>
   <p>Over https you can put the page on the home screen as an app (iPhone: Safari → Share →
@@ -39,8 +41,8 @@
   <h3>Setting up: the order</h3>
   <p>There are two entries at the top right: <b>Setup</b> (slider icon) for prices, circuits and
     groups, that is everything that affects the evaluation, and <b>Settings</b> (gear) for
-    connectors, sources, alarms, push, export and system. Only administrators see Setup; users
-    have only Settings, with Export, Info and Account.</p>
+    connectors, sources, alarms, push, export and system. Administrators and managers see Setup;
+    managers also see alarms and push. Users have only Export, Info and Account.</p>
   <ol>
     <li><b>Connectors</b> (Settings → Connectors), only if values do not come from Home Assistant:
       connect and test the device.</li>
@@ -167,7 +169,7 @@
 <section id="help-faq" role="tabpanel" class="help" hidden>
   <details>
     <summary>I have forgotten my password.</summary>
-    <p>Users: the administrator sets a new one under Settings → Account. Administrator: on the login page
+    <p>Users and managers: an administrator or manager sets a new one under Settings → Account. Administrator: on the login page
       choose “Forgot password?” and enter the emergency token, name and a new password. If the token is
       lost as well, only access to the server helps: <code>python app.py --reset-password NAME</code> with
       the same configuration as the running server (see README).</p>

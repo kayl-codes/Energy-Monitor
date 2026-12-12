@@ -26,8 +26,8 @@ function placeholder() {
   });
 }
 
-const tabs = tabList.map(([name, scope]) => ({
-  dataset: { tab: name, scope },
+const tabs = tabList.map(([name, scope, admin, manager]) => ({
+  dataset: { tab: name, scope, ...(admin ? { admin: "" } : {}), ...(manager ? { manager: "" } : {}) },
   hidden: false,
   selected: null,
   setAttribute(key, value) {
@@ -79,7 +79,7 @@ process.on("unhandledRejection", () => {});
 const { Settings } = await import(settingsUrl);
 
 const report = {};
-for (const [role, scopes] of [["admin", ["setup", "settings"]], ["user", ["settings"]]]) {
+for (const [role, scopes] of [["admin", ["setup", "settings"]], ["manager", ["setup", "settings"]], ["user", ["settings"]]]) {
   for (const scope of scopes) {
     for (const panel of panels.values()) panel.hidden = true;
     for (const tab of tabs) {
@@ -101,7 +101,7 @@ for (const [role, scopes] of [["admin", ["setup", "settings"]], ["user", ["setti
 // Die CSS-Regel body[data-role="user"] greift nur, wenn die Anmeldung die Rolle am body setzt
 const { requireLogin } = await import(authUrl);
 const roles = {};
-for (const role of ["admin", "user"]) {
+for (const role of ["admin", "manager", "user"]) {
   document.body.dataset = {};
   authState = { user: { name: "Test", role } };
   await requireLogin();

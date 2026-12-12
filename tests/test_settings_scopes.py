@@ -51,6 +51,7 @@ class SettingsPage(HTMLParser):
         self.visible_buttons = set()  # ids echter <button>-Elemente ohne hidden
         self.admin_ids = set()  # Knöpfe mit data-admin
         self.admin_tabs = set()
+        self.tab_roles = {}  # Tab → (nur Administrator?, auch Manager?)
         self.feed(read("index.html"))
         self.close()
 
@@ -70,12 +71,20 @@ class SettingsPage(HTMLParser):
             self.tabs.append((attrs["data-tab"], attrs.get("data-scope")))
             if "data-admin" in attrs:
                 self.admin_tabs.add(attrs["data-tab"])
+            self.tab_roles[attrs["data-tab"]] = (
+                "data-admin" in attrs,
+                "data-manager" in attrs,
+            )
         if attrs.get("role") == "tabpanel":
             self.panels.add(attrs["id"])
 
     def handle_endtag(self, tag):
         if tag == "dialog":
             self.in_dialog = False
+
+    def node_tabs(self):
+        """Tabs für den Test im Node-Harness: (Name, Einstieg, nur Admin, auch Manager)."""
+        return [[n, s, *self.tab_roles[n]] for n, s in self.tabs]
 
 
 class SettingsScopesTest(unittest.TestCase):
@@ -108,28 +117,32 @@ class SettingsScopesTest(unittest.TestCase):
         }
         self.assertEqual(open_to_all, {"export", "about", "account"})
 
+    def test_manager_tabs_are_marked_for_managers_too(self):
+        # Manager: Einrichtung, Alarme und Push; nicht Konnektoren, Quellen, System
+        manager = {n for n, (_admin, mgr) in self.page.tab_roles.items() if mgr}
+        self.assertEqual(manager, {"groups", "channels", "prices", "alarm", "push"})
+        self.assertIn("open-setup", self.page.admin_ids)
+
     def test_admin_marker_is_hidden_by_the_stylesheet(self):
-        rule = 'body[data-role="user"] [data-admin] { display: none !important; }'
-        self.assertIn(rule, code("style.css"))
+        # Benutzer sehen keine Admin- oder Manager-Bedienelemente, Manager keine Admin-Ausnahmen
+        rules = (
+            'body[data-role="user"] [data-admin], body[data-role="user"] [data-manager] { display: none !important; }',
+            'body[data-role="manager"] [data-admin]:not([data-manager]) { display: none !important; }',
+        )
+        for rule in rules:
+            self.assertIn(rule, code("style.css"))
 
-    def test_start_tab_of_plain_accounts_is_open_to_them(self):
-        match = re.search(r'USER_FIRST_TAB = "(\w+)"', code("settings.js"))
-        self.assertIsNotNone(match)
-        name = match[1]
-        self.assertIn((name, "settings"), self.page.tabs)
-        self.assertNotIn(name, self.page.admin_tabs)
-        self.assertIn(f"tab-{name}", self.page.panels)
+    def test_first_tab_is_chosen_by_role_not_by_a_fixed_name(self):
+        script = read("settings.js")
+        self.assertNotIn("USER_FIRST_TAB", script)
+        self.assertIn("tab.dataset", script)
 
-    def test_script_scopes_match_the_page(self):
+    def test_script_scopes_have_titles_only(self):
         script = read("settings.js")
         block = re.search(r"const SCOPES = \{(.*?)\n\};", script, re.DOTALL)
         self.assertIsNotNone(block)
-        firsts = dict(
-            re.findall(r"(\w+): \{ title: \"[^\"]+\", first: \"(\w+)\"", block[1])
-        )
-        self.assertEqual(set(firsts), set(EXPECTED))
-        for scope, first in firsts.items():
-            self.assertEqual(first, EXPECTED[scope][0], scope)
+        scopes = re.findall(r"(\w+): \{ title: \"[^\"]+\" \}", block[1])
+        self.assertEqual(set(scopes), set(EXPECTED))
 
 
 class OpenedDialogTest(unittest.TestCase):
@@ -143,13 +156,12 @@ class OpenedDialogTest(unittest.TestCase):
                 raise AssertionError("node fehlt in der CI")
             raise unittest.SkipTest("node fehlt (die CI führt den Test aus)")
         page = SettingsPage()
-        tabs = page.tabs
         result = subprocess.run(
             [
                 node,
                 str(Path(__file__).resolve().parent / "js" / "settings_scopes.mjs"),
                 (Path(STATIC) / "settings.js").as_uri(),
-                json.dumps(tabs),
+                json.dumps(page.node_tabs()),
                 json.dumps(sorted(page.ids)),
                 (Path(STATIC) / "auth.js").as_uri(),
             ],
@@ -168,6 +180,8 @@ class OpenedDialogTest(unittest.TestCase):
         for key, names in (
             ("admin/setup", EXPECTED["setup"]),
             ("admin/settings", EXPECTED["settings"]),
+            ("manager/setup", EXPECTED["setup"]),
+            ("manager/settings", EXPECTED["settings"]),
             ("user/settings", EXPECTED["settings"]),
         ):
             self.assertEqual(self.opened[key]["visibleTabs"], names, key)
@@ -177,6 +191,13 @@ class OpenedDialogTest(unittest.TestCase):
             opened = self.opened[f"admin/{scope}"]
             self.assertEqual(opened["selected"], names[:1], scope)
             self.assertEqual(opened["visiblePanels"], [f"tab-{names[0]}"], scope)
+
+    def test_manager_starts_on_the_first_tab_he_may_see(self):
+        # Einrichtung: Gruppen; Einstellungen: Konnektoren sind ihm verwehrt, also Alarme
+        self.assertEqual(self.opened["manager/setup"]["selected"], ["groups"])
+        opened = self.opened["manager/settings"]
+        self.assertEqual(opened["selected"], ["alarm"])
+        self.assertEqual(opened["visiblePanels"], ["tab-alarm"])
 
     def test_plain_account_starts_on_a_visible_tab_open_to_it(self):
         # ein Konto ohne Admin-Rechte erreicht nur „Einstellungen“ (Knopf der Einrichtung verborgen)
@@ -189,7 +210,9 @@ class OpenedDialogTest(unittest.TestCase):
 
     def test_login_puts_the_role_on_the_body_for_the_stylesheet(self):
         # body[data-role="user"] [data-admin] verbirgt die Einrichtung nur mit dieser Rolle
-        self.assertEqual(self.roles, {"admin": "admin", "user": "user"})
+        self.assertEqual(
+            self.roles, {"admin": "admin", "manager": "manager", "user": "user"}
+        )
 
     def test_every_entry_opens_the_dialog(self):
         for key, opened in self.opened.items():

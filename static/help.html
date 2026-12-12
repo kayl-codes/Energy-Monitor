@@ -25,8 +25,10 @@
     <code>journalctl -u energie</code>; ohne Zugriff darauf legt
     <code>python app.py --reset-password NAME</code> das Konto auf dem Server an). Danach bekommst du einmal den
     <b>Notfall-Token</b> angezeigt: aufschreiben oder als Datei speichern und sicher aufbewahren.
-    Unter Einstellungen → Konto legt der Administrator weitere Konten an. <b>Benutzer</b> sehen alle
-    Auswertungen, können exportieren und ihr Passwort ändern, aber nichts einstellen.
+    Unter Einstellungen → Konto legen Administratoren und Manager weitere Konten an. Ein <b>Manager</b>
+    verwaltet Kreise, Gruppen, Preise, Alarme, Push und Konten, aber keine Konnektoren, Quellen und keine
+    Systemeinstellungen. Ein <b>Benutzer</b> sieht nur die Kreise und Gruppen, die ihm freigegeben sind,
+    und kann sein Passwort ändern. Eine Gruppe sieht er nur, wenn alle ihre Kreise freigegeben sind.
     Zum Schutz der Anmeldung lässt sich die Seite nicht in andere Seiten einbetten (iframe).</p>
 
   <h3>Als App aufs Handy</h3>
@@ -42,8 +44,8 @@
   <h3>Einrichten: die Reihenfolge</h3>
   <p>Oben rechts gibt es zwei Zugänge: <b>Einrichtung</b> (Schieberegler-Symbol) für Preise,
     Kreise und Gruppen, also das, was die Auswertung betrifft, und <b>Einstellungen</b> (Zahnrad)
-    für Konnektoren, Quellen, Alarme, Push, Export und System. Die Einrichtung sehen nur
-    Administratoren; Benutzer haben nur die Einstellungen mit Export, Info und Konto.</p>
+    für Konnektoren, Quellen, Alarme, Push, Export und System. Die Einrichtung sehen Administratoren und
+    Manager; Manager sehen zusätzlich Alarme und Push. Benutzer haben nur Export, Info und Konto.</p>
   <ol>
     <li><b>Konnektoren</b> (Einstellungen → Konnektoren), nur wenn Werte nicht von Home Assistant
       kommen: Gerät anbinden und testen.</li>
@@ -171,7 +173,7 @@
 <section id="help-faq" role="tabpanel" class="help" hidden>
   <details>
     <summary>Ich habe mein Passwort vergessen.</summary>
-    <p>Benutzer: Der Administrator setzt unter Einstellungen → Konto ein neues. Administrator: auf der
+    <p>Benutzer und Manager: Administrator oder Manager setzt unter Einstellungen → Konto ein neues. Administrator: auf der
       Anmeldeseite „Passwort vergessen?“, Notfall-Token, Name und neues Passwort eingeben. Ist auch der
       Token weg, hilft nur der Zugang zum Server: <code>python app.py --reset-password NAME</code> mit
       derselben Konfiguration wie der laufende Server (siehe README).</p>

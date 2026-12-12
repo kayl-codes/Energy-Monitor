@@ -178,7 +178,11 @@ class Notifier:
         if url:
             split_topic_url(url)
         old = self.config()
-        token = old["token"] if token is None else str(token).strip()
+        if token is None:
+            # ein neues Ziel bekommt nicht das alte Token mitgeschickt
+            token = old["token"] if url == old["url"] else ""
+        else:
+            token = str(token).strip()
         keep = {k: old[k] for k in DEFAULTS}
         opts = keep if options is None else clean_options(options)
         self.store.set_json_setting(

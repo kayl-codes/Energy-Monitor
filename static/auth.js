@@ -3,7 +3,9 @@
 import { $, el, api, setMsg, t } from "./util.js";
 import { adoptLanguage } from "./i18n.js";
 
-export const ROLE_NAMES = { admin: "Administrator", user: "Benutzer" };
+export const ROLE_NAMES = { user: "Benutzer", manager: "Manager", admin: "Administrator" };
+// Reihenfolge der Auswahl: vom wenigsten zum meisten Recht
+export const ROLE_ORDER = ["user", "manager", "admin"];
 const MISMATCH = "Die Passwörter stimmen nicht überein.";
 const STEPS = ["gate-setup", "gate-token", "gate-login", "gate-emergency", "gate-error"];
 const TOKEN_FILE = "energy-monitor-notfall-token.txt";

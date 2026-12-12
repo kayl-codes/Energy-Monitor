@@ -2,7 +2,8 @@
 """Anmeldung über HTTP: wer darf welche Adresse, Sitzungs-Cookie und die Anmelde-Endpunkte.
 
 Grundsatz: Alles unter `/api/` braucht ein Admin-Konto, außer es steht in einer der Listen.
-Eine neue Route ist damit ohne weiteres Zutun geschützt.
+Eine neue Route ist damit ohne weiteres Zutun geschützt. Manager dürfen zusätzlich die Listen
+in `MANAGER_GET` und `MANAGER_POST` (Einrichtung, Alarm-Schwellen, Push, Konten).
 """
 
 import functools
@@ -12,7 +13,7 @@ import threading
 from urllib.parse import urlparse
 
 from . import i18n
-from .auth import ADMIN, SESSION_S, AuthError
+from .auth import ADMIN, MANAGER, SESSION_S, AuthError
 
 LOG = logging.getLogger("energie")
 
@@ -40,6 +41,26 @@ USER_GET = frozenset(
     }
 )
 USER_POST = frozenset({"/api/ui", "/api/auth/password"})
+# Manager: Kreise, Gruppen, Preise, Alarm-Schwellen, Push und Konten (nicht Konnektoren,
+# Quellen, System, Sicherung, Update, Notfall-Token)
+MANAGER_GET = frozenset({"/api/push", "/api/alarm-settings", "/api/auth/users"})
+MANAGER_POST = frozenset(
+    {
+        "/api/channel",
+        "/api/group",
+        "/api/group/delete",
+        "/api/price",
+        "/api/price/delete",
+        "/api/push",
+        "/api/push/test",
+        "/api/alarm-settings",
+        "/api/auth/users",
+        "/api/auth/users/password",
+        "/api/auth/users/role",
+        "/api/auth/users/access",
+        "/api/auth/users/delete",
+    }
+)
 # Antworten, von denen Benutzerkonten nur diese Felder sehen (der Kalender braucht das Bundesland)
 USER_FIELDS = {"/api/system": ("holiday_state",)}
 
@@ -58,6 +79,9 @@ def refusal(method, path, user):
     if user is None:
         return 401, LOGIN_NEEDED
     if path in open_to_users or user["role"] == ADMIN:
+        return None
+    manager_paths = MANAGER_GET if method == "GET" else MANAGER_POST
+    if user["role"] == MANAGER and path in manager_paths:
         return None
     return 403, ADMIN_NEEDED
 
@@ -222,8 +246,9 @@ class AuthApi:
     Kontext: {"session", "user", "client"}. Neue Sitzung "" bedeutet: Cookie löschen.
     """
 
-    def __init__(self, auth):
+    def __init__(self, auth, circuits=frozenset):
         self.auth = auth
+        self.circuits = circuits  # Aufruf liefert die Schlüssel aller Kreise
         self.get_routes = {"/api/auth": self.state, "/api/auth/users": self.users}
         self.post_routes = {
             "/api/auth/setup": self.setup,
@@ -234,6 +259,7 @@ class AuthApi:
             "/api/auth/users": self.add_user,
             "/api/auth/users/password": self.reset_password,
             "/api/auth/users/role": self.set_role,
+            "/api/auth/users/access": self.set_access,
             "/api/auth/users/delete": self.delete_user,
             "/api/auth/token": self.new_token,
         }
@@ -279,19 +305,36 @@ class AuthApi:
         return {"users": self.auth.users()}, None
 
     def add_user(self, data, ctx):
-        self.auth.add_user(data.get("name"), data.get("role"), data.get("password"))
+        self.auth.add_user(
+            data.get("name"),
+            data.get("role"),
+            data.get("password"),
+            actor=self._role(ctx),
+        )
         return self.users(data, ctx)
 
     def reset_password(self, data, ctx):
-        self.auth.reset_password(data.get("name"), data.get("password"))
+        self.auth.reset_password(
+            data.get("name"), data.get("password"), actor=self._role(ctx)
+        )
         return self.users(data, ctx)
 
     def set_role(self, data, ctx):
-        self.auth.set_role(data.get("name"), data.get("role"))
+        self.auth.set_role(data.get("name"), data.get("role"), actor=self._role(ctx))
+        return self.users(data, ctx)
+
+    def set_access(self, data, ctx):
+        self.auth.set_access(
+            data.get("name"),
+            data.get("access"),
+            data.get("flags"),
+            self.circuits(),
+            actor=self._role(ctx),
+        )
         return self.users(data, ctx)
 
     def delete_user(self, data, ctx):
-        self.auth.delete_user(data.get("name"), self._name(ctx))
+        self.auth.delete_user(data.get("name"), self._name(ctx), actor=self._role(ctx))
         return self.users(data, ctx)
 
     def new_token(self, data, ctx):
@@ -299,6 +342,10 @@ class AuthApi:
             self._name(ctx), data.get("password"), ctx["client"]
         )
         return {"emergency_token": token}, None
+
+    @staticmethod
+    def _role(ctx):
+        return ctx["user"]["role"] if ctx["user"] else None
 
     @staticmethod
     def _name(ctx):

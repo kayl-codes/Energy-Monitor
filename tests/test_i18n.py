@@ -395,7 +395,7 @@ SAME_IN_ENGLISH = {
     "Energy Monitor", "Energy", "Monitor", "Live", "Phase", "Max", "Push", "FAQ", "Export",
     "System", "Info", "ntfy", "Server", "Name", "Python", "Version", "Sprache / Language",
     "python app.py --reset-password NAME", "https://ntfy.sh/energie-…", "kayl-codes/Energy-Monitor",
-    "-wal", "-shm", "kennung:wert", "Alarm: {}",
+    "-wal", "-shm", "kennung:wert", "Alarm: {}", "Administrator", "Manager",
 }  # fmt: skip
 
 

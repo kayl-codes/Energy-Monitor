@@ -1,0 +1,196 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Was ein Konto von Kreisen und Gruppen sieht.
+
+Gilt nur für Konten mit der Rolle `user` und einer Liste freigegebener Kreise. Ohne Liste
+(`None`, etwa Konten aus älteren Versionen), für Administratoren und für Manager sind alle Werte
+sichtbar. Eine Gruppe erscheint nur, wenn alle ihre Kreise freigegeben sind: ihre Summe würde
+sonst den Verbrauch der fehlenden Kreise verraten. Die Hauptphasen, Netz, PV, Batterie und die
+Gesamtwerte des Hauses gibt es nur mit der Freigabe „totals“.
+
+Jede Funktion bekommt den Bereich (`scope`) aus `scope_for`; `None` heißt: nichts kürzen.
+"""
+
+import json
+
+from .alarms import KIND_CHANNEL, KIND_GROUP
+from .i18n import fmt
+
+USER = "user"  # wie auth.USER; hier nicht importiert, sonst entstünde ein Import-Zyklus
+
+FLAGS = ("totals", "alarms", "export")
+DEFAULT_FLAGS = {"totals": False, "alarms": True, "export": False}
+# Antwort der Auswertung, die jedes eingeschränkte Konto sieht (Zeitraum, Preise, Kreise, Gruppen)
+SUMMARY_KEEP = (
+    "period",
+    "is_now",
+    "first_ts",
+    "updated",
+    "price_now",
+    "price_changed",
+    "prices",
+)
+# nur mit der Freigabe „totals“
+SUMMARY_TOTALS = ("source", "forecast", "phases", "totals", "energy")
+CIRCUIT = "circuit"  # Art der Kreise in den Zeilen der Auswertung
+UNRESTRICTED = None
+
+
+def flags_of(user):
+    """Freigaben des Kontos; fehlende oder defekte Angaben zählen als nicht freigegeben."""
+    stored = user.get("flags") or {}
+    return {
+        key: stored[key] if isinstance(stored.get(key), bool) else DEFAULT_FLAGS[key]
+        for key in FLAGS
+    }
+
+
+def scope_for(user, circuits, groups):
+    """Sichtbarer Bereich des Kontos, `None` wenn alles sichtbar ist.
+
+    circuits: Schlüssel aller Kreise (ohne Hauptphasen); groups: Gruppen aus dem Speicher.
+    """
+    if user is None or user.get("role") != USER or user.get("access") is None:
+        return UNRESTRICTED
+    allowed = set(user["access"]) & set(circuits)
+    full = {
+        g["id"]
+        for g in groups
+        if g["members"] and all(m in allowed for m in g["members"])
+    }
+    return {
+        "allowed": allowed,
+        "groups": full,
+        "circuits": set(circuits),
+        "flags": flags_of(user),
+    }
+
+
+def restrict_summary(answer, scope):
+    if scope is None:
+        return answer
+    out = {key: answer[key] for key in SUMMARY_KEEP if key in answer}
+    out["channels"] = [
+        row
+        for row in answer["channels"]
+        if row["kind"] == CIRCUIT and row["key"] in scope["allowed"]
+    ]
+    out["groups"] = [g for g in answer["groups"] if g["id"] in scope["groups"]]
+    if scope["flags"]["totals"]:
+        out |= {key: answer[key] for key in SUMMARY_TOTALS if key in answer}
+    return out
+
+
+def group_id(key):
+    """Zahl hinter „g“ bei Gruppen-Schlüsseln (g3 → 3), sonst None."""
+    return int(key[1:]) if key[:1] == "g" and key[1:].isdigit() else None
+
+
+def restrict_series(answer, scope):
+    if scope is None:
+        return answer
+    series = answer["series"]
+    keep = {
+        key
+        for key in series
+        if key in scope["allowed"] or group_id(key) in scope["groups"]
+    }
+    if scope["flags"]["totals"]:
+        keep |= {
+            key
+            for key in series
+            if key not in scope["circuits"] and group_id(key) is None
+        }
+    return answer | {"series": {key: series[key] for key in series if key in keep}}
+
+
+def _alarm_visible(alarm, scope):
+    ref = alarm["ref"]
+    if alarm["kind"] == KIND_CHANNEL:
+        return ref in scope["allowed"]
+    if alarm["kind"] == KIND_GROUP:
+        return ref.isdigit() and int(ref) in scope["groups"]
+    return False
+
+
+def restrict_alarms(answer, scope):
+    if scope is None:
+        return answer
+    if not scope["flags"]["alarms"]:
+        log = []
+    else:
+        log = [a for a in answer["log"] if _alarm_visible(a, scope)]
+    # Systemwarnungen (mDNS, Update) gehören nicht zur Auswertung eines Kontos
+    return {"log": log, "warnings": []}
+
+
+def check_export(scope):
+    """Ein CSV-Export braucht die Freigabe „export“ (Administratoren und Manager dürfen immer)."""
+    if scope is not None and not scope["flags"]["export"]:
+        raise PermissionError("Der CSV-Export ist für dieses Konto nicht freigegeben")
+
+
+RESTRICTORS = {
+    "/api/summary": restrict_summary,
+    "/api/series": restrict_series,
+    "/api/alarms": restrict_alarms,
+}
+
+
+def clean_access(value, known):
+    """Liste freigegebener Kreise oder None (= alle). Unbekannte Schlüssel sind ein Fehler."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise TypeError("Zugriff muss eine Liste von Kreisen sein")
+    keys = []
+    for key in value:
+        if not isinstance(key, str):
+            raise TypeError("Kreis-Schlüssel müssen Text sein")
+        if key not in known:
+            raise ValueError(fmt("Unbekannter Kreis: {}", key))
+        keys.append(key)
+    return sorted(set(keys))
+
+
+def clean_flags(value):
+    """Freigaben als Schalter (wahr/falsch); fehlende Schalter bekommen den Standard."""
+    if value is None:
+        return dict(DEFAULT_FLAGS)
+    if not isinstance(value, dict):
+        raise TypeError("Freigaben müssen ein Objekt sein")
+    out = {}
+    for key in FLAGS:
+        flag = value.get(key, DEFAULT_FLAGS[key])
+        if not isinstance(flag, bool):
+            raise TypeError("Freigaben sind wahr oder falsch")
+        out[key] = flag
+    return out
+
+
+def load_access(text):
+    """Gespeicherte Liste (JSON) oder None. Defekte Angaben gelten als keine Freigabe."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return []
+    if isinstance(value, list) and all(isinstance(key, str) for key in value):
+        return value
+    return []
+
+
+def load_flags(text):
+    try:
+        value = json.loads(text) if text is not None else {}
+    except ValueError:
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def dump_access(value):
+    return None if value is None else json.dumps(value)
+
+
+def dump_flags(value):
+    return json.dumps(value)

@@ -31,10 +31,13 @@ Ohne Anmeldung zeigt die Seite keine Daten.
   wertlos. Nach der Installation (oder nach dem Update auf die erste Version mit Anmeldung) also
   gleich Seite und Protokoll aufrufen. Ohne Zugriff auf das Protokoll legt
   `python app.py --reset-password NAME` das erste Admin-Konto direkt auf dem Server an.
-- **Berechtigungsstufen:** *Administrator* darf alles. *Benutzer* sieht Übersicht, Verlauf, Gruppen,
-  Phasen, Kreise und Alarme, kann exportieren, die Auswahl der Diagrammreihen speichern (gilt für
-  alle) und das eigene Passwort ändern. Konten verwaltet der Administrator unter
-  Einstellungen → Konto.
+- **Berechtigungsstufen:** *Administrator* darf alles. *Manager* verwaltet Kreise, Gruppen, Preise,
+  Alarm-Schwellen, Push und Konten, aber keine Konnektoren, Quellen und keine Systemeinstellungen.
+  *Benutzer* sieht nur die Kreise und Gruppen, die ihm freigegeben sind; eine Gruppe nur, wenn alle
+  ihre Kreise freigegeben sind. Außerdem lassen sich Gesamtwerte des Hauses, Alarme und der
+  CSV-Export je Benutzer freigeben. Ein neues Konto sieht zunächst nichts. Konten verwalten
+  Administrator und Manager unter Einstellungen → Konto; ein Manager ändert keine Administratoren.
+  Der letzte Administrator lässt sich nicht herabstufen oder löschen.
 - **Notfall-Token:** Er wird bei der Ersteinrichtung einmal angezeigt. Mit ihm lässt sich über
   „Passwort vergessen?“ ein Admin-Passwort neu setzen. Er bleibt gültig, bis unter
   Einstellungen → Konto ein neuer erzeugt wird. Gespeichert ist nur seine Prüfsumme.

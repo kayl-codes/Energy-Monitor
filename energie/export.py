@@ -84,7 +84,7 @@ def entries(summary, parts):
                 for c in summary["channels"]
                 if c["kind"] == kind
             ]
-    energy = summary["energy"]
+    energy = summary.get("energy")  # fehlt bei Konten ohne Gesamtwerte-Freigabe
     if "energy" in parts and energy:
         costs = {
             "grid_import": energy["import_cost"],

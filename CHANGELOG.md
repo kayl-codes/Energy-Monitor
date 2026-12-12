@@ -7,6 +7,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Rolle **Manager** zwischen Administrator und Benutzer: verwaltet Kreise, Gruppen, Preise,
+  Alarm-Schwellen, Push und Konten, aber keine Konnektoren, Quellen und keine Systemeinstellungen.
+  Ein Manager ändert keine Administratoren und vergibt die Administrator-Rolle nicht.
+- Zugriff der Benutzer auf Kreise und Gruppen: Je Benutzerkonto wählst du die freigegebenen Kreise.
+  Eine Gruppe erscheint nur, wenn alle ihre Kreise freigegeben sind. Gesamtwerte des Hauses, Alarme
+  und CSV-Export lassen sich je Benutzer gesondert freigeben. Ein neues Benutzerkonto sieht zunächst
+  nichts. Konten, die vor diesem Update angelegt wurden, bleiben unverändert offen, bis du ihren
+  Zugriff einschränkst.
+- Konto-Reiter neu gegliedert: Untermenü (Konten, Neu anlegen, Mein Konto, Notfall-Token), Liste der
+  Konten mit Schnellsuche, Rollenfilter und Scrollbereich für fünf Konten.
+- Der letzte Administrator lässt sich nicht mehr herabstufen oder löschen; die Oberfläche zeigt dazu einen Hinweis.
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach
