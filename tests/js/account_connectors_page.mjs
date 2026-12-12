@@ -552,7 +552,7 @@ await scenario("Konto: Öffnen während einer Änderung zeigt nach ihr keinen al
   check("Konto: Öffnung während Änderung zeigt nicht den Stand vor ihr", $("account-users").children[1].querySelector("select").value, "admin");
 });
 
-await scenario("Konto: überholte Nachladung verdrängt keine spätere Öffnung", async () => {
+await scenario("Konto: überholte fehlgeschlagene Änderung verdrängt keine spätere Öffnung", async () => {
   buildPage(accountPage());
   const roles = [];
   const loads = [];
@@ -569,6 +569,37 @@ await scenario("Konto: überholte Nachladung verdrängt keine spätere Öffnung"
   loads[0](usersReply(USERS));
   await Promise.all([first, second, opening]);
   check("Konto: spätere Öffnung bleibt nach überholter Änderung", $("account-users").children[1].querySelector("select").value, "user");
+  check("Konto: überholte Änderung lädt nicht nach, die Öffnung ist die einzige Abfrage", loads.length, 1);
+});
+
+await scenario("Konto: Öffnen während einer Anlage zeigt nach ihr keinen alten Stand", async () => {
+  buildPage(accountPage());
+  const adds = [];
+  const loads = [];
+  handlers["POST /api/auth/users"] = () => new Promise((resolve) => adds.push(resolve));
+  handlers["GET /api/auth/users"] = () => new Promise((resolve) => loads.push(resolve));
+  const tab = new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "user";
+  form.password.value = "geheim";
+  const adding = tab.addUser(form);
+  const opening = tab.load();
+  adds[0](usersReply([ADMIN, USER, { name: "Bert", role: "user" }]));
+  await settle();
+  loads[0](usersReply(USERS));
+  await Promise.all([adding, opening]);
+  check("Konto: neues Konto bleibt nach Öffnung während der Anlage", $("account-users").children.length, 3);
+});
+
+await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users/role"] = () => usersReply(sortedUsers);
+  handlers["GET /api/auth/users"] = () => usersReply(USERS);
+  const tab = new AccountTab(ADMIN);
+  await tab.change("/api/auth/users/role", { name: "Anna", role: "admin" });
+  await tab.load();
+  check("Konto: Öffnen nach Änderung zeigt die geladene Liste", $("account-users").children[1].querySelector("select").value, "user");
 });
 
 await scenario("Konto: Fehler lädt die Liste neu und meldet den Grund", async () => {
