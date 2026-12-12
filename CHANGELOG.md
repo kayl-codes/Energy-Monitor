@@ -7,6 +7,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Umgebungsvariable `ENERGIE_HOME`: Ordner für `config.json`, Datenbank und Sicherungen, getrennt
+  vom Programmordner. Ohne sie bleibt alles wie bisher. Vorbereitung für die Versionsordner
+  (`docs/VERSIONSORDNER.md`).
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach

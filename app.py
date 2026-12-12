@@ -38,6 +38,21 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 LOG = logging.getLogger("energie")
 CONFIG_ENV = "ENERGIE_CONFIG"
+HOME_ENV = "ENERGIE_HOME"  # Datenordner, wenn Programm und Daten getrennt liegen
+
+
+def data_dir():
+    """Ordner, gegen den `config.json`, Datenbank und Sicherungen aufgelöst werden.
+
+    Ohne `ENERGIE_HOME` der Programmordner. Ein gesetzter, aber fehlender Ordner bricht ab:
+    Sonst liefe der Server still mit den Vorgaben oder einer leeren Datenbank.
+    """
+    home = os.environ.get(HOME_ENV)
+    if not home:
+        return BASE_DIR
+    if not os.path.isdir(home):
+        raise SystemExit(f"{HOME_ENV}={home} ist kein Ordner.")
+    return os.path.abspath(home)
 
 
 def import_ha(store, cfg, args):
@@ -229,8 +244,9 @@ def main():
     command = args.import_ha or resetting  # kein Serverstart
     if not command and startup_guard(BASE_DIR):
         respawn()
-    config_path = os.environ.get(CONFIG_ENV, os.path.join(BASE_DIR, "config.json"))
-    cfg = load_config(config_path, BASE_DIR)
+    home = data_dir()
+    config_path = os.environ.get(CONFIG_ENV, os.path.join(home, "config.json"))
+    cfg = load_config(config_path, home)
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return

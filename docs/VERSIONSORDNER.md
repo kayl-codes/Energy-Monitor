@@ -19,7 +19,7 @@ und schaltet erst um, wenn er fertig und geprüft ist. Der Rückfall ist das Zur
 
 ```
 <Installation>/              z. B. /opt/energie-web
-  app.py                     Starter (stabil, nur Standardbibliothek, wird nie getauscht)
+  run.py                     Starter (stabil, nur Standardbibliothek, wird nie getauscht)
   state.json                 Zeiger: aktive Fassung, vorherige, Bewährungsstand
   releases/
     0.9.1/                   komplette Fassung: app.py, energie/, static/, ...
@@ -28,10 +28,10 @@ und schaltet erst um, wenn er fertig und geprüft ist. Der Rückfall ist das Zur
   .update/                   Download und Zwischenordner
 ```
 
-- Der **Starter** ist die `app.py` im Hauptordner. Damit bleiben `energie.service`
-  (`ExecStart=... /opt/energie-web/app.py`), die Aufrufe `python app.py --reset-password NAME`
-  und eigene Startskripte unverändert. Die eigentliche Anwendung liegt als `app.py` in jedem
-  Versionsordner.
+- Der **Starter** ist `run.py` im Repo und im Hauptordner (entschieden am 12.12.2026). Die
+  eigentliche Anwendung liegt als `app.py` in jedem Versionsordner. `energie.service` startet
+  künftig `run.py`; Befehle wie `python run.py --reset-password NAME` reicht der Starter an die
+  aktive Fassung durch.
 - Die **Daten** bleiben im Hauptordner. Die Anwendung bekommt ihn vom Starter als `ENERGIE_HOME`
   und löst `config.json`, `energie.db` und `backups/` dagegen auf statt gegen den eigenen Ordner.
   Ohne `ENERGIE_HOME` (Start direkt aus einem Checkout) gilt wie heute der Ordner von `app.py`.
@@ -85,7 +85,7 @@ liegen, den das nächste Update wegräumt. Ein Abbruch nach Schritt 3 ist ein no
 Start der neuen Fassung.
 
 **Aufräumen:** Beim nächsten Update bleiben `current`, `previous` und die letzten
-`N` Fassungen liegen (Vorschlag N = 3, einstellbar); die übrigen und alle Fassungen aus `failed`
+`N` Fassungen liegen (N = 3); die übrigen und alle Fassungen aus `failed`
 werden gelöscht. Dazwischen wird nichts gelöscht.
 
 **Versionsauswahl und Downgrade:** Einstellungen → System zeigt die Fassungen in `releases/` mit
@@ -113,31 +113,35 @@ auseinandergehalten werden. Backlog 19 erledigt sich, ebenso EM-058, 061, 066 un
 ## Umstellung bestehender Installationen
 
 Es laufen nur Entwicklungs-Installationen, ein Bruch ist hier vertretbar. Vorschlag: Die erste
-Fassung mit dem neuen Aufbau installiert noch der alte Updater im alten Aufbau. Ihr `app.py` merkt
-beim Start, dass kein `releases/` existiert, verschiebt Programmdateien nach `releases/<version>/`,
-legt den Starter als neues `app.py` und `state.json` an und startet über den Starter neu. Die
-Daten bleiben, wo sie sind.
+Fassung mit dem neuen Aufbau installiert noch der alte Updater im alten Aufbau; `run.py` kommt
+dabei mit in den Hauptordner. Ihr `app.py` merkt beim Start, dass kein `releases/` existiert,
+verschiebt die Programmdateien nach `releases/<version>/`, schreibt `state.json` und ersetzt sich
+durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht angepasste
+`energie.service` die neue Fassung.
 
 ## Aufteilung in Pull Requests
 
-1. **Dieser Entwurf** (Doku): Backlog-Punkt, Roadmap-Entscheidung.
+1. Dieser Entwurf (Doku): Backlog-Punkt, Roadmap-Entscheidung.
 2. **Datenwurzel entkoppeln:** `ENERGIE_HOME` für `config.json`, Datenbank und Backup; Verhalten
    ohne die Variable unverändert. Kleiner Schritt, auch ohne den Rest nützlich.
-3. **Starter und `state.json`:** Startlogik, Zähler, Rückschalten, Neustart über Code 75, Tests mit
-   einer nachgebauten Fassung, die nicht startet. Noch ohne Umbau des Updaters.
+3. **Starter `run.py` und `state.json`:** Startlogik, Zähler, Rückschalten, Neustart über Code 75,
+   Weitergabe von Strg+C und Beenden unter Windows, Tests mit einer nachgebauten Fassung, die
+   nicht startet. Noch ohne Umbau des Updaters.
 4. **Updater umbauen:** Installation nach `releases/`, Umschalten, Bestätigung; `swap`, `restore`
-   und Zubehör entfernen; Umstellung des alten Aufbaus; README, Hilfe, englische Texte.
+   und Zubehör entfernen; Umstellung des alten Aufbaus; `energie.service`, README, Hilfe,
+   englische Texte.
 5. **Versionsauswahl:** API und Oberfläche, Aufräumen, Downgrade.
 6. Optional: ältere Releases aus GitHub nachladen.
 
-## Zu entscheiden
+## Entschieden (12.12.2026)
 
-- Name und Ort des Starters im Repo (Vorschlag: `launcher/app.py`, vom Release als Datei
-  mitgebracht, bei der Umstellung als `app.py` in den Hauptordner kopiert). Wird er je erneuert,
-  dann nur als einzelne Datei per `os.replace`.
+- Der Starter heißt `run.py`.
+- Aufbewahrt werden die letzten drei Fassungen.
+- Der Starter reicht Strg+C und das Beenden auch unter Windows an die Fassung weiter.
+
+## Zu klären bei der Umsetzung
+
 - Exit-Code 75 für „neu starten“ gegen die heutige Selbstneustart-Funktion (`respawn`) in `app.py`:
   Mit dem Starter als Elternprozess wird `respawn` überflüssig.
-- Signale: Unter Windows muss Strg+C und das Beenden des Dienstes auch das Kind erreichen. Unter
-  systemd beendet `KillMode=control-group` es mit.
-- Aufbewahrung: Anzahl `N`, und ob Fassungen aus `failed` sofort oder erst beim nächsten Update
-  gelöscht werden.
+- Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
+- Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
