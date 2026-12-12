@@ -1,6 +1,6 @@
 # Entwurf: Versionsordner statt Dateitausch
 
-Stand: 12.12.2026. Entwurf, noch nicht umgesetzt. Der offene Punkt steht in
+Stand: 12.12.2026. Entwurf; umgesetzt sind die Schritte 2 und 3 der Aufteilung unten. Der offene Punkt steht in
 [BACKLOG.md](BACKLOG.md) (Punkt 21), die Entscheidung in [ROADMAP.md](ROADMAP.md).
 
 ## Ziel
@@ -68,6 +68,20 @@ Genau das beseitigt EM-066: Es gibt keinen Zeitpunkt, zu dem die neue Fassung ak
 
 Die Rückfalllogik liegt damit im stabilen Starter und nicht in der Fassung, die womöglich gar nicht
 startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Syntaxfehler dort nicht.
+
+**Im Starter außerdem festgelegt (Schritt 3):**
+
+- Stürzt eine Fassung unter Bewährung ab, startet der Starter sie selbst nach 5 s erneut, bis der
+  Zähler zurückschaltet. So hängt der Rückfall nicht an systemd (Windows hat keinen Dienst).
+- Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
+- Code 75 heißt „neu starten“, 76 bis 79 zusätzlich „mit so vielen mDNS-Selbstneustarts bisher“:
+  Der Zähler stand in der Umgebung des beendeten Prozesses und ginge sonst verloren.
+- Die Fassung bekommt `ENERGIE_STARTER` (Installationsordner) und `ENERGIE_VERSION` (ihr
+  Ordnername). Die Bestätigung (Schritt 4) darf `pending` nur löschen, wenn `ENERGIE_VERSION`
+  gleich `current` ist, sonst bestätigte die alte Fassung die neue.
+- Befehle mit Argumenten (`--reset-password`, `--import-ha`) laufen einmal, ohne zu zählen.
+- Unter Windows endet die Fassung mit, wenn der Starter hart beendet wird (Job-Objekt).
+  `ENERGIE_PIDFILE` nennt den Starter.
 
 **Bestätigung:** Antwortet die neue Fassung 3 Minuten nach dem Start auf `/api/health`
 (`UpdateWatcher`, wie heute), löscht die Anwendung `pending` aus `state.json`. Antwortet sie nicht,
@@ -144,7 +158,7 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
 
 ## Zu klären bei der Umsetzung
 
-- Exit-Code 75 für „neu starten“ gegen die heutige Selbstneustart-Funktion (`respawn`) in `app.py`:
-  Mit dem Starter als Elternprozess wird `respawn` überflüssig.
+- `respawn` in `app.py` endet unter dem Starter nur noch mit dem Code. Der eigene Neustart bleibt
+  für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
 - Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.

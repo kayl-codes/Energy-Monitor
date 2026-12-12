@@ -393,7 +393,7 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
   und geht nur an `api.github.com`.
 - **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
   `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
-  Neustart. `data/`, `config.json` und `venv/` bleiben unberührt, ebenso jede Datenbank im
+  Neustart. `data/`, `config.json`, `venv/`, `releases/` und `state.json` bleiben unberührt, ebenso jede Datenbank im
   Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`, ebenso `*.sqlite` und `*.sqlite3`),
   der Ordner `backups/` und die in der Konfiguration eingestellten Pfade für Datenbank und
   Sicherung. Eine Datenbank in einem Unterordner schützt nur ihr eingestellter Pfad. Liegt ein
@@ -496,6 +496,8 @@ des Batterie-Ladestands übernommen.
 
 ## Aufbau und Entwicklung
 
+- `run.py`: Starter für die geplanten Versionsordner ([Entwurf](docs/VERSIONSORDNER.md)). Heute
+  gleichwertig zu `python app.py`.
 - `app.py`: Startpunkt. `energie/`: Backend (Erfassung, Speicher, Auswertung, HTTP, Alarme, Push,
   mDNS, Auto-Update), `energie/connectors/`: Konnektor-Typen und Verwaltung.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,

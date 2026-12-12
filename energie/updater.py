@@ -102,7 +102,8 @@ PROGRAM_NAMES = frozenset(
         "energie.service",
     }
 )
-KEEP = {"data", "config.json", "__pycache__", "venv"}  # bleiben bei Update und Rückfall
+# bleiben bei Update und Rückfall; state.json und releases/ gehören dem Starter (run.py)
+KEEP = {"data", "config.json", "__pycache__", "venv", "releases", "state.json"}
 # Datenbank und Sicherungen im Programmordner (Standard: `energie.db` neben `app.py`) gehören
 # nie zum Programm, auch wenn sie nicht unter `data/` liegen. Die Muster gelten nur für Einträge
 # direkt im Programmordner; eine Datenbank in einem Unterordner schützt der eingestellte Pfad.

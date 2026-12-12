@@ -30,6 +30,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 
 | Datei | Aufgabe |
 |---|---|
+| `run.py` | Starter: Fassung aus `releases/` laut `state.json`, Rückfall, Neustart (Code 75–79) |
 | `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
 | `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`, ETag/304) |
 | `energie/pwa.py`, `static/sw.js`, `static/pwa.js` | Web-App: Service Worker mit Dateiliste und Version aus den Dateiständen |
@@ -72,7 +73,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
   jeden Eintrag im Hauptordner ohne führenden Punkt auf jede Installation, Ordner samt allem darin
   (auch versteckte Dateien in `docs/` oder `static/`). Draußen bleiben nur versteckte Einträge
   direkt im Hauptordner, die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
-  `__pycache__`, `venv`), die Treffer von `KEEP_PATTERNS` (Datenbanken, `backups`) und die Namen
+  `__pycache__`, `venv`, `releases`, `state.json`), die Treffer von `KEEP_PATTERNS` (Datenbanken, `backups`) und die Namen
   der eingestellten Pfade aus `protected_names()`: Die verteilt das Update nicht, es lässt die
   vorhandenen unverändert. Eine Release-Datei mit so einem Namen würde also nicht installiert.
   Darum liegt diese Datei unter `.claude/` und nicht im Hauptordner: Sie nennt Ports und

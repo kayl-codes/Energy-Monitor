@@ -267,6 +267,14 @@ class MdnsResponder:
                     self._send(answer(self.hostname, self.address), (GROUP, PORT))
 
 
+def carried_restarts():
+    """Zahl der Selbstneustarts, die dieser Prozess mitbekommen hat."""
+    try:
+        return max(0, int(os.environ.get(RESTARTS_ENV, "0")))
+    except ValueError:
+        return 0
+
+
 class MdnsWatchdog:
     """Prüft jede Minute, ob der eigene Name im Netz auflösbar ist; sonst Neustart (höchstens 3-mal).
 
@@ -285,10 +293,7 @@ class MdnsWatchdog:
 
     @property
     def restarts(self):
-        try:
-            return max(0, int(os.environ.get(RESTARTS_ENV, "0")))
-        except ValueError:
-            return 0
+        return carried_restarts()
 
     def warning(self):
         """Text für die Warnung oben auf der Seite; None, wenn alles in Ordnung ist."""
