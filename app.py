@@ -55,6 +55,30 @@ def data_dir():
     return os.path.abspath(home)
 
 
+def config_file(folder):
+    """`ENERGIE_CONFIG`, sonst `config.json` im Ordner; eine leere Variable zählt nicht."""
+    return os.environ.get(CONFIG_ENV) or os.path.join(folder, "config.json")
+
+
+def check_data_dir(home, config_path, db_path):
+    """Mit eigenem Datenordner nie still leer starten, solange die bisherigen Daten woanders liegen."""
+    if home == BASE_DIR:
+        return
+    LOG.info("Datenordner: %s", home)
+    if not os.path.isfile(config_path):
+        LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
+    if os.path.isfile(db_path):
+        return
+    # die Datenbank, die ohne ENERGIE_HOME benutzt würde
+    previous = load_config(config_file(BASE_DIR), BASE_DIR)["db_path"]
+    if os.path.isfile(previous):
+        raise SystemExit(
+            f"Datenbank {db_path} fehlt, die bisherige liegt in {previous}. "
+            f"Die Daten nach {home} verschieben oder {HOME_ENV} entfernen."
+        )
+    LOG.warning("Neue, leere Datenbank wird angelegt: %s", db_path)
+
+
 def import_ha(store, cfg, args):
     """Stundenwerte aus der HA-Statistik nachtragen und Ergebnis ausgeben."""
     # Datum in Ortszeit, wie die Zeiträume der Oberfläche
@@ -137,8 +161,8 @@ def require_database(config_path, db_path):
         raise SystemExit(f"Konfiguration {config_path} nicht gefunden.")
     if not os.path.isfile(db_path):
         raise SystemExit(
-            f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV}, "
-            "die Variable hier genauso setzen."
+            f"Datenbank {db_path} nicht gefunden. Läuft der Server mit {CONFIG_ENV} "
+            f"oder {HOME_ENV}, die Variablen hier genauso setzen."
         )
     try:
         found = is_energy_database(db_path)
@@ -245,11 +269,12 @@ def main():
     if not command and startup_guard(BASE_DIR):
         respawn()
     home = data_dir()
-    config_path = os.environ.get(CONFIG_ENV, os.path.join(home, "config.json"))
+    config_path = config_file(home)
     cfg = load_config(config_path, home)
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return
+    check_data_dir(home, config_path, cfg["db_path"])
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
