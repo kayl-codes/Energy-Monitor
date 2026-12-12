@@ -90,14 +90,20 @@ export class AccountTab {
   async load() {
     $("account-token-value").replaceChildren();
     if (!this.canManage) return;
-    try {
-      const { users } = await this.queued(() => api(USERS_URL, undefined, LIST_TIMEOUT_MS));
-      this.accounts = users;
-      this.renderList();
-      this.renderDetail();
-    } catch (err) {
-      setMsg($("account-users-msg"), err.message, true);
-    }
+    await this.queued(() => this.fetchUsers()).catch((err) => setMsg($("account-users-msg"), err.message, true));
+  }
+
+  // Ohne Warteschlange: nur aufrufen, wenn die Aufgabe schon in der Schlange läuft
+  async fetchUsers() {
+    const { users } = await api(USERS_URL, undefined, LIST_TIMEOUT_MS);
+    this.accounts = users;
+    this.renderAll();
+  }
+
+  // Erst die Detailansicht: sie wählt das Konto, das die Liste hervorhebt
+  renderAll() {
+    this.renderDetail();
+    this.renderList();
   }
 
   async logout() {
@@ -345,19 +351,25 @@ export class AccountTab {
   // Liste vom Server übernehmen; der gespeicherte Stand gilt, nicht der gezeigte
   change(url, data) {
     return this.queued(async () => {
-      const { users } = await api(url, data, LIST_TIMEOUT_MS);
+      let users;
+      try {
+        ({ users } = await api(url, data, LIST_TIMEOUT_MS));
+      } catch (err) {
+        // gespeicherten Stand zeigen; der Fehler der Änderung bleibt. Scheitert auch das Nachladen, bleibt
+        // die Liste veraltet: das steht nur in der Konsole, die Meldung nennt den eigentlichen Fehler
+        await this.fetchUsers().catch((refresh) => console.warn("Kontenliste nach Fehler nicht neu geladen", refresh));
+        throw err;
+      }
       this.accounts = users;
+      this.renderAll();
     });
   }
 
   async run(action, okText) {
     try {
       await action();
-      this.renderList();
-      this.renderDetail();
       setMsg($("account-users-msg"), okText);
     } catch (err) {
-      await this.load();
       setMsg($("account-users-msg"), err.message, true);
     }
   }
@@ -379,8 +391,8 @@ export class AccountTab {
     try {
       if (!window.confirm(t("Konto „{}“ löschen?", name))) return;
       await this.run(async () => {
+        // nach dem Löschen zeigt die Ansicht das erste verbleibende Konto (change rendert)
         await this.change(`${USERS_URL}/delete`, { name });
-        this.selected = null;
       }, "Konto gelöscht.");
     } finally {
       this.deleting.delete(name);
@@ -388,9 +400,9 @@ export class AccountTab {
   }
 
   async resetPassword(name, form) {
+    // Kein Nachladen der Liste: ein Neuaufbau der Detailansicht würde das Formular mit der Meldung entfernen
     await api(`${USERS_URL}/password`, { name, password: form.password.value });
     form.reset();
-    await this.load();
     return `Neues Passwort für ${name} gespeichert.`;
   }
 }

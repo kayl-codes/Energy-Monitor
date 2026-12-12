@@ -471,4 +471,5 @@ export default {
   "Konto löschen": "Delete account",
   "{} Kreise": "{} circuits",
   "Mein Konto": "My account",
+  "Kontenliste nach Fehler nicht neu geladen": "Account list could not be reloaded after an error",
 };
