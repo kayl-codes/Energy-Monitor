@@ -124,7 +124,12 @@ def old_backup_dirs(config_path):
             folders.add(load_config(path, BASE_DIR)["backup_dir"])
         except (OSError, ValueError, TypeError) as exc:
             # nur für den Hinweis gebraucht: kein Grund, den Start abzubrechen
-            LOG.warning("Bisherige Konfiguration %s nicht lesbar: %s", path, exc)
+            LOG.warning(
+                "Bisherige Konfiguration %s nicht lesbar: %s "
+                "(ein dort eingestellter Sicherungsordner wird nicht geprüft)",
+                path,
+                exc,
+            )
     return folders
 
 
