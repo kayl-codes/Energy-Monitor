@@ -207,6 +207,31 @@ class DataDirTest(unittest.TestCase):
             self.import_ha()
         self.assertNotIn("Sicherungen", "".join(logs.output))
 
+    def test_a_copied_config_with_the_old_one_left_over_starts(self):
+        write(os.path.join(self.program, CONFIG_NAME), b"{}")
+        write(os.path.join(self.home, CONFIG_NAME), b"{}")
+        write(os.path.join(self.home, DB_NAME))
+        self.import_ha().assert_called_once()
+
+    def test_backups_in_a_folder_of_their_own_are_named_too(self):
+        folder = os.path.join(self.program, "sicherung")
+        os.mkdir(folder)
+        write(os.path.join(folder, "energie-20260101-030000.db"))
+        write(os.path.join(self.home, DB_NAME))
+        with open(os.path.join(self.home, CONFIG_NAME), "w", encoding="utf-8") as fh:
+            json.dump({"backup_dir": "sicherung"}, fh)
+        with self.assertLogs(program.LOG, "WARNING") as logs:
+            self.import_ha()
+        self.assertIn(f"noch Sicherungen: {folder}", "".join(logs.output))
+
+    def test_a_broken_old_config_does_not_stop_a_moved_installation(self):
+        write(os.path.join(self.program, CONFIG_NAME), b"{")
+        write(os.path.join(self.home, CONFIG_NAME), b"{}")
+        write(os.path.join(self.home, DB_NAME))
+        with self.assertLogs(program.LOG, "WARNING") as logs:
+            self.import_ha().assert_called_once()
+        self.assertIn("nicht lesbar", "".join(logs.output))
+
     def test_a_moved_config_without_its_database_stops_the_start(self):
         folder = self.program
         self.config(CONFIG_NAME, OLD_DB)

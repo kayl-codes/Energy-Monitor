@@ -77,18 +77,23 @@ def database_beside_program(config_path):
         ) from exc
 
 
-def check_database(home, config_path, db_path):
-    """Nie still leer anfangen, solange die bisherige Datenbank im Programmordner liegt."""
-    if has_content(db_path):
-        return
+def previous_config_paths(config_path):
+    """Konfigurationen, die ohne ENERGIE_HOME gegolten haben können."""
     # ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen; auch die Datei
     # im Programmordner zählt: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
-    configs = (
+    paths = (
         config_file(BASE_DIR),
         os.path.join(BASE_DIR, CONFIG_NAME),
         config_path,
     )
-    candidates = map(database_beside_program, configs)
+    return tuple(dict.fromkeys(paths))
+
+
+def check_database(home, config_path, db_path):
+    """Nie still leer anfangen, solange die bisherige Datenbank im Programmordner liegt."""
+    if has_content(db_path):
+        return
+    candidates = map(database_beside_program, previous_config_paths(config_path))
     if previous := next(filter(has_content, candidates), None):
         raise SystemExit(
             f"Datenbank {db_path} fehlt, die bisherige liegt in {previous}. "
@@ -111,17 +116,29 @@ def check_config(home, config_path):
     LOG.warning("Keine Konfiguration %s, es gelten die Vorgaben", config_path)
 
 
-def warn_old_backups(backup_dir):
-    """Sicherungen, die im Programmordner blieben, zeigt die Oberfläche nicht mehr."""
-    old = os.path.join(BASE_DIR, DEFAULTS["backup_dir"])
-    if os.path.normcase(old) == os.path.normcase(backup_dir):
-        return
-    if glob.glob(os.path.join(glob.escape(old), "*.db")):
-        LOG.warning(
-            "Im Programmordner liegen noch Sicherungen: %s (verwendet wird %s)",
-            old,
-            backup_dir,
-        )
+def old_backup_dirs(config_path):
+    """Sicherungsordner, die ohne ENERGIE_HOME in Gebrauch gewesen sein können."""
+    folders = {os.path.join(BASE_DIR, DEFAULTS["backup_dir"])}
+    for path in previous_config_paths(config_path):
+        try:
+            folders.add(load_config(path, BASE_DIR)["backup_dir"])
+        except (OSError, ValueError, TypeError) as exc:
+            # nur für den Hinweis gebraucht: kein Grund, den Start abzubrechen
+            LOG.warning("Bisherige Konfiguration %s nicht lesbar: %s", path, exc)
+    return folders
+
+
+def warn_old_backups(config_path, backup_dir):
+    """Sicherungen am bisherigen Ort zeigt die Oberfläche nicht mehr."""
+    used = os.path.normcase(backup_dir)
+    for old in sorted(old_backup_dirs(config_path)):
+        snapshots = os.path.join(glob.escape(old), "energie-*.db")
+        if os.path.normcase(old) != used and glob.glob(snapshots):
+            LOG.warning(
+                "Am bisherigen Ort liegen noch Sicherungen: %s (verwendet wird %s)",
+                old,
+                backup_dir,
+            )
 
 
 def check_data_dir(home, config_path, cfg):
@@ -137,7 +154,7 @@ def check_data_dir(home, config_path, cfg):
         )
     check_database(home, config_path, cfg["db_path"])
     check_config(home, config_path)
-    warn_old_backups(cfg["backup_dir"])
+    warn_old_backups(config_path, cfg["backup_dir"])
 
 
 def import_ha(store, cfg, args):
