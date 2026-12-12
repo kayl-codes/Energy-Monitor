@@ -290,6 +290,7 @@ const { ConnectorsTab } = await import(new URL("connectors.js", staticUrl).href)
 // ---------------------------------------------------------------- Konto
 
 const TIMEOUT_TEXT = "Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein.";
+const READ_TIMEOUT_TEXT = "Server antwortet nicht.";
 const ADMIN = { name: "Chef", role: "admin" };
 const USER = { name: "Anna", role: "user" };
 const USERS = [ADMIN, USER];
@@ -625,7 +626,7 @@ await scenario("Konto: Frist gilt auch für den Antworttext", async () => {
   await settle();
   timers[0]();
   await opening;
-  check("Konto: ausbleibender Antworttext endet mit der Fristmeldung", $("account-users-msg").textContent, TIMEOUT_TEXT);
+  check("Konto: ausbleibender Antworttext endet mit der Fristmeldung", $("account-users-msg").textContent, READ_TIMEOUT_TEXT);
   check("Konto: ausbleibender Antworttext lässt die Liste leer", $("account-users").children.length, 0);
 });
 
@@ -670,7 +671,7 @@ await scenario("Konto: Abmeldung (401) mit ausbleibendem Antworttext lädt die S
   check("Konto: 401 lädt die Seite schon vor dem Ende der Frist neu", reloads, 1);
   timers[0]();
   await opening;
-  check("Konto: danach steht die Fristmeldung", $("account-users-msg").textContent, TIMEOUT_TEXT);
+  check("Konto: danach steht die Fristmeldung", $("account-users-msg").textContent, READ_TIMEOUT_TEXT);
 });
 
 await scenario("Konto: Eingaben während des Wartens bleiben nach der Anlage stehen", async () => {
@@ -1062,6 +1063,60 @@ await scenario("Konnektor: Löschen braucht Bestätigung", async () => {
 });
 
 // Netzfehler (Ablehnung, kein HTTP-Fehler) dürfen nicht still als Erfolg enden
+await scenario("Konto: Anlegen-Formular sendet beim Absenden", async () => {
+  buildPage(accountPage());
+  handlers["POST /api/auth/users"] = () => usersReply([ADMIN, USER, { name: "Bert", role: "user" }]);
+  new AccountTab(ADMIN);
+  const form = $("account-add");
+  form.account.value = "Bert";
+  form.role.value = "user";
+  form.password.value = "geheim";
+  form.dispatch("submit");
+  await settle();
+  check("Konto: Absenden legt das Konto an", requests.at(-1), {
+    method: "POST",
+    path: "/api/auth/users",
+    body: { name: "Bert", role: "user", password: "geheim" },
+  });
+  check("Konto: Liste zeigt das neue Konto", $("account-users").children.length, 3);
+});
+
+// Schaltfläche einer Zeile oder des Formulars über ihre Beschriftung
+const buttonLabelled = (root, label) => root.querySelectorAll("button").find((b) => b.textContent === label);
+
+await scenario("Konnektor: Schaltflächen lösen die Aktionen aus", async () => {
+  buildPage(connectorsPage());
+  currentItems = [item({ id: "c1", name: "Dach" })];
+  const tab = new ConnectorsTab();
+  await tab.load();
+  $("conn-add").dispatch("click");
+  check("Konnektor: „Hinzufügen“ öffnet das Formular", $("conn-form").hidden, false);
+  buttonLabelled($("conn-form"), "Abbrechen").dispatch("click");
+  check("Konnektor: „Abbrechen“ schließt das Formular", $("conn-form").hidden, true);
+
+  buttonLabelled($("conn-list").children[0], "Bearbeiten").dispatch("click");
+  check("Konnektor: „Bearbeiten“ zeigt den gespeicherten Namen", $("conn-form").querySelector("[name=name]").value, "Dach");
+
+  handlers["POST /api/connectors/test"] = () => response({ status: { state: "ok", error: null, signals: [] } });
+  buttonLabelled($("conn-form"), "Verbindung testen").dispatch("click");
+  await settle();
+  check("Konnektor: „Verbindung testen“ sendet den Test", requests.at(-1).path, "/api/connectors/test");
+
+  handlers["POST /api/connectors"] = () => response({});
+  buttonLabelled($("conn-form"), "Speichern").dispatch("click");
+  await settle();
+  const saved = requests.filter((r) => r.method === "POST" && r.path === "/api/connectors").at(-1);
+  check("Konnektor: „Speichern“ sendet die Eingaben", saved?.body?.name, "Dach");
+
+  buttonLabelled($("conn-list").children[0], "Bearbeiten").dispatch("click");
+  handlers["POST /api/connectors/delete"] = () => response({});
+  const before = requests.length;
+  buttonLabelled($("conn-form"), "Löschen").dispatch("click");
+  await settle();
+  check("Konnektor: „Löschen“ fragt nach", confirmTexts.length, 1);
+  check("Konnektor: „Löschen“ sendet eine Anfrage", requests.length > before, true);
+});
+
 await scenario("Konto: Netzfehler meldet sich statt still zu bestehen", async () => {
   buildPage(accountPage());
   handlers["GET /api/auth/users"] = () => usersReply(USERS);
@@ -1087,4 +1142,5 @@ await scenario("Konnektor: Netzfehler beim Test bleibt sichtbar", async () => {
   check("Konnektor: Netzfehler ist als Fehler markiert", $("conn-form-msg").classList.contains("error"), true);
 });
 
+await settle(); // eine späte unbehandelte Ablehnung soll noch in die Ausgabe kommen
 console.log(JSON.stringify({ checks: results }));

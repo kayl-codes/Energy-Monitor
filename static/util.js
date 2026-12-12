@@ -57,7 +57,9 @@ async function readResponse(path, opts) {
 async function readWithin(path, opts, timeoutMs) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
-  const timedOut = () => new Error(t("Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein."));
+  // Nur bei einer Änderung (POST) kann der Server noch speichern; beim Lesen gibt es nichts zu warnen
+  const text = opts.method === "POST" ? "Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein." : "Server antwortet nicht.";
+  const timedOut = () => new Error(t(text));
   try {
     const out = await readResponse(path, { ...opts, signal: abort.signal });
     if (abort.signal.aborted) throw timedOut(); // der Abbruch beim Lesen des Körpers wird in readResponse zu {}

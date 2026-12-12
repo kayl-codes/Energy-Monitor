@@ -205,6 +205,7 @@ export default {
   "CSV herunterladen": "Download CSV",
   "Passwort geändert. Andere Geräte wurden abgemeldet.": "Password changed. Other devices were logged out.",
   "Konto angelegt.": "Account created.",
+  "Server antwortet nicht.": "Server is not responding.",
   "Server antwortet nicht. Eine Änderung kann trotzdem gespeichert sein.": "Server is not responding. A change may still have been saved.",
   "Neues Passwort für {} gespeichert.": "New password for {} saved.",
   "Neuer Token. Er wird nur jetzt angezeigt, der alte ist ungültig.": "New token. It is shown only now, the old one is invalid.",
