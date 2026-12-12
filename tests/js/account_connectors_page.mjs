@@ -712,6 +712,23 @@ await scenario("Konto: unveränderte Eingaben werden nach der Anlage geleert", a
   check("Konto: Rolle ist wieder Benutzer", form.role.value, "user");
 });
 
+await scenario("Konto: zweiter Klick auf Löschen löscht nicht noch einmal", async () => {
+  await adminList();
+  const deletes = [];
+  handlers["POST /api/auth/users/delete"] = deferred(deletes);
+  const remove = $("account-users").children[1].querySelector("button");
+  remove.dispatch("click");
+  remove.dispatch("click");
+  await settle();
+  check("Konto: nur eine Bestätigung bei doppeltem Klick", confirmTexts.length, 1);
+  check("Konto: nur eine Löschanfrage bei doppeltem Klick", deletes.length, 1);
+  deletes[0](usersReply([ADMIN]));
+  await settle();
+  check("Konto: Löschen meldet Erfolg", $("account-users-msg").textContent, "Gespeichert.");
+  handlers["POST /api/auth/users/delete"] = () => usersReply([ADMIN]);
+  check("Konto: danach ist die Löschung wieder möglich", [...$("account-users").children].length, 1);
+});
+
 await scenario("Konto: Öffnen nach einer Änderung zeigt die geladene Liste", async () => {
   buildPage(accountPage());
   handlers["POST /api/auth/users/role"] = () => usersReply(sortedUsers);
@@ -841,6 +858,12 @@ await scenario("Konnektor: neues Formular mit Typwechsel", async () => {
   typeSelect.value = SIGNAL_TYPE.type;
   typeSelect.dispatch("change");
   check("Konnektor: Typwechsel baut das Formular neu", $("conn-form").querySelector("[name=type]").value, SIGNAL_TYPE.type);
+  const typeKeys = (type) => type.fields.filter((f) => f.kind !== "signals").map((f) => f.key);
+  const inForm = (key) => $("conn-form").querySelector(`[name=${key}]`) !== null;
+  check("Konnektor: Felder des neuen Typs sind da", typeKeys(SIGNAL_TYPE).every(inForm), true);
+  const onlyOld = typeKeys(TYPES[0]).filter((key) => !typeKeys(SIGNAL_TYPE).includes(key));
+  check("Konnektor: Felder des alten Typs sind weg", onlyOld.some(inForm), false);
+  check("Konnektor: der Vorwahltyp unterscheidet sich vom gewählten", TYPES[0].type !== SIGNAL_TYPE.type, true);
 });
 
 await scenario("Konnektor: Eingaben landen in der Speicherung", async () => {

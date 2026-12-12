@@ -9,6 +9,7 @@ const LIST_TIMEOUT_MS = 20000; // Anfragen der Warteschlange: ein hängender Auf
 export class AccountTab {
   constructor(user) {
     this.user = user;
+    this.deleting = new Set(); // Konten, deren Löschung gerade läuft
     this.tail = Promise.resolve(); // Warteschlange: Laden und Änderungen der Benutzerliste laufen nacheinander
     $("account-who").textContent = `${user.name} · ${t(ROLE_NAMES[user.role])}`; // Rolle einzeln übersetzen
     $("account-logout").addEventListener("click", () => void this.logout());
@@ -124,8 +125,13 @@ export class AccountTab {
   }
 
   async deleteUser(name) {
-    if (!window.confirm(t("Konto „{}“ löschen?", name))) return;
-    await this.change(`${USERS_URL}/delete`, { name });
+    if (this.deleting.has(name)) return; // ein zweiter Klick löscht nicht noch einmal und meldet keinen Fehlschlag
+    this.deleting.add(name);
+    try {
+      if (window.confirm(t("Konto „{}“ löschen?", name))) await this.change(`${USERS_URL}/delete`, { name });
+    } finally {
+      this.deleting.delete(name);
+    }
   }
 
   // Änderung an der Benutzerliste; bei Fehler den gespeicherten Stand wieder zeigen
