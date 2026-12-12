@@ -20,7 +20,9 @@ liegen im Programmordner, mit der Umgebungsvariable `ENERGIE_HOME` in einem eige
 den Server beenden und die vorhandenen Daten dorthin verschieben (`config.json`, die Datenbank samt
 `-wal` und `-shm`, den Ordner `backups/`): Bleiben Datenbank oder Konfiguration zurück, bricht der
 Start ab, statt leer oder mit den Vorgaben anzufangen. Zeigt `ENERGIE_CONFIG` (etwa in
-`energie.service`) noch auf den alten Ort, den Pfad anpassen oder die Zeile entfernen.
+`energie.service`) noch auf den alten Ort, den Pfad anpassen oder die Zeile entfernen. Ältere
+Versionen kennen `ENERGIE_HOME` nicht und fangen im Programmordner leer an: Wer auf eine solche
+Version zurückgeht, verschiebt die Daten vorher dorthin zurück.
 
 Dann im Browser: `http://<Rechner>:8080`. Beim ersten Aufruf legst du das Admin-Konto an; dafür brauchst du den Einrichtungscode aus dem
 Protokoll des Servers (siehe „Ersteinrichtung“ unter „Anmeldung und Benutzer“).

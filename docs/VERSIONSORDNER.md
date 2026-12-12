@@ -93,6 +93,9 @@ Status (aktiv, vorherige, gescheitert) und ein Knopf „Diese Fassung starten“
 `state.json` wie ein Update (mit `pending`) und startet neu. Ein Downgrade ist damit derselbe
 Vorgang. Später optional: ältere Releases aus GitHub nachladen.
 
+Versionen ohne `ENERGIE_HOME` suchen die Daten neben ihrem `app.py`, im Versionsordner also
+vergeblich, und fingen leer an. Die Auswahl darf sie deshalb nicht anbieten.
+
 ## Datenbank
 
 - Die Regel „nur ergänzende Änderungen“ (`ADDED_COLUMNS` in `store.py`) bleibt unverzichtbar: Nach
