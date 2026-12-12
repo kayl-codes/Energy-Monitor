@@ -25,3 +25,6 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 - Die Ersteinrichtung ist verpflichtend: ohne Admin-Konto keine Daten.
 - Der Notfall-Token bleibt nach Gebrauch gültig (später Schlüssel für die DB-Verschlüsselung);
   ein neuer wird nur ausdrücklich erzeugt.
+- Auto-Update soll künftig **Versionsordner** statt eines Dateitauschs nutzen (Starter plus
+  `state.json`, Rückfall durch Zurückschalten, auch manuelles Downgrade). Beschlossen am
+  12.12.2026, Umsetzung in mehreren Pull Requests; Entwurf in [VERSIONSORDNER.md](VERSIONSORDNER.md).

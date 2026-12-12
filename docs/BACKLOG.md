@@ -82,7 +82,20 @@ Geprüft gegen den Code am 02.12.2026.
     der Seite zeigt das unvollständige Programm). Ebenso: Bleibt `energie/` nach einem
     gescheiterten Rückweg im Backup und der Rechner startet vor dem nächsten Versuch neu, kann
     `app.py` es nicht importieren; die Dateien sind dann von Hand zurückzukopieren.
+    Erledigt sich mit Punkt 21 (Versionsordner statt Dateitausch).
 20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.
+
+## Größerer Umbau
+
+21. **Auto-Update mit Versionsordnern statt Dateitausch:** Jede Fassung liegt in
+    `releases/<version>/`, ein stabiler Starter (`app.py` im Hauptordner) startet die in
+    `state.json` genannte; ein Update legt die neue Fassung fertig daneben und schaltet erst dann
+    um (atomar per `os.replace`, kein Link, keine Administratorrechte unter Windows). Der Rückfall
+    ist das Zurückschalten und liegt im Starter, nicht in der möglicherweise defekten Fassung.
+    Löst Punkt 19 und die Klasse hinter EM-058, 061, 066 und 067; `swap`, `restore` und die
+    Schutzlisten für Datenpfade entfallen. Dazu eine Versionsauswahl in den Einstellungen
+    (auch Downgrade). Entwurf, offene Fragen und Aufteilung in Pull Requests:
+    [VERSIONSORDNER.md](VERSIONSORDNER.md).
