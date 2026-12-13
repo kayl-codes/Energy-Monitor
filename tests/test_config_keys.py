@@ -178,6 +178,7 @@ class LegacyRowTest(unittest.TestCase):
         self.store.write_group(self.only, "Nur\nalt", ["pv"], 100)
         with self.assertLogs("energie", "WARNING") as logs:
             Store(self.path, channels("kueche"), 0.3)._db.close()
+        self.assertEqual(len(logs.output), len(self.OLD))
         self.assertNotIn("\n", "".join(logs.output))
 
     def test_opening_the_database_names_the_values_that_no_longer_apply(self):
