@@ -69,6 +69,10 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Fehler erreichen die Oberfläche; hell und dunkel sowie Handybreite bleiben benutzbar.
 - Neue Funktionen haben Tests, die das Ergebnis prüfen, nicht nur den Aufruf.
 - Kognitive Komplexität höchstens 15, keine wiederholten String-Literale (SonarQube).
+- Neue Texte kommen in Deutsch und Englisch im selben Diff; Benutzernamen und Eingaben werden nie übersetzt.
+  Die Katalog-Tests (`tests/test_i18n.py`, `tests/js/i18n_page.mjs`) decken jeden neuen Schlüssel ab.
+- Neue statische Dateien stehen in der Cache-Liste des Service Workers (`static/sw.js`, `energie/pwa.py`).
+  Ein Versionswechsel invalidiert den alten Cache, sonst bleibt die Shell veraltet.
 
 ## Tests
 
