@@ -108,3 +108,13 @@ Aus wiederkehrenden Funden der Bot-Reviews (PR #4), damit sie lokal auffallen:
 - Mocks von Dateifunktionen (`os.remove`, `os.replace`, `os.lstat`) greifen nicht überall:
   `os.path.lexists` läuft unter Windows nativ (Python 3.14 geprüft) und ruft `os.lstat` nicht auf. Der
   Test patcht dann `os.path.lexists` selbst mit und läuft auf Linux 3.10/3.14 und Windows 3.14.
+
+## Accepted decisions — do not flag
+
+Bewusst so entschieden, mit Begründung im Thread. Nicht als Fund melden, außer die Begründung trifft nicht mehr zu.
+
+- **EM-002:** `.sonarcloud.properties` wird von der automatischen SonarCloud-Analyse gelesen; der Scanner-Kontext
+  nennt deren Werte. Keine Lücke.
+- **EM-045:** Eine erfolgreiche Anmeldung entfernt laufende Fehlversuche desselben Kontos aus dem Zähler, gewollt:
+  Wer sich erfolgreich anmeldet, kennt das Passwort, Raten gegen dieses Konto ist für ihn gegenstandslos. Der Zähler
+  je Gegenstelle sinkt durch einen Erfolg nur um den eigenen Versuch.
