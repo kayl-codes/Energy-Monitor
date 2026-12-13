@@ -41,6 +41,10 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Ein Rückfall oder ein Backup löscht nichts, das erst nach dem Update entstand oder eingestellt wurde, und gilt
   nur als gelungen, wenn jeder alte Eintrag zurück ist. Prüfe: Was passiert mit Pfaden, die während oder nach dem
   Update neu eingestellt wurden? Belege: EM-053, EM-054, EM-055, EM-056, EM-146, RS-001, RS-002.
+- Der Start übersteht tief verschachtelte Zustandsdateien (`RecursionError`) und einen Lesefehler der Datenbank beim
+  Einrichtungscode. Belege: EM-185, EM-112.
+- Die Vorprüfung eines Tauschs verlangt nicht mehr Rechte, als der Tausch braucht (Umbenennen braucht nur den
+  Elternordner). Belege: EM-141.
 
 ## Geheimnisse und Eingaben
 
@@ -60,6 +64,7 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Eine Rechte- oder Freigabeänderung (Rolle, Gruppe) wirkt auch für Altkonten; die Datenbank erzwingt gültige
   Rollen (CHECK). Prüfe: Bleibt jede Gruppe freigebbar, und lässt sich der Admin-Schutz umgehen? Belege: EM-063,
   EM-064, EM-205, EM-212, EM-215.
+- SQL nur mit Platzhaltern, nie mit zusammengesetztem Text. Belege: RS-020.
 
 ## Netzwerk und Geräte
 
@@ -81,6 +86,9 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Neue statische Dateien stehen in der Cache-Liste des Service Workers (`static/sw.js`, `energie/pwa.py`).
   Ein Versionswechsel invalidiert den alten Cache, sonst bleibt die Shell veraltet.
   Der Install mischt keine alten und neuen Dateien: alles oder nichts (EM-118, RS-010).
+- Tabs und Dialoge für Konten ohne Admin werden beim Öffnen wirklich ausgeführt und serverseitig durchgesetzt.
+  Belege: RS-014, EM-137.
+- Ein Backup wird nicht während des Speicherns gelesen; sonst fehlt ein Eintrag darin. Belege: RS-016.
 
 ## Tests
 
