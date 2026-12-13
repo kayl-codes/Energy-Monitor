@@ -75,9 +75,12 @@ function energyKeys(data) {
 }
 
 function catalog(data) {
+  // Eine Gruppe ohne bekannten Kreis hat keinen Verlauf und würde nur einen Platz belegen
+  const known = new Set(data.channels.map((c) => c.key));
+  const groups = data.groups.filter((g) => g.members.some((k) => known.has(k)));
   return [
     ...energyKeys(data).map((k) => ({ key: k, name: t(ENERGY_NAMES[k]), cat: "energy" })),
-    ...data.groups.map((g) => ({ key: g.key, name: g.name, cat: "group" })),
+    ...groups.map((g) => ({ key: g.key, name: g.name, cat: "group" })),
     ...data.channels.filter((c) => c.kind === "main").map((c) => ({ key: c.key, name: t(c.name), cat: "main" })),
     ...data.channels.filter((c) => c.kind === "circuit").map((c) => ({ key: c.key, name: c.name, cat: "circuit" })),
   ];

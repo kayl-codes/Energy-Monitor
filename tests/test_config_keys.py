@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 
 import app as program
 from energie.alarms import KIND_CHANNEL, KIND_GROUP, SETTING_KEY, AlarmMonitor
+from energie.collector import Collector
 from energie.config import check_channel_keys, default_channels, load_config
 from energie.flows import METER_STORE_KEYS, SOURCE_KEYS
 from energie.server import App
@@ -19,22 +21,28 @@ def channels(*keys):
     return [{"key": key, "name": key, "kind": "circuit"} for key in keys]
 
 
+def reserved_message(key):
+    # die Meldung muss den Schlüssel nennen, den der Nutzer ändern soll
+    return re.escape(f"Kanal-Schlüssel {key} ist für Quellen oder Gruppen reserviert")
+
+
 class ChannelKeyTest(unittest.TestCase):
     def test_default_channels_pass(self):
         check_channel_keys(default_channels())
 
     def test_duplicate_key_is_refused(self):
         doubled = channels("kueche", "kueche")
-        with self.assertRaisesRegex(ValueError, "doppelt"):
+        with self.assertRaisesRegex(ValueError, "kueche kommt doppelt"):
             check_channel_keys(doubled)
 
     def test_a_key_that_is_no_text_is_refused(self):
         # (1, 1): sonst fiele nicht auf, wenn zuerst auf doppelte Schlüssel geprüft würde
         for keys in ((1,), (None,), (["a"],), (1, 1)):
             numbered = channels(*keys)
+            message = re.escape(f"{keys[0]} muss in Anführungszeichen")
             with (
                 self.subTest(keys=keys),
-                self.assertRaisesRegex(TypeError, "Anführungszeichen"),
+                self.assertRaisesRegex(TypeError, message),
             ):
                 check_channel_keys(numbered)
 
@@ -43,7 +51,7 @@ class ChannelKeyTest(unittest.TestCase):
             reserved = channels(key)
             with (
                 self.subTest(key=key),
-                self.assertRaisesRegex(ValueError, "reserviert"),
+                self.assertRaisesRegex(ValueError, reserved_message(key)),
             ):
                 check_channel_keys(reserved)
 
@@ -52,7 +60,7 @@ class ChannelKeyTest(unittest.TestCase):
             reserved = channels(key)
             with (
                 self.subTest(key=key),
-                self.assertRaisesRegex(ValueError, "reserviert"),
+                self.assertRaisesRegex(ValueError, reserved_message(key)),
             ):
                 check_channel_keys(reserved)
 
@@ -90,7 +98,7 @@ class StartupTest(unittest.TestCase):
     def test_server_start_and_import_refuse_before_touching_the_database(self):
         for argv in ((), ("--import-ha",)):
             with self.subTest(argv=argv):
-                with self.assertRaisesRegex(ValueError, "reserviert"):
+                with self.assertRaisesRegex(ValueError, reserved_message("pv")):
                     self.run_main(*argv)
                 self.store.assert_not_called()
 
@@ -155,6 +163,13 @@ class LegacyRowTest(unittest.TestCase):
         AlarmMonitor(self.store).check({"pv": 5000.0}, 1000)
         self.assertEqual(self.store.alarms(active_only=True), [])
 
+    def test_counters_of_old_circuits_are_not_carried_on(self):
+        dead = ("house", "soc", "g1")
+        kept = ("kueche", "weg", "pv", "meter_import")
+        self.store.write_samples(60, [(key, 5.0, None) for key in (*dead, *kept)])
+        collector = Collector(self.store, mock.Mock(), channels("kueche"), 60)
+        self.assertEqual(collector.snapshot()[0], dict.fromkeys(kept, 5.0))
+
     def test_a_row_without_key_does_not_block_the_start(self):
         self.store._write("INSERT INTO channel(key, name) VALUES (NULL, 'Ohne')")
         with self.assertLogs("energie", "WARNING") as logs:
@@ -169,9 +184,13 @@ class LegacyRowTest(unittest.TestCase):
         collector = mock.Mock()
         collector.snapshot.return_value = ({}, {})
         app = App(self.store, collector, cfg | {"channels": channels("kueche")})
+        # ein aus der config.json entfernter Kreis zählt ebenso wenig
+        self.store._write("INSERT INTO channel(key, name) VALUES ('weg', 'Weg')")
+        removed = self.store.write_group(None, "Entfernt", ["weg"])
         series = app.series({})["series"]
         self.assertIn("kwh", series[f"g{self.mixed}"])
         self.assertNotIn(f"g{self.only}", series)
+        self.assertNotIn(f"g{removed}", series)
 
     def test_a_line_break_in_a_stored_name_makes_no_extra_log_line(self):
         self.store.update_channel("pv", "Alt\npv", "", None, 100)

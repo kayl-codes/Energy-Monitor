@@ -75,9 +75,9 @@ DEFAULTS = {
 
 # Kanal-Schlüssel dürfen nicht wie Quellen oder Gruppen aussehen: Messung und Auswertung legen sie
 # in denselben Reihen ab, ein Kreis mit diesem Namen und deren Werte würden sich überschreiben.
-RESERVED_CHANNEL_KEYS = frozenset(
-    {"house", "soc", *SOURCE_KEYS, *METER_STORE_KEYS.values()}
-)
+# STORE_KEYS: Namen, unter denen die Erfassung selbst Zählerstände speichert.
+STORE_KEYS = frozenset({*SOURCE_KEYS, *METER_STORE_KEYS.values()})
+RESERVED_CHANNEL_KEYS = STORE_KEYS | {"house", "soc"}
 GROUP_KEY = re.compile(r"g\d+", re.ASCII)
 
 
