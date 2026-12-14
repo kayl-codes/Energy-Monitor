@@ -110,6 +110,32 @@ def clean_flags(value):
     return out
 
 
+def is_damaged(text, kind):
+    """Gespeicherter Text ist kein gültiges JSON vom Typ `kind` (NULL gilt nicht als defekt)."""
+    if text is None:
+        return False
+    try:
+        value = json.loads(text)
+    except (
+        ValueError,
+        RecursionError,
+        TypeError,
+    ):  # TypeError: Spalte ist keine Zeichenkette
+        return True
+    return not _has_shape(value, kind)
+
+
+def _has_shape(value, kind):
+    """Dieselben Regeln wie load_access und load_flags: Liste von Text, Objekt mit wahr/falsch."""
+    if kind is list:
+        return isinstance(value, list) and all(isinstance(k, str) for k in value)
+    if kind is dict:
+        return isinstance(value, dict) and all(
+            isinstance(v, bool) for v in value.values()
+        )
+    return isinstance(value, kind)
+
+
 def load_access(text):
     """Gespeicherte Liste (JSON) oder None. Defekte Angaben gelten als keine Freigabe."""
     if text is None:
@@ -119,6 +145,7 @@ def load_access(text):
     except (
         ValueError,
         RecursionError,
+        TypeError,
     ):  # zu tief verschachteltes JSON wirft RecursionError
         return []
     if isinstance(value, list) and all(isinstance(key, str) for key in value):
@@ -129,7 +156,7 @@ def load_access(text):
 def load_flags(text):
     try:
         value = json.loads(text) if text is not None else {}
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, TypeError):
         value = {}
     return value if isinstance(value, dict) else {}
 

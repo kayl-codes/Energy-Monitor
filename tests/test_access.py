@@ -1,10 +1,10 @@
 # Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
 """Freigabe-Modell: Regeln in energie/access.py und Konten-Spalten im Speicher."""
 
+import gc
 import os
 import sqlite3
 import tempfile
-import traceback
 import unittest
 from unittest import mock
 
@@ -17,6 +17,7 @@ from energie.access import (
     dump_access,
     flags_of,
     group_id,
+    is_damaged,
     load_access,
     load_flags,
     scope_for,
@@ -152,6 +153,18 @@ class StoredJsonTest(unittest.TestCase):
         self.assertEqual(load_access("[1, 2]"), [])
         self.assertEqual(load_access("[" * 100000), [])  # zu tief verschachtelt
         self.assertEqual(load_flags("[1]"), {})
+
+    def test_is_damaged_agrees_with_loaders(self):
+        # eine Liste mit Nicht-Text ist defekt, genau wie load_access sie ablehnt
+        self.assertTrue(is_damaged("[1]", list))
+        self.assertTrue(is_damaged('["a", null]', list))
+        self.assertFalse(is_damaged('["c1"]', list))
+        self.assertFalse(is_damaged(None, list))
+        self.assertTrue(is_damaged('{"alarms": "ja"}', dict))
+        self.assertTrue(
+            is_damaged(42, list)
+        )  # Spalte ist eine Zahl, keine Zeichenkette
+        self.assertEqual(load_access(42), [])
 
     def test_group_id_only_takes_ascii_digits(self):
         self.assertEqual(group_id("g3"), 3)
@@ -322,7 +335,11 @@ class DefaultAccessTest(unittest.TestCase):
         self.raw(
             "UPDATE account SET access = '{kaputt', flags = '[1]' WHERE name = 'Gast'"
         )
-        account = self.store.account("Gast")
+        with self.assertLogs("energie", level="WARNING") as logs:
+            account = self.store.account("Gast")
+        self.assertIn(
+            "Gast", logs.output[0]
+        )  # der Name steht im Protokoll, die Werte nicht
         self.assertEqual(account["access"], [])
         self.assertEqual(account["flags"], {})
         scope = scope_for(account, CIRCUITS, GROUPS)
@@ -381,15 +398,12 @@ class MigrationRollbackTest(unittest.TestCase):
         )
         raw.commit()
         raw.close()
-        with mock.patch.object(store_module, "SQL_ACCESS_DEMOTE", "NOT SQL"):
-            try:
-                Store(path, [], 0.3)
-            except sqlite3.OperationalError as error:
-                # der Speicher des fehlgeschlagenen Starts hält die Datei offen: Verbindung schließen
-                innermost = list(traceback.walk_tb(error.__traceback__))[-1][0]
-                innermost.f_locals["self"]._db.close()
-            else:
-                self.fail("Die Migration hätte scheitern müssen")
+        with (
+            mock.patch.object(store_module, "SQL_ACCESS_DEMOTE", "NOT SQL"),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            Store(path, [], 0.3)
+        gc.collect()  # der Speicher des fehlgeschlagenen Starts hält die Datei sonst offen
         check = sqlite3.connect(path)
         self.addCleanup(check.close)
         columns = {row[1] for row in check.execute("PRAGMA table_info(account)")}

@@ -20,6 +20,7 @@ from .access import (
     clean_flags,
     dump_access,
     dump_flags,
+    is_damaged,
     load_access,
     load_flags,
 )
@@ -211,6 +212,9 @@ def _account_of(row):
 class Store:
     def __init__(self, path, channels, default_price):
         self._lock = threading.Lock()
+        self._warned_damaged = (
+            set()
+        )  # Kontonamen mit defekten Freigaben, je Start einmal gemeldet
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA journal_mode = WAL")
@@ -341,7 +345,18 @@ class Store:
         row = self._one(
             "SELECT name, role, pw, access, flags FROM account WHERE name = ?", (name,)
         )
-        return _account_of(row) if row else None
+        if not row:
+            return None
+        if (is_damaged(row[3], list) or is_damaged(row[4], dict)) and row[
+            0
+        ] not in self._warned_damaged:
+            # Inhalt nicht protokollieren, nur den Namen: defekte Freigaben gelten als nichts
+            self._warned_damaged.add(row[0])
+            LOG.warning(
+                "Gespeicherte Freigaben von %r sind defekt und gelten als nichts",
+                row[0],
+            )
+        return _account_of(row)
 
     def add_account(self, name, role, pw, created, access=None, flags=None):
         """Konto anlegen; `access` sind die freigegebenen Kreise (None = alle).
