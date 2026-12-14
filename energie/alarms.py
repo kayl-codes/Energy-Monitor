@@ -74,7 +74,8 @@ class AlarmMonitor:
         targets += [
             (KIND_GROUP, str(g["id"]), g["name"], g["alarm_w"], g["members"])
             for g in self.store.groups()
-            if g["alarm_w"] is not None
+            # ohne Mitglieder gäbe es nie einen Wert: ein offener Alarm liefe ewig weiter
+            if g["alarm_w"] is not None and g["members"]
         ]
         return targets
 

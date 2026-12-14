@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 
+from .config import STORE_KEYS, is_reserved_key
 from .flows import (
     MAINS_SUB,
     METER_STORE_KEYS,
@@ -35,7 +36,13 @@ class Collector(threading.Thread):
         self.retention_s = max(int(retention_days), 2) * 86400
         self._lock = threading.Lock()
         self.energy = {c["key"]: 0.0 for c in channels}
-        self.energy |= store.last_energy()
+        # Stände früherer Kreise mit heute abgelehntem Namen nicht fortschreiben; Quellen- und
+        # Zählernamen gehören der Erfassung selbst
+        self.energy |= {
+            key: wh
+            for key, wh in store.last_energy().items()
+            if key in STORE_KEYS or not is_reserved_key(key)
+        }
         self.live = {}
         self._last_seen = {}
         self._saved_minute = None

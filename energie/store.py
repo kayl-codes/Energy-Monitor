@@ -9,10 +9,15 @@ zweier Zählerstände.
 import bisect
 import contextlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import threading
+
+from .config import is_reserved_key
+
+LOG = logging.getLogger("energie")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channel (
@@ -187,6 +192,29 @@ class Store:
                 "INSERT OR IGNORE INTO price_export(valid_from, price) VALUES (0, 0)"
             )
             self._db.execute(SQL_BACKFILL_HOURS)
+        self._report_refused_rows()
+
+    def _report_refused_rows(self):
+        """Je Start nennen, was an Zeilen mit abgelehntem Namen nicht mehr gilt."""
+        rows = self._rows("SELECT key, name, price, alarm_w FROM channel")
+        for key, name, price, alarm_w in rows:
+            if not is_reserved_key(key):
+                continue
+            groups = self._rows(
+                "SELECT g.name FROM grp g JOIN grp_member m ON m.grp_id = g.id "
+                "WHERE m.channel_key = ? ORDER BY g.name",
+                (key,),
+            )
+            # Namen mit %r: ein Zeilenumbruch darin darf keine eigene Protokollzeile erzeugen
+            LOG.warning(
+                "Gespeicherter Kanal %r (%r) gilt nicht mehr: Preis %s, Alarmschwelle %s, "
+                "Gruppen: %s",
+                key,
+                name,
+                "-" if price is None else price,
+                "-" if alarm_w is None else alarm_w,
+                ", ".join(repr(g) for (g,) in groups) or "-",
+            )
 
     def _add_columns(self):
         """Ältere Datenbanken um neue Spalten ergänzen."""
@@ -218,10 +246,13 @@ class Store:
     # ------------------------------------------------------------------ Kanäle
 
     def channels(self):
+        """Zeilen früherer Kanäle mit heute abgelehntem Namen bleiben in der Datenbank (die
+        Messwerte darunter können von der Quelle stammen), gelten aber nicht mehr als Kanal."""
         rows = self._rows("SELECT key, name, phase, price, alarm_w FROM channel")
         return [
             {"key": k, "name": n, "phase": p, "price": pr, "alarm_w": a}
             for k, n, p, pr, a in rows
+            if not is_reserved_key(k)
         ]
 
     def update_channel(self, key, name, phase, price, alarm_w=None):
@@ -440,7 +471,8 @@ class Store:
         for gid, key in self._rows(
             "SELECT grp_id, channel_key FROM grp_member ORDER BY channel_key"
         ):
-            members.setdefault(gid, []).append(key)
+            if not is_reserved_key(key):
+                members.setdefault(gid, []).append(key)
         return [
             {"id": gid, "name": name, "members": members.get(gid, []), "alarm_w": a}
             for gid, name, a in groups

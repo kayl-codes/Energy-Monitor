@@ -24,7 +24,7 @@ from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
 from energie.collector import Collector
-from energie.config import DEFAULTS, load_config
+from energie.config import DEFAULTS, check_channel_keys, load_config
 from energie.connectors import ConnectorManager
 from energie.ha_import import open_statistics, run_import
 from energie.mdns import DEFAULT_HOSTNAME, MdnsResponder, MdnsWatchdog
@@ -282,7 +282,9 @@ def reset_command(config_path, cfg, name):
     """`--reset-password`: vorhandene Datenbank prüfen, öffnen und das Passwort setzen."""
     require_database(config_path, cfg["db_path"])
     try:  # schon das Öffnen schreibt (Tabellen ergänzen) und kann an der Sperre scheitern
-        store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
+        # ohne Kanäle: auch ein vom Start abgelehnter Schlüssel darf den Reset nicht
+        # verhindern und gehört nicht in die Datenbank
+        store = Store(cfg["db_path"], [], cfg["default_price"])
     except sqlite3.Error as exc:
         raise not_reset(exc) from exc
     reset_password(store, name)
@@ -359,6 +361,7 @@ def main():
     if resetting:
         reset_command(config_path, cfg, args.reset_password)
         return
+    check_channel_keys(cfg["channels"])  # vor dem ersten Schreiben in die Datenbank
     store = Store(cfg["db_path"], cfg["channels"], cfg["default_price"])
     if args.import_ha:
         import_ha(store, cfg, args)
