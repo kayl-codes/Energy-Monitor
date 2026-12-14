@@ -911,8 +911,16 @@ class AppUnderStarter(unittest.TestCase):
         self.assertEqual(run.MAX_START_ATTEMPTS, updater.MAX_START_ATTEMPTS)
 
     def test_update_leaves_the_starter_files_alone(self):
-        mine = {run.STATE_NAME, f"{run.STATE_NAME}.tmp", f"{run.STATE_NAME}.corrupt"}
-        self.assertLessEqual(mine | {run.RELEASES_NAME}, updater.KEEP)
+        mine = [run.RELEASES_NAME, run.STATE_NAME]
+        mine += [f"{run.STATE_NAME}.tmp", f"{run.STATE_NAME}.corrupt"]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in [*mine, "app.py", "andere.py"]:
+                os.mkdir(os.path.join(folder, name))  # Art egal: gezählt wird der Name
+            managed = updater._managed(folder)
+        self.assertEqual(managed & set(mine), set())
+        self.assertIn(
+            "app.py", managed
+        )  # das Programm selbst bleibt Sache des Updaters
 
 
 if __name__ == "__main__":
