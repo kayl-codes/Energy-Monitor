@@ -185,7 +185,11 @@ def roll_back(root, state, reason):
     reverted = {**state, "current": previous, "previous": None}
     reverted["failed"] = {**failed_releases(state), current: reason}
     del reverted["pending"]
-    write_state(root, reverted)
+    if not write_state(root, reverted):
+        LOG.error(
+            "Rückfall auf %s nicht gespeichert, der nächste Start prüft erneut",
+            previous,
+        )
     return previous
 
 

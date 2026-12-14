@@ -292,6 +292,23 @@ class NextRelease(Installation):
             self.assertEqual(run.next_release(self.root), ("0.9.1", False))
         self.assertEqual(self.stored()["failed"], {"0.9.2": "Fassung unvollständig"})
 
+    def test_an_unsaved_rollback_is_reported_and_still_starts_the_old_release(self):
+        os.remove(run.app_path(self.root, "0.9.2"))
+        self.update({"attempts": 0})
+        before = self.stored()
+        with (
+            mock.patch("run.write_state", return_value=False),
+            self.assertLogs("starter", "ERROR") as logs,
+        ):
+            self.assertEqual(run.next_release(self.root), ("0.9.1", False))
+        self.assertIn("nicht gespeichert", logs.output[-1])
+        self.assertEqual(self.stored(), before)
+        # der nächste Start entscheidet erneut und hält das Ergebnis diesmal fest
+        with self.assertLogs("starter", "ERROR"):
+            self.assertEqual(run.next_release(self.root), ("0.9.1", False))
+        self.assertEqual(self.stored()["failed"], {"0.9.2": "Fassung unvollständig"})
+        self.assertNotIn("pending", self.stored())
+
     def test_without_previous_there_is_no_way_back(self):
         self.state(current="0.9.2", previous="0.9.0", pending={"attempts": 9})
         before = self.stored()
