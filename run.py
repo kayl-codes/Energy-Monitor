@@ -367,6 +367,7 @@ class Supervisor:
         """Exit-Code der Fassung; `name` None: das `app.py` neben dem Starter."""
         script = app_path(self.root, name) if name else self.fallback_script()
         try:
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
             child = subprocess.Popen(  # NOSONAR S4721: eigene Argumente, keine Shell
                 [sys.executable, script, *self.args], env=self.environment(name)
             )

@@ -36,6 +36,11 @@ with open(plan, "w", encoding="utf-8") as fh:
     fh.write(" ".join(codes))
 if code == "wait":
     import signal
+    def graceful(*_):  # Stopp-Signal angekommen: Markierung setzen, sauber enden
+        with open(os.path.join(root, "graceful"), "w", encoding="utf-8") as fh:
+            fh.write("1")
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, graceful)
     if hasattr(signal, "SIGBREAK"):  # Strg+Pause trifft die ganze Prozessgruppe: nur der Starter darf beenden
         signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     time.sleep(60)
@@ -531,6 +536,9 @@ class Processes(Installation):
             capture_output=True,
         )
         self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(
+            len(self.starts()), 1, "Die Fassung neben dem Starter startet nicht"
+        )
         self.assertIn(
             b"ohne vollst", process.stderr
         )  # Ausgabe in der Codepage der Konsole
@@ -584,6 +592,10 @@ class Processes(Installation):
     @unittest.skipIf(os.name == "nt", "Signale nur unter POSIX")
     def test_stop_is_passed_on_and_ends_cleanly(self):
         self.assertEqual(self.stop(lambda p: p.send_signal(signal.SIGTERM)), 0)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.root, "graceful")),
+            "Die Fassung hat das Stopp-Signal nicht erhalten (hart beendet)",
+        )
         self.assert_stopped_by_forwarding()
 
     @unittest.skipUnless(os.name == "nt", "Strg+Pause gibt es nur unter Windows")
