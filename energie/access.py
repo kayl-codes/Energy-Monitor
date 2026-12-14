@@ -34,17 +34,14 @@ def flags_of(user):
 def scope_for(user, circuits, groups):
     """Sichtbarer Bereich des Kontos, `None` wenn alles sichtbar ist.
 
+    Ein fehlendes Konto (None) und eine unbekannte Rolle sehen nichts (fail-closed).
     circuits: Schlüssel aller Kreise (ohne Hauptphasen); groups: Gruppen aus dem Speicher, je
     {"id": int, "members": [Kreis-Schlüssel]}.
     """
     role = user.get("role") if user else None
-    if user is None or role == ADMIN or (role == USER and user.get("access") is None):
+    if role == ADMIN or (role == USER and user.get("access") is None):
         return UNRESTRICTED
-    if role != USER:
-        # unbekannte Rolle: nichts sichtbar
-        allowed = set()
-    else:
-        allowed = set(user.get("access") or []) & set(circuits)
+    allowed = set(user.get("access") or []) & set(circuits) if role == USER else set()
     full = {
         g["id"]
         for g in groups
@@ -54,7 +51,7 @@ def scope_for(user, circuits, groups):
         "allowed": allowed,
         "groups": full,
         "circuits": set(circuits),
-        "flags": flags_of(user),
+        "flags": flags_of(user or {}),
     }
 
 

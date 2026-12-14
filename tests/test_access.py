@@ -37,6 +37,13 @@ class ScopeTest(unittest.TestCase):
         user = {"role": "user", "access": None}
         self.assertIsNone(scope_for(user, CIRCUITS, GROUPS))
 
+    def test_user_with_empty_list_sees_nothing(self):
+        # so speichern die Trigger neue und herabgestufte Benutzer
+        user = {"role": "user", "access": [], "flags": {}}
+        scope = scope_for(user, CIRCUITS, GROUPS)
+        self.assertEqual(scope["allowed"], set())
+        self.assertEqual(scope["groups"], set())
+
     def test_user_with_list_sees_only_those_circuits(self):
         user = {"role": "user", "access": ["c1"], "flags": {}}
         scope = scope_for(user, CIRCUITS, GROUPS)
@@ -63,9 +70,11 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(scope["allowed"], set())
         self.assertEqual(scope["groups"], set())
 
-    def test_missing_account_is_unrestricted(self):
-        # die Prüfung fragt nur nach Konten; ein fehlendes Konto wird nicht eingeschränkt
-        self.assertIsNone(scope_for(None, CIRCUITS, GROUPS))
+    def test_missing_account_sees_nothing(self):
+        scope = scope_for(None, CIRCUITS, GROUPS)
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["allowed"], set())
+        self.assertEqual(scope["groups"], set())
 
 
 class FlagsTest(unittest.TestCase):
@@ -134,7 +143,7 @@ class ReservedKeysTest(unittest.TestCase):
 
 
 class DefaultAccessTest(unittest.TestCase):
-    """Die Trigger im Speicher: neue Benutzer sehen nichts, Herabstufung schließt aus."""
+    """Die Freigaben im Speicher: neue und herabgestufte Benutzer sehen nichts."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -145,12 +154,27 @@ class DefaultAccessTest(unittest.TestCase):
         self.store.add_account("Chef", "admin", "pw", 1)
         self.store.add_account("Chef2", "admin", "pw", 1)
 
+    def raw(self, sql, params=()):
+        """Direkter SQL-Schreibzugriff unter Umgehung der Store-Methoden (prüft die Trigger)."""
+        self.store._db.execute(sql, params)
+        self.store._db.commit()
+
     def test_new_user_without_list_sees_nothing(self):
         self.store.add_account("Gast", "user", "pw", 1)
         self.assertEqual(self.store.account("Gast")["access"], [])
 
     def test_new_admin_without_list_stays_unrestricted(self):
         self.assertIsNone(self.store.account("Chef")["access"])
+
+    def test_raw_insert_of_user_without_list_gets_empty_list(self):
+        self.raw(
+            "INSERT INTO account(name, role, pw, created) VALUES ('Roh', 'user', 'pw', 1)"
+        )
+        self.assertEqual(self.store.account("Roh")["access"], [])
+
+    def test_raw_demotion_gets_empty_list(self):
+        self.raw("UPDATE account SET role = 'user' WHERE name = 'Chef2'")
+        self.assertEqual(self.store.account("Chef2")["access"], [])
 
     def test_stored_list_and_flags_come_back(self):
         self.store.add_account(
@@ -164,15 +188,56 @@ class DefaultAccessTest(unittest.TestCase):
         self.assertTrue(self.store.set_account_role("Chef2", "user"))
         self.assertEqual(self.store.account("Chef2")["access"], [])
 
-    def test_demotion_keeps_a_stored_list(self):
-        self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS)
+    def test_demotion_clears_a_stored_list(self):
+        # eine Liste aus der Zeit als Administrator greift nach der Herabstufung nicht weiter
+        self.assertTrue(self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS))
         self.assertTrue(self.store.set_account_role("Chef2", "user"))
-        self.assertEqual(self.store.account("Chef2")["access"], ["c1"])
+        self.assertEqual(self.store.account("Chef2")["access"], [])
+
+    def test_promotion_to_admin_keeps_list_but_is_unrestricted(self):
+        self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
+        self.assertTrue(self.store.set_account_role("Gast", "admin"))
+        self.assertEqual(self.store.account("Gast")["access"], ["c1"])
+        self.assertIsNone(scope_for(self.store.account("Gast"), CIRCUITS, GROUPS))
 
     def test_last_admin_cannot_be_demoted(self):
         self.assertTrue(self.store.set_account_role("Chef2", "user"))
         self.assertFalse(self.store.set_account_role("Chef", "user"))
         self.assertEqual(self.store.account("Chef")["role"], "admin")
+
+    def test_set_access_unknown_account_reports_false(self):
+        self.assertFalse(
+            self.store.set_account_access("Niemand", ["c1"], DEFAULT_FLAGS)
+        )
+
+    def test_set_access_none_for_user_means_nothing_not_everything(self):
+        self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
+        self.assertTrue(self.store.set_account_access("Gast", None, DEFAULT_FLAGS))
+        self.assertEqual(self.store.account("Gast")["access"], [])
+
+    def test_set_access_none_for_admin_stays_unrestricted(self):
+        self.assertTrue(self.store.set_account_access("Chef", None, DEFAULT_FLAGS))
+        self.assertIsNone(self.store.account("Chef")["access"])
+
+    def test_flags_default_when_none_given(self):
+        self.store.add_account("Gast", "user", "pw", 1)
+        self.assertEqual(self.store.account("Gast")["flags"], DEFAULT_FLAGS)
+        self.store.set_account_access("Gast", ["c1"], {"export": True})
+        self.assertEqual(
+            self.store.account("Gast")["flags"], dict(DEFAULT_FLAGS, export=True)
+        )
+
+    def test_malformed_stored_values_read_as_nothing(self):
+        self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
+        self.raw(
+            "UPDATE account SET access = '{kaputt', flags = '[1]' WHERE name = 'Gast'"
+        )
+        account = self.store.account("Gast")
+        self.assertEqual(account["access"], [])
+        self.assertEqual(account["flags"], {})
+        scope = scope_for(account, CIRCUITS, GROUPS)
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["allowed"], set())
 
     def test_reopening_store_keeps_triggers_working(self):
         self.store._db.close()
@@ -195,7 +260,11 @@ class DefaultAccessTest(unittest.TestCase):
         raw.close()
         migrated = Store(old, [], 0.3)
         self.addCleanup(migrated._db.close)
-        self.assertIsNone(migrated.account("Alt")["access"])  # Altkonto: alles sichtbar
+        altkonto = migrated.account("Alt")
+        self.assertIsNone(altkonto["access"])  # Altkonto: alles sichtbar
+        self.assertEqual(altkonto["flags"], {})
+        migrated.add_account("Neu", "user", "pw", 1)
+        self.assertEqual(migrated.account("Neu")["access"], [])
 
 
 if __name__ == "__main__":

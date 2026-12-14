@@ -15,7 +15,7 @@ import secrets
 import sqlite3
 import threading
 
-from .access import dump_access, dump_flags, load_access, load_flags
+from .access import clean_flags, dump_access, dump_flags, load_access, load_flags
 from .config import is_reserved_key
 
 LOG = logging.getLogger("energie")
@@ -146,10 +146,11 @@ def _latest(rows):
 INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created, access, flags) VALUES (?, ?, ?, ?, ?, ?)"
 # „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
 # ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
-# Herabstufung zu „user“ ohne Liste: danach sieht das Konto nichts, nicht alles
+# Herabstufung zu „user“: danach sieht das Konto nichts, bis die Freigaben neu gesetzt sind
+# (eine alte Liste aus der Zeit als Administrator würde sonst wieder greifen)
 SQL_SET_ROLE = (
     "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' AND role != 'user' "
-    "THEN COALESCE(access, '[]') ELSE access END WHERE name = ? AND (? = 'admin' "
+    "THEN '[]' ELSE access END WHERE name = ? AND (? = 'admin' "
     "OR role != 'admin' OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
 )
 # versioniert: Ein geänderter Trigger braucht einen neuen Namen, sonst bleibt der alte bestehen
@@ -163,7 +164,11 @@ SQL_ACCESS_DEMOTE = (
     "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
     "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
 )
-SQL_SET_ACCESS = "UPDATE account SET access = ?, flags = ? WHERE name = ?"
+# Ein Benutzer bekommt nie NULL („alle“): ohne Liste sieht er nichts
+SQL_SET_ACCESS = (
+    "UPDATE account SET access = CASE WHEN role = 'user' THEN COALESCE(?, '[]') ELSE ? END, "
+    "flags = ? WHERE name = ?"
+)
 SQL_DELETE_ACCOUNT = (
     "DELETE FROM account WHERE name = ? AND (role != 'admin' "
     "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
@@ -312,12 +317,29 @@ class Store:
         """
         self._write(
             INSERT_ACCOUNT,
-            (name, role, pw, created, dump_access(access), dump_flags(flags or {})),
+            (
+                name,
+                role,
+                pw,
+                created,
+                dump_access(access),
+                dump_flags(clean_flags(flags)),
+            ),
         )
 
     def set_account_access(self, name, access, flags):
-        """Freigaben eines Kontos speichern (Liste oder None, Schalter als Objekt)."""
-        self._write(SQL_SET_ACCESS, (dump_access(access), dump_flags(flags), name))
+        """Freigaben eines Kontos setzen → False, wenn es dieses Konto nicht gibt.
+
+        `access` ist eine Liste oder None (bei Administratoren: alle); ein Benutzer bekommt bei None
+        „nichts“. `flags` fehlt ein Schalter, gilt der Standard.
+        """
+        value = dump_access(access)
+        return (
+            self._write(
+                SQL_SET_ACCESS, (value, value, dump_flags(clean_flags(flags)), name)
+            ).rowcount
+            == 1
+        )
 
     def create_first_admin(self, account, setting, session):
         """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
