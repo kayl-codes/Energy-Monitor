@@ -4,9 +4,12 @@
 import os
 import sqlite3
 import tempfile
+import traceback
 import unittest
+from unittest import mock
 
 from energie import flows
+from energie import store as store_module
 from energie.access import (
     DEFAULT_FLAGS,
     clean_access,
@@ -101,6 +104,16 @@ class FlagsTest(unittest.TestCase):
         )
         self.assertTrue(clean_flags({"export": True})["export"])
         self.assertTrue(clean_flags({"export": True})["alarms"])
+
+    def test_unknown_flag_key_is_refused(self):
+        # ein Tippfehler darf nicht still den Standard speichern
+        with self.assertRaises(ValueError):
+            clean_flags({"alrams": False})
+
+    def test_flags_of_non_object_counts_as_denied(self):
+        denied = {"totals": False, "alarms": False, "export": False}
+        results = [flags_of({"flags": broken}) for broken in ("kaputt", [1], 5)]
+        self.assertEqual(results, [denied] * 3)
 
     def test_clean_flags_refuses_non_boolean(self):
         with self.assertRaises(TypeError):
@@ -210,6 +223,13 @@ class DefaultAccessTest(unittest.TestCase):
         self.store.set_password("Chef2", "neu", role="user")
         self.assertEqual(self.store.account("Chef2")["access"], [])
 
+    def test_malformed_access_value_is_refused_not_stored(self):
+        # eine Zeichenkette statt Liste würde beim Lesen still zu „nichts“
+        self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
+        with self.assertRaises(TypeError):
+            self.store.set_account_access("Gast", "c1", DEFAULT_FLAGS)
+        self.assertEqual(self.store.account("Gast")["access"], ["c1"])
+
     def test_password_change_without_role_keeps_user_list(self):
         self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
         self.store.set_password("Gast", "neu")
@@ -309,6 +329,16 @@ class DefaultAccessTest(unittest.TestCase):
         self.assertIsNotNone(scope)
         self.assertEqual(scope["allowed"], set())
 
+    def test_store_refuses_malformed_access(self):
+        with self.assertRaises(TypeError):
+            self.store.add_account("Roh", "user", "pw", 1, access="c1")
+        self.assertIsNone(self.store.account("Roh"))
+
+    def test_store_refuses_unknown_flag_key(self):
+        with self.assertRaises(ValueError):
+            self.store.add_account("Roh", "user", "pw", 1, flags={"alrams": False})
+        self.assertIsNone(self.store.account("Roh"))
+
     def test_reopening_store_keeps_triggers_working(self):
         self.store._db.close()
         reopened = Store(self.path, [], 0.3)
@@ -335,6 +365,44 @@ class DefaultAccessTest(unittest.TestCase):
         self.assertEqual(altkonto["flags"], {})
         migrated.add_account("Neu", "user", "pw", 1)
         self.assertEqual(migrated.account("Neu")["access"], [])
+
+
+class MigrationRollbackTest(unittest.TestCase):
+    """Eine fehlgeschlagene Migration rollt ganz zurück und gibt die Sperre wieder frei."""
+
+    def test_failed_migration_rolls_back_and_releases_lock(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "alt.db")
+        raw = sqlite3.connect(path)
+        raw.execute(
+            "CREATE TABLE account (name TEXT PRIMARY KEY COLLATE NOCASE, role TEXT NOT NULL, "
+            "pw TEXT NOT NULL, created INTEGER NOT NULL)"
+        )
+        raw.commit()
+        raw.close()
+        with mock.patch.object(store_module, "SQL_ACCESS_DEMOTE", "NOT SQL"):
+            try:
+                Store(path, [], 0.3)
+            except sqlite3.OperationalError as error:
+                # der Speicher des fehlgeschlagenen Starts hält die Datei offen: Verbindung schließen
+                innermost = list(traceback.walk_tb(error.__traceback__))[-1][0]
+                innermost.f_locals["self"]._db.close()
+            else:
+                self.fail("Die Migration hätte scheitern müssen")
+        check = sqlite3.connect(path)
+        self.addCleanup(check.close)
+        columns = {row[1] for row in check.execute("PRAGMA table_info(account)")}
+        self.assertNotIn("access", columns)  # alles zurückgerollt
+        check.execute(
+            "INSERT INTO account(name, role, pw, created) VALUES ('Alt', 'user', 'pw', 1)"
+        )
+        check.commit()  # die Sperre ist frei
+        store = Store(
+            path, [], 0.3
+        )  # ein zweiter Start ohne Fehler holt die Migration nach
+        self.addCleanup(store._db.close)
+        self.assertIsNone(store.account("Alt")["access"])  # Altkonto ohne Liste
 
 
 if __name__ == "__main__":

@@ -15,7 +15,14 @@ import secrets
 import sqlite3
 import threading
 
-from .access import clean_flags, dump_access, dump_flags, load_access, load_flags
+from .access import (
+    check_access_shape,
+    clean_flags,
+    dump_access,
+    dump_flags,
+    load_access,
+    load_flags,
+)
 from .config import is_reserved_key
 
 LOG = logging.getLogger("energie")
@@ -253,26 +260,43 @@ class Store:
             )
 
     def _add_columns(self):
-        """Ältere Datenbanken um neue Spalten ergänzen."""
-        with self._db:
-            for table, column, kind in ADDED_COLUMNS:
-                # Tabellen- und Spaltennamen aus fester Liste, nie aus Eingaben
-                names = {
-                    r[1] for r in self._db.execute(f"PRAGMA table_info({table})")
-                }  # NOSONAR S2077: feste Liste
-                if column not in names:
-                    try:
-                        self._db.execute(
-                            f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
-                        )  # NOSONAR S2077: feste Liste
-                    except sqlite3.OperationalError as error:
-                        # ein zweiter Prozess hat die Spalte zwischen Prüfung und Änderung ergänzt
-                        if "duplicate column" not in str(error):
-                            raise
-        with self._lock, self._db:
-            self._db.execute(SQL_ACCESS_DEFAULT)
-            self._db.execute(SQL_DROP_DEMOTE_V1)
-            self._db.execute(SQL_ACCESS_DEMOTE)
+        """Ältere Datenbanken um neue Spalten und Trigger ergänzen, in einer Transaktion.
+
+        `BEGIN IMMEDIATE` sperrt Schreibzugriffe anderer Prozesse, bis alles fertig ist. Ohne das
+        könnte ein Konto zwischen Spalte und Trigger ohne Freigabe-Regel entstehen, und die
+        Prüfung auf fehlende Spalten könnte zwischen zwei Prozessen gegeneinander laufen.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for table, column, kind in ADDED_COLUMNS:
+                    self._add_column(table, column, kind)
+                self._db.execute(SQL_ACCESS_DEFAULT)
+                self._db.execute(SQL_DROP_DEMOTE_V1)
+                self._db.execute(SQL_ACCESS_DEMOTE)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._roll_back_migration()
+                raise
+
+    def _roll_back_migration(self):
+        """Offene Migration zurücknehmen; der ursprüngliche Fehler bleibt der gemeldete."""
+        if not self._db.in_transaction:
+            return
+        try:
+            self._db.execute("ROLLBACK")
+        except sqlite3.Error as error:
+            LOG.warning("Zurückrollen der Migration fehlgeschlagen: %s", error)
+
+    def _add_column(self, table, column, kind):
+        # Tabellen- und Spaltennamen aus fester Liste, nie aus Eingaben
+        names = {
+            r[1] for r in self._db.execute(f"PRAGMA table_info({table})")
+        }  # NOSONAR S2077: feste Liste
+        if column not in names:
+            self._db.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
+            )  # NOSONAR S2077: feste Liste
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -331,7 +355,7 @@ class Store:
                 role,
                 pw,
                 created,
-                dump_access(access),
+                dump_access(check_access_shape(access)),
                 dump_flags(clean_flags(flags)),
             ),
         )
@@ -342,7 +366,7 @@ class Store:
         `access` ist eine Liste oder None (bei Administratoren: alle); ein Benutzer bekommt bei None
         „nichts“. `flags` fehlt ein Schalter, gilt der Standard.
         """
-        value = dump_access(access)
+        value = dump_access(check_access_shape(access))
         return (
             self._write(
                 SQL_SET_ACCESS, (value, value, dump_flags(clean_flags(flags)), name)

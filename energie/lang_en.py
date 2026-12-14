@@ -457,6 +457,7 @@ EN = {
     "Unbekannter Kreis: {}": "Unknown circuit: {}",
     "Freigaben müssen ein Objekt sein": "Permissions must be an object",
     "Freigaben sind wahr oder falsch": "Permissions are true or false",
+    "Unbekannte Freigabe: {}": "Unknown permission: {}",
 }
 
 MONTHS = (

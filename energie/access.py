@@ -24,7 +24,8 @@ UNRESTRICTED = None
 
 def flags_of(user):
     """Freigaben des Kontos; fehlende oder defekte Angaben zählen als nicht freigegeben."""
-    stored = user.get("flags") or {}
+    # defekte Angabe (kein Objekt): nichts freigegeben
+    stored = user.get("flags") if isinstance(user.get("flags"), dict) else {}
     return {
         key: stored[key] if isinstance(stored.get(key), bool) else False
         for key in FLAGS
@@ -66,8 +67,11 @@ def group_id(key):
     )
 
 
-def clean_access(value, known):
-    """Liste freigegebener Kreise oder None (= alle). Unbekannte Schlüssel sind ein Fehler."""
+def check_access_shape(value):
+    """Form der Liste prüfen (Text je Eintrag, sortiert, ohne Doppelte); None bleibt None.
+
+    Ob die Kreise existieren, prüft `clean_access`, weil nur der Aufrufer die Kreise kennt.
+    """
     if value is None:
         return None
     if not isinstance(value, list):
@@ -76,10 +80,17 @@ def clean_access(value, known):
     for key in value:
         if not isinstance(key, str):
             raise TypeError("Kreis-Schlüssel müssen Text sein")
-        if key not in known:
-            raise ValueError(fmt("Unbekannter Kreis: {}", key))
         keys.append(key)
     return sorted(set(keys))
+
+
+def clean_access(value, known):
+    """Liste freigegebener Kreise oder None (= alle). Unbekannte Schlüssel sind ein Fehler."""
+    cleaned = check_access_shape(value)
+    for key in cleaned or []:
+        if key not in known:
+            raise ValueError(fmt("Unbekannter Kreis: {}", key))
+    return cleaned
 
 
 def clean_flags(value):
@@ -88,6 +99,8 @@ def clean_flags(value):
         return dict(DEFAULT_FLAGS)
     if not isinstance(value, dict):
         raise TypeError("Freigaben müssen ein Objekt sein")
+    if unknown := sorted(str(key) for key in set(value) - set(FLAGS)):
+        raise ValueError(fmt("Unbekannte Freigabe: {}", ", ".join(unknown)))
     out = {}
     for key in FLAGS:
         flag = value.get(key, DEFAULT_FLAGS[key])
