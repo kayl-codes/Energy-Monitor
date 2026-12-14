@@ -7,6 +7,7 @@ Liegt im Installationsordner neben `releases/<version>/`. Ohne Versionsordner st
 `docs/VERSIONSORDNER.md`.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -34,6 +35,11 @@ MAX_START_ATTEMPTS = 2
 RETRY_S = 5  # wie RestartSec in energie.service
 POLL_S = 0.5
 STOP_GRACE_S = 10
+# Lief eine Fassung so lange, war ein Neustart oder Stopp gewollt und kein Fehlstart. Kürzer:
+# vor dem Neustart warten, sonst drehte eine Fassung, die gleich wieder neu startet, im Kreis.
+HEALTHY_RUN_S = 30
+# Beenden durch das Stopp-Signal selbst (systemd schickt es auch an die Fassung, oft vor dem Starter)
+STOP_CODES = frozenset({-signal.SIGTERM, -signal.SIGINT})
 VERSION_PATTERN = re.compile(r"v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?")
 
 
@@ -67,13 +73,25 @@ def read_state(root):
             state = json.load(fh)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, RecursionError):
+    except OSError:
         LOG.exception("%s nicht lesbar", path)
         return {}
+    except (ValueError, RecursionError):
+        LOG.exception("%s ist kein JSON", path)
+        return set_aside(path)
     if not isinstance(state, dict):
         LOG.error("%s enthält kein Objekt", path)
-        return {}
+        return set_aside(path)
     return state
+
+
+def set_aside(path):
+    """Beschädigte Datei als `.corrupt` behalten: Sie sagt, was schiefging. Gibt {} zurück."""
+    try:
+        os.replace(path, f"{path}.corrupt")
+    except OSError:
+        LOG.exception("%s lässt sich nicht beiseitelegen", path)
+    return {}
 
 
 def write_state(root, state):
@@ -88,6 +106,8 @@ def write_state(root, state):
         os.replace(temp, path)
     except OSError:
         LOG.exception("%s nicht schreibbar", path)
+        with contextlib.suppress(OSError):
+            os.remove(temp)
         return False
     return True
 
@@ -139,6 +159,14 @@ def attempts_of(pending):
     return value if type(value) is int and value > 0 else 0
 
 
+def forgive_attempt(root):
+    """Nimmt den Versuch zurück, den ein gewollter Neustart oder Stopp mitgezählt hat."""
+    state = read_state(root)
+    pending = state.get("pending")
+    if attempts := attempts_of(pending):
+        write_state(root, {**state, "pending": {**pending, "attempts": attempts - 1}})
+
+
 def next_release(root):
     """(Fassung für den Serverstart, unter Bewährung). Zählt den Start, **bevor** er passiert."""
     state = read_state(root)
@@ -148,7 +176,7 @@ def next_release(root):
         return active_release(root, state), False
     can_go_back = previous != current and complete(root, previous)
     if not isinstance(current, str) or not can_go_back:
-        LOG.warning("Unbestätigte Fassung %r ohne vorherige: kein Rückfall", current)
+        LOG.error("Unbestätigte Fassung %r ohne vorherige: kein Rückfall", current)
         return active_release(root, state), False
     if not complete(root, current):
         return roll_back(root, state, "Fassung unvollständig"), False
@@ -238,11 +266,15 @@ class Supervisor:
         self.env = dict(os.environ)
         self.stop_signal = None
         self.stopped_at = 0.0
+        self.terminated = False
 
     def on_signal(self, signum, _frame=None):
+        # das erste Signal gibt die Zeit vor; ein späteres SIGINT nimmt dem SIGTERM nichts weg
         if self.stop_signal is None:
             self.stopped_at = time.monotonic()
-        self.stop_signal = signum
+            self.stop_signal = signum
+        elif signum != signal.SIGINT:
+            self.stop_signal = signum
 
     def watch_signals(self):
         for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
@@ -273,7 +305,12 @@ class Supervisor:
         waited = time.monotonic() - self.stopped_at
         if waited > 2 * STOP_GRACE_S:
             child.kill()
-        elif self.stop_signal != signal.SIGINT or waited > STOP_GRACE_S:
+        elif not self.terminated and (
+            self.stop_signal != signal.SIGINT or waited > STOP_GRACE_S
+        ):
+            self.terminated = (
+                True  # einmal bitten genügt, danach nur noch der harte Weg
+            )
             child.terminate()
 
     def wait(self, child):
@@ -287,9 +324,13 @@ class Supervisor:
     def launch(self, name):
         """Exit-Code der Fassung; `name` None: das `app.py` neben dem Starter."""
         script = app_path(self.root, name) if name else self.fallback_script()
-        child = subprocess.Popen(  # NOSONAR S4721: eigene Argumente, keine Shell
-            [sys.executable, script, *self.args], env=self.environment(name)
-        )
+        try:
+            child = subprocess.Popen(  # NOSONAR S4721: eigene Argumente, keine Shell
+                [sys.executable, script, *self.args], env=self.environment(name)
+            )
+        except OSError:
+            LOG.exception("%s lässt sich nicht starten", script)
+            return 1
         return self.wait(child)
 
     def fallback_script(self):
@@ -311,9 +352,11 @@ class Supervisor:
             self.env.pop(RESTARTS_ENV, None)
         return True
 
-    def stopping(self):
-        """Stopp-Signal für den Server; ein Befehl bringt seinen eigenen Exit-Code mit."""
-        return self.stop_signal is not None and not self.command
+    def stopping(self, code=0):
+        """Gewolltes Ende: Stopp-Signal oder Beenden durch eines. Ein Befehl behält seinen Code."""
+        if self.command:
+            return False
+        return self.stop_signal is not None or code in STOP_CODES
 
     def run(self):
         while not self.stopping():
@@ -321,14 +364,26 @@ class Supervisor:
             if not name and not os.path.isfile(self.fallback_script()):
                 LOG.error("Keine startbare Fassung in %s", self.root)
                 return 1
+            started = time.monotonic()
             code = self.launch(name)
-            if not self.stopping() and not self.start_again(name, on_trial, code):
+            ran = time.monotonic() - started
+            if on_trial and ran >= HEALTHY_RUN_S and self.deliberate(code):
+                forgive_attempt(self.root)
+            if self.stopping(code):
+                break
+            if not self.start_again(name, on_trial, code, ran):
                 return 128 - code if code < 0 else code
         return 0  # gewolltes Ende: systemd soll nicht neu starten
 
-    def start_again(self, name, on_trial, code):
+    def deliberate(self, code):
+        """Hat sich die Fassung gewollt beendet (Stopp oder Neustart) und nicht abgestürzt?"""
+        return self.stopping(code) or 0 <= code - RESTART_CODE <= MAX_CARRIED_RESTARTS
+
+    def start_again(self, name, on_trial, code, ran):
         """Neustart auf Wunsch der Fassung, oder ein neuer Versuch unter Bewährung."""
         if self.restart_requested(code):
+            if ran < HEALTHY_RUN_S:
+                time.sleep(RETRY_S)
             return True
         if not (on_trial and code):
             return False
@@ -344,7 +399,11 @@ def main(args=None, root=ROOT):
     supervisor = Supervisor(root, sys.argv[1:] if args is None else args)
     kill_with_starter()
     supervisor.watch_signals()
-    supervisor.write_pidfile()
+    try:
+        supervisor.write_pidfile()
+    except OSError:
+        LOG.exception("PID-Datei %s nicht schreibbar", os.environ.get(PIDFILE_ENV))
+        return 1
     return supervisor.run()
 
 

@@ -74,6 +74,14 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
 - Stürzt eine Fassung unter Bewährung ab, startet der Starter sie selbst nach 5 s erneut, bis der
   Zähler zurückschaltet. So hängt der Rückfall nicht an systemd (Windows hat keinen Dienst).
 - Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
+- Gezählt wird jeder Start unter Bewährung. Lief die Fassung danach mindestens 30 s und endete
+  gewollt (Neustart mit Code 75 bis 79 oder Stopp-Signal, auch wenn systemd das Signal vor dem
+  Starter an die Fassung schickt), nimmt der Starter den Versuch zurück: Zwei Neustarts durch den
+  mDNS-Wächter oder ein Reboot in den drei Minuten bis zur Bestätigung sperren so keine gesunde
+  Fassung. Ein Neustart nach weniger als 30 s bleibt gezählt und wartet 5 s.
+- Eine `state.json`, die kein JSON oder kein Objekt ist, wird als `state.json.corrupt` beiseitegelegt
+  (Spur für die Fehlersuche) und gilt dann als fehlend. `failed` ist damit verloren: Der Starter
+  nimmt die höchste vollständige Fassung.
 - Code 75 heißt „neu starten“, 76 bis 79 zusätzlich „mit so vielen mDNS-Selbstneustarts bisher“:
   Der Zähler stand in der Umgebung des beendeten Prozesses und ginge sonst verloren.
 - Die Fassung bekommt `ENERGIE_STARTER` (Installationsordner) und `ENERGIE_VERSION` (ihr
@@ -81,7 +89,12 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
   gleich `current` ist, sonst bestätigte die alte Fassung die neue.
 - Befehle mit Argumenten (`--reset-password`, `--import-ha`) laufen einmal, ohne zu zählen.
 - Unter Windows endet die Fassung mit, wenn der Starter hart beendet wird (Job-Objekt).
-  `ENERGIE_PIDFILE` nennt den Starter.
+  `ENERGIE_PIDFILE` nennt den Starter; lässt sich die Datei nicht schreiben, startet nichts.
+- Unter Windows bedeutet „weiterreichen“: Strg+C erreicht die Fassung von der Konsole selbst, sie
+  hat dann 10 s zum Beenden. Beenden und Strg+Pause gehen als `terminate()` weiter, das ist dort
+  hart (`TerminateProcess`). SQLite im WAL-Betrieb übersteht das; ein sauberes Herunterfahren
+  bräuchte einen Signalbehandler in `app.py` und eine eigene Prozessgruppe, die Strg+C von der
+  Fassung abschnitte.
 
 **Bestätigung:** Antwortet die neue Fassung 3 Minuten nach dem Start auf `/api/health`
 (`UpdateWatcher`, wie heute), löscht die Anwendung `pending` aus `state.json`. Antwortet sie nicht,
@@ -162,3 +175,9 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
   für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
 - Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
+- `startup_guard` und `UpdateWatcher` im `app.py` einer Fassung kennen den Starter nicht: Sie
+  zählen und tauschen im Ordner der Fassung (`releases/<version>/.update`). Mit Schritt 4 müssen
+  sie durch den Zähler in `state.json` ersetzt werden; bis dahin legt nichts `releases/` an.
+- `run.py` selbst liegt im Hauptordner, und der alte Updater tauscht ihn wie `app.py`, wenn das
+  Release eine Fassung davon enthält. Das ist der Weg, auf dem er auf bestehende Installationen
+  kommt; Schritt 4 nimmt ihn aus dem Tausch heraus (atomares Ersetzen).

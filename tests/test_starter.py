@@ -84,15 +84,48 @@ class ReadState(Installation):
         with self.assertNoLogs("starter"):
             self.assertEqual(run.read_state(self.root), {})
 
-    def test_broken_json_is_reported(self):
+    def corrupt(self):
+        """Inhalt von `state.json.corrupt`; verlangt, dass `state.json` weg ist."""
+        self.assertFalse(os.path.exists(os.path.join(self.root, "state.json")))
+        with open(
+            os.path.join(self.root, "state.json.corrupt"), encoding="utf-8"
+        ) as fh:
+            return fh.read()
+
+    def test_broken_json_is_reported_and_kept(self):
         self.write("state.json", "{")
         with self.assertLogs("starter", "ERROR"):
             self.assertEqual(run.read_state(self.root), {})
+        self.assertEqual(self.corrupt(), "{")
 
-    def test_other_json_types_are_reported(self):
+    def test_other_json_types_are_reported_and_kept(self):
         self.write("state.json", "[1]")
         with self.assertLogs("starter", "ERROR"):
             self.assertEqual(run.read_state(self.root), {})
+        self.assertEqual(self.corrupt(), "[1]")
+
+    def test_too_deep_json_is_reported_and_kept(self):
+        deep = "[" * 100000
+        self.write("state.json", deep)
+        with self.assertLogs("starter", "ERROR"):
+            self.assertEqual(run.read_state(self.root), {})
+        self.assertEqual(self.corrupt(), deep)
+
+    def test_unsettable_corrupt_file_is_still_reported(self):
+        self.write("state.json", "{")
+        with (
+            mock.patch("run.os.replace", side_effect=PermissionError("belegt")),
+            self.assertLogs("starter", "ERROR") as logs,
+        ):
+            self.assertEqual(run.read_state(self.root), {})
+        self.assertIn("beiseitelegen", logs.output[-1])
+
+    def test_unreadable_file_stays_where_it_is(self):
+        self.state(current="0.9.1")
+        denied = mock.patch("run.open", create=True, side_effect=PermissionError("x"))
+        with denied, self.assertLogs("starter", "ERROR"):
+            self.assertEqual(run.read_state(self.root), {})
+        self.assertEqual(self.stored(), {"current": "0.9.1"})
 
     def test_failed_write_keeps_the_old_file(self):
         self.state(current="0.9.1")
@@ -103,6 +136,7 @@ class ReadState(Installation):
         ):
             self.assertFalse(run.write_state(self.root, {"current": "0.9.2"}))
         self.assertEqual(self.stored(), {"current": "0.9.1"})
+        self.assertFalse(os.path.exists(os.path.join(self.root, "state.json.tmp")))
 
 
 class ActiveRelease(Installation):
@@ -136,6 +170,14 @@ class ActiveRelease(Installation):
         self.state(failed={"0.9.1": "startete nicht"})
         with self.assertLogs("starter", "WARNING"):
             self.assertEqual(self.active(), "0.9.1")
+
+    def test_unlistable_releases_folder_is_reported(self):
+        self.release("0.9.1")
+        with (
+            mock.patch("run.os.listdir", side_effect=PermissionError("x")),
+            self.assertLogs("starter", "ERROR"),
+        ):
+            self.assertIsNone(self.active())
 
     def test_no_releases_folder(self):
         with self.assertNoLogs("starter"):
@@ -203,7 +245,7 @@ class NextRelease(Installation):
     def test_without_previous_there_is_no_way_back(self):
         self.state(current="0.9.2", previous="0.9.0", pending={"attempts": 9})
         before = self.stored()
-        with self.assertLogs("starter", "WARNING"):
+        with self.assertLogs("starter", "ERROR"):
             self.assertEqual(run.next_release(self.root), ("0.9.2", False))
         self.assertEqual(self.stored(), before)
 
@@ -222,6 +264,32 @@ class NextRelease(Installation):
             self.assertEqual(run.next_release(self.root), ("0.9.1", False))
 
 
+class ForgiveAttempt(Installation):
+    def test_takes_one_attempt_back_and_keeps_the_rest(self):
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 2, "x": 1})
+        run.forgive_attempt(self.root)
+        self.assertEqual(self.stored()["pending"], {"attempts": 1, "x": 1})
+        self.assertEqual(self.stored()["current"], "0.9.2")
+
+    def test_leaves_a_confirmed_or_uncounted_state_alone(self):
+        self.state(current="0.9.2", previous="0.9.1")
+        before = self.stored()
+        run.forgive_attempt(self.root)
+        self.assertEqual(self.stored(), before)
+        self.state(current="0.9.2", pending={"attempts": 0})
+        before = self.stored()
+        run.forgive_attempt(self.root)
+        self.assertEqual(self.stored(), before)
+
+
+# Startet `run.py` des Installationsordners mit kurzer Wartezeit: sonst dauert jeder
+# Wiederholungstest fünf Sekunden je Neustart
+FAST_STARTER = (
+    "import sys; sys.path.insert(0, {root!r}); import run; run.RETRY_S = 0.05; "
+    "sys.exit(run.main())"
+)
+
+
 class Processes(Installation):
     """`run.py` als echter Prozess, die Fassungen sind nachgebaut."""
 
@@ -230,8 +298,10 @@ class Processes(Installation):
         shutil.copy(os.path.join(ROOT, "run.py"), self.root)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ENERGIE_")}
 
-    def command(self, *args):
-        return [sys.executable, os.path.join(self.root, "run.py"), *args]
+    def command(self, *args, real=False):
+        if real:
+            return [sys.executable, os.path.join(self.root, "run.py"), *args]
+        return [sys.executable, "-c", FAST_STARTER.format(root=self.root), *args]
 
     def run_starter(self, *args, **env):
         return subprocess.run(
@@ -381,10 +451,14 @@ class Processes(Installation):
         self.state(current="0.9.1")
         self.write("codes", "wait")
         process = subprocess.Popen(
-            self.command(), env=self.env, stderr=subprocess.DEVNULL, **options
+            self.command(real=True),
+            env=self.env,
+            stderr=subprocess.DEVNULL,
+            **options,
         )
         self.addCleanup(process.kill)
         self.wait_for_start(process)
+        self.addCleanup(kill_quietly, self.starts()[0]["pid"])
         send(process)
         code = process.wait(40)
         self.assert_gone(self.starts()[0]["pid"])
@@ -405,6 +479,18 @@ class Processes(Installation):
     @unittest.skipUnless(os.name == "nt", "Job-Objekt nur unter Windows")
     def test_killed_starter_takes_the_version_with_it(self):
         self.stop(lambda p: p.kill())
+
+
+def kill_quietly(pid):
+    """Räumt eine Fassung ab, die ein fehlgeschlagener Test zurückließ."""
+    if alive(pid):
+        subprocess.run(
+            ["taskkill", "/F", "/PID", str(pid)]
+            if os.name == "nt"
+            else ["kill", "-9", str(pid)],
+            check=False,
+            capture_output=True,
+        )
 
 
 def alive(pid):
@@ -451,6 +537,143 @@ class StopChild(unittest.TestCase):
             supervisor.on_signal(signal.SIGINT)
             supervisor.on_signal(signal.SIGINT)
         self.assertEqual(supervisor.stopped_at, 100.0)
+
+    def test_sigint_never_downgrades_a_termination(self):
+        supervisor = run.Supervisor("x", [])
+        supervisor.on_signal(signal.SIGTERM)
+        supervisor.on_signal(signal.SIGINT)
+        self.assertEqual(supervisor.stop_signal, signal.SIGTERM)
+        later = run.Supervisor("x", [])
+        later.on_signal(signal.SIGINT)
+        later.on_signal(signal.SIGTERM)
+        self.assertEqual(later.stop_signal, signal.SIGTERM)
+
+    def test_terminates_once(self):
+        supervisor = run.Supervisor("x", [])
+        supervisor.on_signal(signal.SIGTERM)
+        child = mock.Mock()
+        supervisor.stop_child(child)
+        supervisor.stop_child(child)
+        child.terminate.assert_called_once_with()
+
+
+class Decisions(unittest.TestCase):
+    """Wann der Starter eine Fassung neu startet und wann er endet."""
+
+    def supervisor(self, *args):
+        return run.Supervisor("x", list(args))
+
+    def test_restart_codes_are_75_to_79(self):
+        supervisor = self.supervisor()
+        got = {code: supervisor.restart_requested(code) for code in (74, 75, 79, 80)}
+        self.assertEqual(got, {74: False, 75: True, 79: True, 80: False})
+        # 79 trägt den Zähler 4 weiter; 80 ist kein Neustart und ändert ihn nicht
+        self.assertEqual(supervisor.env["ENERGIE_MDNS_RESTARTS"], "4")
+
+    def test_a_restart_code_of_a_command_is_its_result(self):
+        self.assertFalse(self.supervisor("--reset-password", "A").restart_requested(75))
+
+    def test_restart_after_a_short_run_waits(self):
+        with mock.patch("run.time.sleep") as sleep:
+            self.assertTrue(self.supervisor().start_again("0.9.1", False, 75, 1))
+        sleep.assert_called_once_with(run.RETRY_S)
+
+    def test_restart_after_a_healthy_run_does_not_wait(self):
+        with mock.patch("run.time.sleep") as sleep:
+            self.assertTrue(self.supervisor().start_again("0.9.1", False, 75, 31))
+        sleep.assert_not_called()
+
+    def test_clean_end_under_trial_is_the_end(self):
+        with mock.patch("run.time.sleep") as sleep:
+            self.assertFalse(self.supervisor().start_again("0.9.2", True, 0, 1))
+        sleep.assert_not_called()
+
+    def test_crash_under_trial_tries_again_after_a_pause(self):
+        with (
+            mock.patch("run.time.sleep") as sleep,
+            self.assertLogs("starter", "ERROR"),
+        ):
+            self.assertTrue(self.supervisor().start_again("0.9.2", True, 3, 1))
+        sleep.assert_called_once_with(run.RETRY_S)
+
+    def test_crash_without_trial_is_passed_on(self):
+        self.assertFalse(self.supervisor().start_again("0.9.1", False, 3, 1))
+
+    def test_launch_failure_counts_as_a_crash(self):
+        with (
+            mock.patch("run.subprocess.Popen", side_effect=FileNotFoundError("x")),
+            self.assertLogs("starter", "ERROR"),
+        ):
+            self.assertEqual(self.supervisor().launch("0.9.1"), 1)
+
+    def test_pidfile_that_cannot_be_written_stops_the_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = os.path.join(folder, "fehlt", "pid")
+            with (
+                mock.patch.dict(os.environ, {"ENERGIE_PIDFILE": missing}),
+                mock.patch("run.kill_with_starter"),
+                mock.patch.object(run.Supervisor, "watch_signals"),
+                mock.patch.object(run.Supervisor, "launch") as launch,
+                self.assertLogs("starter", "ERROR"),
+            ):
+                self.assertEqual(run.main([], folder), 1)
+        launch.assert_not_called()
+
+
+class Running(Installation):
+    """`Supervisor.run` mit nachgebautem Start: Zählung und Ende ohne Prozesse."""
+
+    def setUp(self):
+        super().setUp()
+        self.release("0.9.1")
+        self.release("0.9.2")
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 0})
+        self.seen = []
+
+    def go(self, codes, step, *args):
+        """Ergebnis von `run`; `self.seen` hält den Zähler bei jedem Start."""
+        supervisor = run.Supervisor(self.root, list(args))
+        codes = list(codes)
+
+        def launch(name):
+            self.seen.append(self.stored().get("pending", {}).get("attempts"))
+            return codes.pop(0)
+
+        clock = iter(range(0, 100000, step))
+        with (
+            mock.patch.object(supervisor, "launch", side_effect=launch),
+            mock.patch("run.time.monotonic", side_effect=lambda: next(clock)),
+            mock.patch("run.time.sleep"),
+            mock.patch.object(run.LOG, "error"),
+        ):
+            return supervisor.run()
+
+    def test_deliberate_restart_after_a_healthy_run_is_not_an_attempt(self):
+        self.assertEqual(self.go([75, 0], 50), 0)
+        self.assertEqual(self.seen, [1, 1])
+
+    def test_quick_restarts_stay_counted(self):
+        self.assertEqual(self.go([75, 0], 1), 0)
+        self.assertEqual(self.seen, [1, 2])
+
+    def test_a_crash_after_a_healthy_run_stays_counted(self):
+        self.assertEqual(self.go([3, 0], 50), 0)
+        self.assertEqual(self.seen, [1, 2])
+
+    def test_a_stop_after_a_healthy_run_is_not_an_attempt(self):
+        self.assertEqual(self.go([-signal.SIGTERM], 50), 0)
+        self.assertEqual(self.stored()["pending"]["attempts"], 0)
+
+    def test_a_stop_signal_that_beat_the_starter_is_a_clean_end(self):
+        self.assertEqual(self.go([-signal.SIGTERM], 1), 0)
+        self.assertEqual(len(self.seen), 1)
+
+    def test_a_command_killed_by_a_signal_returns_128_plus_signal(self):
+        self.assertEqual(self.go([-signal.SIGTERM], 1, "--import-ha"), 128 + 15)
+
+    def test_a_killed_version_returns_128_plus_signal(self):
+        self.state(current="0.9.1")
+        self.assertEqual(self.go([-9], 1), 128 + 9)
 
 
 class Waiting(unittest.TestCase):
@@ -501,7 +724,8 @@ class AppUnderStarter(unittest.TestCase):
         self.assertEqual(run.MAX_START_ATTEMPTS, updater.MAX_START_ATTEMPTS)
 
     def test_update_leaves_the_starter_files_alone(self):
-        self.assertLessEqual({run.STATE_NAME, run.RELEASES_NAME}, updater.KEEP)
+        mine = {run.STATE_NAME, f"{run.STATE_NAME}.tmp", f"{run.STATE_NAME}.corrupt"}
+        self.assertLessEqual(mine | {run.RELEASES_NAME}, updater.KEEP)
 
 
 if __name__ == "__main__":
