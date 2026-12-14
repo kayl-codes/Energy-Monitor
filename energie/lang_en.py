@@ -81,6 +81,7 @@ EN = {
     "Lage der Hauptwandler muss sub oder grid sein": "Main CT position must be sub or grid",
     "Gruppenname fehlt": "Group name is missing",
     "Mindestens ein bekannter Kreis muss gewählt sein": "At least one known circuit must be selected",
+    "Spalte ist keine Zeichenkette": "Column is not a text value",
     "Konnektoren sind hier nicht verfügbar": "Connectors are not available here",
     "Auto-Update ist hier nicht verfügbar": "Auto-update is not available here",
     "Neustart ist hier nicht verfügbar": "Restart is not available here",
