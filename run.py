@@ -365,6 +365,14 @@ class Supervisor:
         """Gewolltes Ende durch ein Stopp-Signal. Ein Befehl behält seinen Code."""
         return self.stop_signal is not None and not self.command
 
+    def may_be_stop(self, code, on_trial):
+        """Kann das Ende der Fassung ein Stopp sein, dessen Signal den Starter noch erreicht?
+
+        Durch das Signal beendet (-15, -2), oder unter Bewährung sauber beendet: Strg+C beendet
+        die App mit Code 0, oft bevor der Starter das Signal bearbeitet hat.
+        """
+        return not self.command and (code in STOP_CODES or (on_trial and code == 0))
+
     def await_signal(self):
         """Gibt einem Stopp-Signal, das die Fassung vor dem Starter traf, Zeit anzukommen."""
         for _ in range(int(SIGNAL_WAIT_S / POLL_S)):
@@ -381,7 +389,7 @@ class Supervisor:
             started = time.monotonic()
             code = self.launch(name)
             ran = time.monotonic() - started
-            if code in STOP_CODES and not self.command:
+            if self.may_be_stop(code, on_trial):
                 self.await_signal()
             if on_trial and self.forgivable(code, ran):
                 forgive_attempt(self.root)

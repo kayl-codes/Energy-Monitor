@@ -80,7 +80,10 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
   Starters. So sperren zwei Neustarts durch den mDNS-Wächter in den drei Minuten bis zur
   Bestätigung keine gesunde Fassung, eine Fassung, die sich ständig selbst neu startet, wird aber
   zurückgeschaltet. Ein Neustart nach weniger als 30 s bleibt gezählt und wartet 5 s.
-- Endet die Fassung durch SIGTERM oder SIGINT, bevor das Signal den Starter erreicht (systemd
+- `pending: null` gilt wie ein fehlender Eintrag als bestätigt: Die Bestätigung (Schritt 4) darf
+  den Eintrag löschen oder auf `null` setzen.
+- Endet die Fassung durch SIGTERM oder SIGINT (oder unter Bewährung mit Code 0, so beendet Strg+C
+  die App), bevor das Signal den Starter erreicht (systemd
   schickt es an beide), wartet er bis zu 2 s darauf. Kommt keines, hat jemand anders die Fassung
   beendet: Das gilt als Absturz, der Starter endet mit 128 plus Signal, und systemd startet neu.
 - Eine `state.json`, die kein JSON oder kein Objekt ist, wird als `state.json.corrupt` beiseitegelegt
@@ -179,6 +182,10 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
   für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
 - Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
+- Eine Fassung, die vor dem Start des Servers hängt, bestätigt sich nie und wird nie
+  zurückgeschaltet, denn der `UpdateWatcher` läuft erst nach dem Start. Schritt 4 braucht eine Frist
+  im Starter: Ist `pending` nach so langer Zeit noch gesetzt, beendet er die Fassung und zählt das
+  als Fehlversuch.
 - `startup_guard` und `UpdateWatcher` im `app.py` einer Fassung kennen den Starter nicht: Sie
   zählen und tauschen im Ordner der Fassung (`releases/<version>/.update`). Mit Schritt 4 müssen
   sie durch den Zähler in `state.json` ersetzt werden; bis dahin legt nichts `releases/` an.

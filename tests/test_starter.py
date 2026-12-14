@@ -280,6 +280,14 @@ class ForgiveAttempt(Installation):
             run.forgive_attempt(self.root)
         self.assertEqual(self.stored()["pending"], {"attempts": 2})
 
+    def test_null_pending_means_confirmed(self):
+        self.release("0.9.1")
+        self.release("0.9.2")
+        self.state(current="0.9.2", previous="0.9.1", pending=None)
+        before = self.stored()
+        self.assertEqual(run.next_release(self.root), ("0.9.2", False))
+        self.assertEqual(self.stored(), before)
+
     def test_leaves_a_confirmed_or_uncounted_state_alone(self):
         self.state(current="0.9.2", previous="0.9.1")
         before = self.stored()
@@ -690,6 +698,19 @@ class Running(Installation):
         self.assertEqual(
             self.stored()["pending"]["attempts"], 0
         )  # auch nach kurzem Lauf
+
+    def test_ctrl_c_ending_a_trial_version_with_code_0_is_not_an_attempt(self):
+        self.assertEqual(self.go([0], 1, signaled=True), 0)
+        self.assertEqual(self.stored()["pending"]["attempts"], 0)
+
+    def test_a_trial_version_that_ends_on_its_own_stays_counted(self):
+        self.assertEqual(self.go([0], 1), 0)
+        self.assertEqual(self.stored()["pending"]["attempts"], 1)
+
+    def test_a_confirmed_clean_end_does_not_wait(self):
+        self.state(current="0.9.1")
+        self.assertEqual(self.go([0], 1), 0)
+        self.sleeps.assert_not_called()
 
     def test_a_version_ended_by_someone_else_is_not_a_stop(self):
         self.state(current="0.9.1")
