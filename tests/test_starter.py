@@ -645,7 +645,7 @@ class Running(Installation):
         `signaled`: Das Stopp-Signal erreicht den Starter erst nach dem Ende der Fassung.
         """
         supervisor = run.Supervisor(self.root, list(args))
-        sleeps = mock.Mock(
+        self.sleeps = sleeps = mock.Mock(
             side_effect=lambda _s: signaled and supervisor.on_signal(signal.SIGTERM)
         )
         codes = list(codes)
@@ -701,6 +701,7 @@ class Running(Installation):
 
     def test_a_command_killed_by_a_signal_returns_128_plus_signal(self):
         self.assertEqual(self.go([-signal.SIGTERM], 1, "--import-ha"), 128 + 15)
+        self.sleeps.assert_not_called()  # kein Warten auf ein Signal, das nur von außen käme
 
     def test_a_killed_version_returns_128_plus_signal(self):
         self.state(current="0.9.1")

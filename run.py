@@ -381,7 +381,7 @@ class Supervisor:
             started = time.monotonic()
             code = self.launch(name)
             ran = time.monotonic() - started
-            if code in STOP_CODES:
+            if code in STOP_CODES and not self.command:
                 self.await_signal()
             if on_trial and self.forgivable(code, ran):
                 forgive_attempt(self.root)
