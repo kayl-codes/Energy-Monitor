@@ -166,6 +166,14 @@ class StoredJsonTest(unittest.TestCase):
         )  # Spalte ist eine Zahl, keine Zeichenkette
         self.assertEqual(load_access(42), [])
 
+    def test_blob_column_is_damaged_not_json(self):
+        # json.loads nimmt Bytes an: ein BLOB mit gültigem JSON darf trotzdem keine Rechte geben
+        blob = b'["c1"]'
+        self.assertTrue(is_damaged(blob, list))
+        self.assertEqual(load_access(blob), [])
+        self.assertTrue(is_damaged(b'{"alarms": true}', dict))
+        self.assertEqual(load_flags(b'{"alarms": true}'), {})
+
     def test_group_id_only_takes_ascii_digits(self):
         self.assertEqual(group_id("g3"), 3)
         self.assertIsNone(group_id("g²"))
@@ -262,6 +270,10 @@ class DefaultAccessTest(unittest.TestCase):
             "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
             "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
         )
+        raw.execute(
+            "INSERT INTO account (name, role, pw, created, access) "
+            "VALUES ('Chef', 'admin', 'pw', 1, '[\"c1\"]')"
+        )
         raw.commit()
         raw.close()
         upgraded = Store(old, [], 0.3)
@@ -274,6 +286,10 @@ class DefaultAccessTest(unittest.TestCase):
             )
         ]
         self.assertEqual(names, ["account_access_demote_v2"])
+        # Verhalten statt Name: nach dem Upgrade leert eine Herabstufung eine gesetzte Liste
+        upgraded._write("UPDATE account SET role = 'user' WHERE name = ?", ("Chef",))
+        access = upgraded._one("SELECT access FROM account WHERE name = ?", ("Chef",))
+        self.assertEqual(access[0], "[]")
 
     def test_first_admin_gets_default_flags(self):
         # der Erstadmin wird später herabgestuft: seine Schalter müssen die Standardwerte sein

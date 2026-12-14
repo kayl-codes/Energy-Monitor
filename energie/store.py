@@ -212,9 +212,8 @@ def _account_of(row):
 class Store:
     def __init__(self, path, channels, default_price):
         self._lock = threading.Lock()
-        self._warned_damaged = (
-            set()
-        )  # Kontonamen mit defekten Freigaben, je Start einmal gemeldet
+        # Kontonamen mit defekten Freigaben, je Start einmal gemeldet
+        self._warned_damaged = set()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA journal_mode = WAL")
@@ -347,16 +346,22 @@ class Store:
         )
         if not row:
             return None
-        if (is_damaged(row[3], list) or is_damaged(row[4], dict)) and row[
-            0
-        ] not in self._warned_damaged:
-            # Inhalt nicht protokollieren, nur den Namen: defekte Freigaben gelten als nichts
-            self._warned_damaged.add(row[0])
-            LOG.warning(
-                "Gespeicherte Freigaben von %r sind defekt und gelten als nichts",
-                row[0],
-            )
+        self._warn_damaged(row)
         return _account_of(row)
+
+    def _warn_damaged(self, row):
+        """Meldet defekte Freigaben eines Kontos einmal je Start, ohne die Werte zu protokollieren."""
+        if not (is_damaged(row[3], list) or is_damaged(row[4], dict)):
+            return
+        # Prüfen und Eintragen zusammen, sonst meldet ein Parallelzugriff doppelt
+        with self._lock:
+            if row[0] in self._warned_damaged:
+                return
+            self._warned_damaged.add(row[0])
+        LOG.warning(
+            "Gespeicherte Freigaben von %r sind defekt und gelten als nichts",
+            row[0],
+        )
 
     def add_account(self, name, role, pw, created, access=None, flags=None):
         """Konto anlegen; `access` sind die freigegebenen Kreise (None = alle).
