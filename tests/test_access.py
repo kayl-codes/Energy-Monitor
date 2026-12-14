@@ -37,6 +37,12 @@ class ScopeTest(unittest.TestCase):
         user = {"role": "user", "access": None}
         self.assertIsNone(scope_for(user, CIRCUITS, GROUPS))
 
+    def test_user_without_access_key_sees_nothing(self):
+        # ein fehlender Schlüssel ist keine Freigabe „alle“
+        scope = scope_for({"role": "user", "flags": {}}, CIRCUITS, GROUPS)
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["allowed"], set())
+
     def test_user_with_empty_list_sees_nothing(self):
         # so speichern die Trigger neue und herabgestufte Benutzer
         user = {"role": "user", "access": [], "flags": {}}
@@ -89,9 +95,11 @@ class FlagsTest(unittest.TestCase):
         self.assertTrue(flags["alarms"])
 
     def test_clean_flags_fills_defaults(self):
-        self.assertEqual(clean_flags(None), DEFAULT_FLAGS)
-        self.assertEqual(clean_flags({"export": True})["export"], True)
-        self.assertEqual(clean_flags({"export": True})["alarms"], True)
+        self.assertEqual(
+            clean_flags(None), {"totals": False, "alarms": True, "export": False}
+        )
+        self.assertTrue(clean_flags({"export": True})["export"])
+        self.assertTrue(clean_flags({"export": True})["alarms"])
 
     def test_clean_flags_refuses_non_boolean(self):
         with self.assertRaises(TypeError):
@@ -194,6 +202,61 @@ class DefaultAccessTest(unittest.TestCase):
         self.assertTrue(self.store.set_account_role("Chef2", "user"))
         self.assertEqual(self.store.account("Chef2")["access"], [])
 
+    def test_demotion_through_set_password_clears_list(self):
+        self.assertTrue(self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS))
+        self.store.set_password("Chef2", "neu", role="user")
+        self.assertEqual(self.store.account("Chef2")["access"], [])
+
+    def test_password_change_without_role_keeps_user_list(self):
+        self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
+        self.store.set_password("Gast", "neu")
+        self.assertEqual(self.store.account("Gast")["access"], ["c1"])
+
+    def test_upgrade_replaces_old_demotion_trigger(self):
+        # eine Datenbank mit dem alten Trigger v1: Start ersetzt ihn durch v2
+        self.store._db.close()
+        old = os.path.join(self.tmp.name, "v1.db")
+        raw = sqlite3.connect(old)
+        raw.execute(
+            "CREATE TABLE account (name TEXT PRIMARY KEY COLLATE NOCASE, role TEXT NOT NULL, "
+            "pw TEXT NOT NULL, created INTEGER NOT NULL, access TEXT, flags TEXT)"
+        )
+        raw.execute(
+            "CREATE TRIGGER account_access_demote_v1 AFTER UPDATE OF role ON account "
+            "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
+            "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+        )
+        raw.commit()
+        raw.close()
+        upgraded = Store(old, [], 0.3)
+        self.addCleanup(upgraded._db.close)
+        names = [
+            row[0]
+            for row in upgraded._db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                "AND name LIKE 'account_access_demote%'"
+            )
+        ]
+        self.assertEqual(names, ["account_access_demote_v2"])
+
+    def test_first_admin_gets_default_flags(self):
+        # der Erstadmin wird später herabgestuft: seine Schalter müssen die Standardwerte sein
+        fresh = Store(os.path.join(self.tmp.name, "frisch.db"), [], 0.3)
+        self.addCleanup(fresh._db.close)
+        self.assertTrue(
+            fresh.create_first_admin(
+                ("Erst", "admin", "pw", 1),
+                ("auth_emergency", "x"),
+                ("schluessel", "Erst", 9_999_999_999),
+            )
+        )
+        fresh.add_account("Zweit", "admin", "pw", 1)
+        self.assertTrue(fresh.set_account_role("Erst", "user"))
+        self.assertEqual(
+            fresh.account("Erst")["flags"],
+            {"totals": False, "alarms": True, "export": False},
+        )
+
     def test_promotion_to_admin_keeps_list_but_is_unrestricted(self):
         self.store.add_account("Gast", "user", "pw", 1, access=["c1"])
         self.assertTrue(self.store.set_account_role("Gast", "admin"))
@@ -221,7 +284,10 @@ class DefaultAccessTest(unittest.TestCase):
 
     def test_flags_default_when_none_given(self):
         self.store.add_account("Gast", "user", "pw", 1)
-        self.assertEqual(self.store.account("Gast")["flags"], DEFAULT_FLAGS)
+        self.assertEqual(
+            self.store.account("Gast")["flags"],
+            {"totals": False, "alarms": True, "export": False},
+        )
         self.store.set_account_access("Gast", ["c1"], {"export": True})
         self.assertEqual(
             self.store.account("Gast")["flags"], dict(DEFAULT_FLAGS, export=True)

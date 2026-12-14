@@ -159,11 +159,14 @@ SQL_ACCESS_DEFAULT = (
     "WHEN NEW.access IS NULL AND NEW.role = 'user' BEGIN "
     "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
 )
+# jede Herabstufung zu „user“ leert die Liste, auch über andere Wege (etwa set_password mit Rolle)
 SQL_ACCESS_DEMOTE = (
-    "CREATE TRIGGER IF NOT EXISTS account_access_demote_v1 AFTER UPDATE OF role ON account "
-    "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
+    "CREATE TRIGGER IF NOT EXISTS account_access_demote_v2 AFTER UPDATE OF role ON account "
+    "WHEN NEW.role = 'user' AND OLD.role != 'user' BEGIN "
     "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
 )
+# v1 war nur für NULL-Listen gedacht und ist durch v2 ersetzt
+SQL_DROP_DEMOTE_V1 = "DROP TRIGGER IF EXISTS account_access_demote_v1"
 # Ein Benutzer bekommt nie NULL („alle“): ohne Liste sieht er nichts
 SQL_SET_ACCESS = (
     "UPDATE account SET access = CASE WHEN role = 'user' THEN COALESCE(?, '[]') ELSE ? END, "
@@ -263,6 +266,7 @@ class Store:
                     )  # NOSONAR S2077: feste Liste
         with self._lock, self._db:
             self._db.execute(SQL_ACCESS_DEFAULT)
+            self._db.execute(SQL_DROP_DEMOTE_V1)
             self._db.execute(SQL_ACCESS_DEMOTE)
 
     # ------------------------------------------------------------------ Hilfen
@@ -349,9 +353,9 @@ class Store:
         """
         with self._lock, self._db:
             first = self._db.execute(
-                "INSERT INTO account(name, role, pw, created) SELECT ?, ?, ?, ? "
+                "INSERT INTO account(name, role, pw, created, flags) SELECT ?, ?, ?, ?, ? "
                 "WHERE NOT EXISTS (SELECT 1 FROM account)",
-                account,
+                (*account, dump_flags(clean_flags(None))),
             )
             if first.rowcount != 1:
                 return False

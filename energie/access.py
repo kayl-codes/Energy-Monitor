@@ -39,7 +39,8 @@ def scope_for(user, circuits, groups):
     {"id": int, "members": [Kreis-Schlüssel]}.
     """
     role = user.get("role") if user else None
-    if role == ADMIN or (role == USER and user.get("access") is None):
+    # ein fehlender Schlüssel zählt als „keine Liste“ (fail-closed), nur ausdrückliches None ist alles
+    if role == ADMIN or (role == USER and user.get("access", []) is None):
         return UNRESTRICTED
     allowed = set(user.get("access") or []) & set(circuits) if role == USER else set()
     full = {
