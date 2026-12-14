@@ -46,6 +46,9 @@ SIGNAL_WAIT_S = 2
 # startet höchstens dreimal neu). Danach zählen sie: Eine Fassung, die sich ständig selbst neu
 # startet und nie bestätigt wird, soll zurückgeschaltet werden.
 MAX_FORGIVEN_RESTARTS = 3
+# Optionen, mit denen `app.py` einen Befehl statt des Servers ausführt (argparse erlaubt Kürzungen)
+COMMAND_OPTIONS = ("--import-ha", "--reset-password", "--help")
+POSIX = os.name == "posix"  # nur dort lässt sich ein Ordner mit fsync sichern
 VERSION_PATTERN = re.compile(r"v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?")
 
 
@@ -100,6 +103,31 @@ def set_aside(path):
     return {}
 
 
+def is_command(args):
+    """Führt `app.py` mit diesen Argumenten einen Befehl aus? `--since` allein startet den Server."""
+    for arg in args:
+        option = arg.split("=", 1)[0]
+        if option == "-h" or (
+            len(option) > 2 and any(c.startswith(option) for c in COMMAND_OPTIONS)
+        ):
+            return True
+    return False
+
+
+def sync_directory(path):
+    """Sichert den Ordnereintrag der ersetzten Datei, damit er einen Stromausfall überlebt."""
+    if not POSIX:
+        return  # Windows: ein Ordner lässt sich nicht öffnen
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as err:  # die Datei ist ersetzt: nur eine Schwäche bei Stromausfall
+        LOG.warning("Ordner %s nicht gesichert: %s", path, err)
+
+
 def write_state(root, state):
     """Ersetzt `state.json` in einem Schritt; False, wenn das nicht ging."""
     path = os.path.join(root, STATE_NAME)
@@ -110,6 +138,7 @@ def write_state(root, state):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(temp, path)
+        sync_directory(root)
     except OSError:
         LOG.exception("%s nicht schreibbar", path)
         with contextlib.suppress(OSError):
@@ -270,7 +299,7 @@ class Supervisor:
         self.root = root
         self.args = args
         # z. B. --reset-password: einmal durchreichen, nichts zählen, nichts neu starten
-        self.command = bool(args)
+        self.command = is_command(args)
         self.env = dict(os.environ)
         self.stop_signal = None
         self.stopped_at = 0.0
@@ -386,6 +415,10 @@ class Supervisor:
             if not name and not os.path.isfile(self.fallback_script()):
                 LOG.error("Keine startbare Fassung in %s", self.root)
                 return 1
+            if not name and os.path.isdir(os.path.join(self.root, RELEASES_NAME)):
+                LOG.error(
+                    "%s ohne vollständige Fassung, starte %s", RELEASES_NAME, APP_NAME
+                )
             started = time.monotonic()
             code = self.launch(name)
             ran = time.monotonic() - started

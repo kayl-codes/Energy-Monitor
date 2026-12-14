@@ -127,6 +127,56 @@ class ReadState(Installation):
             self.assertEqual(run.read_state(self.root), {})
         self.assertEqual(self.stored(), {"current": "0.9.1"})
 
+    def test_a_write_syncs_the_folder_entry(self):
+        with mock.patch("run.sync_directory") as synced:
+            self.assertTrue(run.write_state(self.root, {"current": "0.9.2"}))
+        synced.assert_called_once_with(self.root)
+
+    def test_the_folder_is_synced_on_posix(self):
+        calls = []
+        with (
+            mock.patch.object(run, "POSIX", True),
+            mock.patch(
+                "run.os.open",
+                side_effect=lambda p, f: calls.append(("open", p, f)) or 99,
+            ),
+            mock.patch(
+                "run.os.fsync", side_effect=lambda fd: calls.append(("fsync", fd))
+            ),
+            mock.patch(
+                "run.os.close", side_effect=lambda fd: calls.append(("close", fd))
+            ),
+        ):
+            run.sync_directory(self.root)
+        self.assertEqual(
+            calls, [("open", self.root, os.O_RDONLY), ("fsync", 99), ("close", 99)]
+        )
+
+    def test_a_folder_that_cannot_be_synced_is_only_a_warning(self):
+        with (
+            mock.patch.object(run, "POSIX", True),
+            mock.patch("run.os.open", side_effect=PermissionError("x")),
+            self.assertLogs("starter", "WARNING"),
+        ):
+            run.sync_directory(self.root)
+
+    def test_a_failed_folder_sync_keeps_the_write_successful(self):
+        with (
+            mock.patch.object(run, "POSIX", True),
+            mock.patch("run.os.open", side_effect=OSError("x")),
+            self.assertLogs("starter", "WARNING"),
+        ):
+            self.assertTrue(run.write_state(self.root, {"current": "0.9.3"}))
+        self.assertEqual(self.stored(), {"current": "0.9.3"})
+
+    def test_nothing_is_synced_outside_posix(self):
+        with (
+            mock.patch.object(run, "POSIX", False),
+            mock.patch("run.os.open") as opened,
+        ):
+            run.sync_directory(self.root)
+        opened.assert_not_called()
+
     def test_failed_write_keeps_the_old_file(self):
         self.state(current="0.9.1")
         belegt = PermissionError("belegt")
@@ -440,6 +490,25 @@ class Processes(Installation):
         self.assertNotIn("ENERGIE_HOME", env)
         self.assertNotIn("ENERGIE_VERSION", env)
         self.assertIn("ENERGIE_STARTER", env)
+        self.assertNotIn(b"ohne vollst", process.stderr)
+
+    def test_releases_without_a_complete_one_warn_before_the_app_beside_the_starter(
+        self,
+    ):
+        self.write("app.py", FAKE_APP.replace('os.environ["ENERGIE_STARTER"]', '"."'))
+        os.makedirs(os.path.join(self.root, "releases", "0.9.1"))  # unvollständig
+        process = subprocess.run(
+            self.command(),
+            check=False,
+            cwd=self.root,
+            env=self.env,
+            timeout=60,
+            capture_output=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn(
+            b"ohne vollst", process.stderr
+        )  # Ausgabe in der Codepage der Konsole
 
     def test_nothing_to_start(self):
         result = self.run_starter()
@@ -587,6 +656,32 @@ class Decisions(unittest.TestCase):
         # 79 trägt den Zähler 4 weiter; 80 ist kein Neustart und ändert ihn nicht
         self.assertEqual(supervisor.env["ENERGIE_MDNS_RESTARTS"], "4")
 
+    def test_only_real_commands_are_commands(self):
+        commands = [
+            ["--import-ha"],
+            ["--import-ha", "--since", "2026-01-01"],
+            ["--reset-password", "Anna"],
+            ["--reset-password=Anna"],
+            ["--reset", "Anna"],  # argparse erlaubt die Kürzung
+            ["--import"],
+            ["--help"],
+            ["-h"],
+        ]
+        servers = [
+            [],
+            ["--since", "2026-01-01"],
+            ["--ha-db", "x.db"],
+            ["--ha"],
+            ["--"],
+            ["--s"],
+        ]
+        self.assertEqual(
+            [self.supervisor(*a).command for a in commands], [True] * len(commands)
+        )
+        self.assertEqual(
+            [self.supervisor(*a).command for a in servers], [False] * len(servers)
+        )
+
     def test_a_restart_code_of_a_command_is_its_result(self):
         self.assertFalse(self.supervisor("--reset-password", "A").restart_requested(75))
 
@@ -706,6 +801,10 @@ class Running(Installation):
     def test_a_trial_version_that_ends_on_its_own_stays_counted(self):
         self.assertEqual(self.go([0], 1), 0)
         self.assertEqual(self.stored()["pending"]["attempts"], 1)
+
+    def test_server_options_without_a_command_are_counted_like_a_start(self):
+        self.assertEqual(self.go([3, 0], 50, "--since", "2026-01-01"), 0)
+        self.assertEqual(self.seen, [1, 2])
 
     def test_a_confirmed_clean_end_does_not_wait(self):
         self.state(current="0.9.1")

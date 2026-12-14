@@ -85,7 +85,11 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
 - Endet die Fassung durch SIGTERM oder SIGINT (oder unter Bewährung mit Code 0, so beendet Strg+C
   die App), bevor das Signal den Starter erreicht (systemd
   schickt es an beide), wartet er bis zu 2 s darauf. Kommt keines, hat jemand anders die Fassung
-  beendet: Das gilt als Absturz, der Starter endet mit 128 plus Signal, und systemd startet neu.
+  beendet: Das gilt als Absturz. Unter Bewährung zählt der Versuch, und der Starter startet nach
+  5 s neu (nach zwei Versuchen folgt der Rückfall); sonst endet er mit 128 plus Signal, und
+  systemd startet neu. Endet die Fassung unter Bewährung von selbst mit Code 0, endet der Starter
+  mit 0, der Versuch bleibt gezählt und es folgt kein Neustart: Eine saubere Beendigung ist
+  gewollt, auch wenn niemand ein Signal geschickt hat.
 - Eine `state.json`, die kein JSON oder kein Objekt ist, wird als `state.json.corrupt` beiseitegelegt
   (Spur für die Fehlersuche) und gilt dann als fehlend. `failed` ist damit verloren: Der Starter
   nimmt die höchste vollständige Fassung.
@@ -94,7 +98,12 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
 - Die Fassung bekommt `ENERGIE_STARTER` (Installationsordner) und `ENERGIE_VERSION` (ihr
   Ordnername). Die Bestätigung (Schritt 4) darf `pending` nur löschen, wenn `ENERGIE_VERSION`
   gleich `current` ist, sonst bestätigte die alte Fassung die neue.
-- Befehle mit Argumenten (`--reset-password`, `--import-ha`) laufen einmal, ohne zu zählen.
+- Befehle (`--reset-password`, `--import-ha`, `--help`, auch gekürzt wie `--reset`) laufen einmal,
+  ohne zu zählen. Andere Optionen (`--since`, `--ha-db`) starten den Server und zählen wie ein
+  Start ohne Argumente.
+- `state.json` wird mit `fsync` auf die Datei und (unter Linux) auf den Ordner geschrieben, damit
+  der Zähler einen Stromausfall überlebt. Gibt es einen Ordner `releases/`, aber keine vollständige Fassung darin,
+  startet der Starter das `app.py` neben sich und meldet das als Fehler.
 - Unter Windows endet die Fassung mit, wenn der Starter hart beendet wird (Job-Objekt).
   `ENERGIE_PIDFILE` nennt den Starter; lässt sich die Datei nicht schreiben, startet nichts.
 - Unter Windows bedeutet „weiterreichen“: Strg+C erreicht die Fassung von der Konsole selbst, sie
