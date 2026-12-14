@@ -1,0 +1,202 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Freigabe-Modell: Regeln in energie/access.py und Konten-Spalten im Speicher."""
+
+import os
+import sqlite3
+import tempfile
+import unittest
+
+from energie import flows
+from energie.access import (
+    DEFAULT_FLAGS,
+    clean_access,
+    clean_flags,
+    dump_access,
+    flags_of,
+    group_id,
+    load_access,
+    load_flags,
+    scope_for,
+)
+from energie.store import Store
+
+ADMIN_USER = {"name": "Chef", "role": "admin", "access": None}
+GROUPS = [
+    {"id": 1, "members": ["c1", "c2"]},
+    {"id": 2, "members": ["c2", "c3"]},
+]
+CIRCUITS = ["c1", "c2", "c3"]
+
+
+class ScopeTest(unittest.TestCase):
+    def test_admin_sees_everything(self):
+        self.assertIsNone(scope_for(ADMIN_USER, CIRCUITS, GROUPS))
+
+    def test_user_without_list_sees_everything(self):
+        # Altkonten vor dem Freigabe-Modell
+        user = {"role": "user", "access": None}
+        self.assertIsNone(scope_for(user, CIRCUITS, GROUPS))
+
+    def test_user_with_list_sees_only_those_circuits(self):
+        user = {"role": "user", "access": ["c1"], "flags": {}}
+        scope = scope_for(user, CIRCUITS, GROUPS)
+        self.assertEqual(scope["allowed"], {"c1"})
+
+    def test_group_only_visible_when_all_members_are_granted(self):
+        user = {"role": "user", "access": ["c1", "c2"], "flags": {}}
+        scope = scope_for(user, CIRCUITS, GROUPS)
+        self.assertEqual(scope["groups"], {1})
+
+    def test_empty_group_is_never_visible(self):
+        user = {"role": "user", "access": CIRCUITS, "flags": {}}
+        scope = scope_for(user, CIRCUITS, [{"id": 3, "members": []}])
+        self.assertEqual(scope["groups"], set())
+
+    def test_unknown_circuit_in_list_is_ignored(self):
+        user = {"role": "user", "access": ["c1", "geist"], "flags": {}}
+        scope = scope_for(user, CIRCUITS, GROUPS)
+        self.assertEqual(scope["allowed"], {"c1"})
+
+    def test_unknown_role_sees_nothing(self):
+        user = {"role": "gast", "access": None, "flags": {}}
+        scope = scope_for(user, CIRCUITS, GROUPS)
+        self.assertEqual(scope["allowed"], set())
+        self.assertEqual(scope["groups"], set())
+
+    def test_missing_account_is_unrestricted(self):
+        # die Prüfung fragt nur nach Konten; ein fehlendes Konto wird nicht eingeschränkt
+        self.assertIsNone(scope_for(None, CIRCUITS, GROUPS))
+
+
+class FlagsTest(unittest.TestCase):
+    def test_missing_flags_count_as_not_granted(self):
+        self.assertEqual(
+            flags_of({}), {"totals": False, "alarms": False, "export": False}
+        )
+
+    def test_non_boolean_flag_counts_as_not_granted(self):
+        flags = flags_of({"flags": {"totals": "ja", "alarms": True}})
+        self.assertFalse(flags["totals"])
+        self.assertTrue(flags["alarms"])
+
+    def test_clean_flags_fills_defaults(self):
+        self.assertEqual(clean_flags(None), DEFAULT_FLAGS)
+        self.assertEqual(clean_flags({"export": True})["export"], True)
+        self.assertEqual(clean_flags({"export": True})["alarms"], True)
+
+    def test_clean_flags_refuses_non_boolean(self):
+        with self.assertRaises(TypeError):
+            clean_flags({"totals": 1})
+        with self.assertRaises(TypeError):
+            clean_flags(["totals"])
+
+
+class CleanAccessTest(unittest.TestCase):
+    def test_none_means_everything(self):
+        self.assertIsNone(clean_access(None, CIRCUITS))
+
+    def test_list_is_sorted_and_unique(self):
+        self.assertEqual(clean_access(["c3", "c1", "c3"], CIRCUITS), ["c1", "c3"])
+
+    def test_unknown_circuit_is_refused(self):
+        with self.assertRaises(ValueError):
+            clean_access(["geist"], CIRCUITS)
+
+    def test_wrong_types_are_refused(self):
+        with self.assertRaises(TypeError):
+            clean_access("c1", CIRCUITS)
+        with self.assertRaises(TypeError):
+            clean_access([1], CIRCUITS)
+
+
+class StoredJsonTest(unittest.TestCase):
+    def test_round_trip(self):
+        self.assertEqual(load_access(dump_access(["c1"])), ["c1"])
+        self.assertIsNone(load_access(dump_access(None)))
+        self.assertEqual(load_flags(None), {})
+
+    def test_damaged_stored_json_grants_nothing(self):
+        self.assertEqual(load_access("{kaputt"), [])
+        self.assertEqual(load_access('{"a": 1}'), [])
+        self.assertEqual(load_access("[1, 2]"), [])
+        self.assertEqual(load_access("[" * 100000), [])  # zu tief verschachtelt
+        self.assertEqual(load_flags("[1]"), {})
+
+    def test_group_id_only_takes_ascii_digits(self):
+        self.assertEqual(group_id("g3"), 3)
+        self.assertIsNone(group_id("g²"))
+        self.assertIsNone(group_id("c3"))
+
+
+class ReservedKeysTest(unittest.TestCase):
+    def test_source_keys_are_not_group_keys(self):
+        self.assertEqual({group_id(key) for key in flows.SOURCE_KEYS}, {None})
+
+
+class DefaultAccessTest(unittest.TestCase):
+    """Die Trigger im Speicher: neue Benutzer sehen nichts, Herabstufung schließt aus."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "a.db")
+        self.store = Store(self.path, [], 0.3)
+        self.addCleanup(self.store._db.close)
+        self.store.add_account("Chef", "admin", "pw", 1)
+        self.store.add_account("Chef2", "admin", "pw", 1)
+
+    def test_new_user_without_list_sees_nothing(self):
+        self.store.add_account("Gast", "user", "pw", 1)
+        self.assertEqual(self.store.account("Gast")["access"], [])
+
+    def test_new_admin_without_list_stays_unrestricted(self):
+        self.assertIsNone(self.store.account("Chef")["access"])
+
+    def test_stored_list_and_flags_come_back(self):
+        self.store.add_account(
+            "Gast", "user", "pw", 1, access=["c1"], flags={"export": True}
+        )
+        account = self.store.account("Gast")
+        self.assertEqual(account["access"], ["c1"])
+        self.assertTrue(account["flags"]["export"])
+
+    def test_demotion_without_list_clears_to_nothing(self):
+        self.assertTrue(self.store.set_account_role("Chef2", "user"))
+        self.assertEqual(self.store.account("Chef2")["access"], [])
+
+    def test_demotion_keeps_a_stored_list(self):
+        self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS)
+        self.assertTrue(self.store.set_account_role("Chef2", "user"))
+        self.assertEqual(self.store.account("Chef2")["access"], ["c1"])
+
+    def test_last_admin_cannot_be_demoted(self):
+        self.assertTrue(self.store.set_account_role("Chef2", "user"))
+        self.assertFalse(self.store.set_account_role("Chef", "user"))
+        self.assertEqual(self.store.account("Chef")["role"], "admin")
+
+    def test_reopening_store_keeps_triggers_working(self):
+        self.store._db.close()
+        reopened = Store(self.path, [], 0.3)
+        self.addCleanup(reopened._db.close)
+        reopened.add_account("Gast", "user", "pw", 1)
+        self.assertEqual(reopened.account("Gast")["access"], [])
+
+    def test_old_database_gets_the_columns(self):
+        # eine Datenbank ohne die neuen Spalten: Start ergänzt sie, ohne Daten zu verlieren
+        self.store._db.close()
+        old = os.path.join(self.tmp.name, "old.db")
+        raw = sqlite3.connect(old)
+        raw.execute(
+            "CREATE TABLE account (name TEXT PRIMARY KEY COLLATE NOCASE, role TEXT NOT NULL, "
+            "pw TEXT NOT NULL, created INTEGER NOT NULL)"
+        )
+        raw.execute("INSERT INTO account VALUES ('Alt', 'user', 'pw', 1)")
+        raw.commit()
+        raw.close()
+        migrated = Store(old, [], 0.3)
+        self.addCleanup(migrated._db.close)
+        self.assertIsNone(migrated.account("Alt")["access"])  # Altkonto: alles sichtbar
+
+
+if __name__ == "__main__":
+    unittest.main()

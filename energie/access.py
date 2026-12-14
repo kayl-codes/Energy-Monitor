@@ -1,0 +1,131 @@
+# Copyright (c) 2026 kayl-codes. Alle Rechte vorbehalten, siehe LICENSE.
+"""Freigaben eines Kontos: welche Kreise und Gruppen es sehen darf.
+
+Gilt nur für Konten mit der Rolle `user` und einer Liste freigegebener Kreise. Ohne Liste
+(`None`, etwa Konten aus älteren Versionen) und für Administratoren sind alle Werte sichtbar.
+Jede andere Rolle bekommt nichts (fail-closed). Eine Gruppe ist nur dann sichtbar, wenn alle ihre
+Kreise freigegeben sind: ihre Summe würde sonst den Verbrauch der fehlenden Kreise verraten.
+
+Dieses Modul enthält nur die Regeln und das Lesen und Schreiben der gespeicherten Angaben. Die
+Auswertung, Serien, Alarme und Export nutzen es in späteren Schritten, Rolle für Rolle.
+"""
+
+import json
+
+from .i18n import fmt
+
+ADMIN = "admin"  # wie auth.ADMIN; hier nicht importiert, damit store → access ohne Zyklus bleibt
+USER = "user"  # wie auth.USER
+
+FLAGS = ("totals", "alarms", "export")
+DEFAULT_FLAGS = {"totals": False, "alarms": True, "export": False}
+UNRESTRICTED = None
+
+
+def flags_of(user):
+    """Freigaben des Kontos; fehlende oder defekte Angaben zählen als nicht freigegeben."""
+    stored = user.get("flags") or {}
+    return {
+        key: stored[key] if isinstance(stored.get(key), bool) else False
+        for key in FLAGS
+    }
+
+
+def scope_for(user, circuits, groups):
+    """Sichtbarer Bereich des Kontos, `None` wenn alles sichtbar ist.
+
+    circuits: Schlüssel aller Kreise (ohne Hauptphasen); groups: Gruppen aus dem Speicher, je
+    {"id": int, "members": [Kreis-Schlüssel]}.
+    """
+    role = user.get("role") if user else None
+    if user is None or role == ADMIN or (role == USER and user.get("access") is None):
+        return UNRESTRICTED
+    if role != USER:
+        # unbekannte Rolle: nichts sichtbar
+        allowed = set()
+    else:
+        allowed = set(user.get("access") or []) & set(circuits)
+    full = {
+        g["id"]
+        for g in groups
+        if g["members"] and all(m in allowed for m in g["members"])
+    }
+    return {
+        "allowed": allowed,
+        "groups": full,
+        "circuits": set(circuits),
+        "flags": flags_of(user),
+    }
+
+
+def group_id(key):
+    """Zahl hinter „g“ bei Gruppen-Schlüsseln (g3 → 3), sonst None. Nur ASCII-Ziffern: „g²“ ist keine Zahl."""
+    digits = key[1:]
+    return (
+        int(digits)
+        if key.startswith("g") and digits.isascii() and digits.isdigit()
+        else None
+    )
+
+
+def clean_access(value, known):
+    """Liste freigegebener Kreise oder None (= alle). Unbekannte Schlüssel sind ein Fehler."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise TypeError("Zugriff muss eine Liste von Kreisen sein")
+    keys = []
+    for key in value:
+        if not isinstance(key, str):
+            raise TypeError("Kreis-Schlüssel müssen Text sein")
+        if key not in known:
+            raise ValueError(fmt("Unbekannter Kreis: {}", key))
+        keys.append(key)
+    return sorted(set(keys))
+
+
+def clean_flags(value):
+    """Freigaben als Schalter (wahr/falsch); fehlende Schalter bekommen den Standard."""
+    if value is None:
+        return dict(DEFAULT_FLAGS)
+    if not isinstance(value, dict):
+        raise TypeError("Freigaben müssen ein Objekt sein")
+    out = {}
+    for key in FLAGS:
+        flag = value.get(key, DEFAULT_FLAGS[key])
+        if not isinstance(flag, bool):
+            raise TypeError("Freigaben sind wahr oder falsch")
+        out[key] = flag
+    return out
+
+
+def load_access(text):
+    """Gespeicherte Liste (JSON) oder None. Defekte Angaben gelten als keine Freigabe."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except (
+        ValueError,
+        RecursionError,
+    ):  # zu tief verschachteltes JSON wirft RecursionError
+        return []
+    if isinstance(value, list) and all(isinstance(key, str) for key in value):
+        return value
+    return []
+
+
+def load_flags(text):
+    try:
+        value = json.loads(text) if text is not None else {}
+    except (ValueError, RecursionError):
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def dump_access(value):
+    return None if value is None else json.dumps(value)
+
+
+def dump_flags(value):
+    return json.dumps(value)

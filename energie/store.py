@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import threading
 
+from .access import dump_access, dump_flags, load_access, load_flags
 from .config import is_reserved_key
 
 LOG = logging.getLogger("energie")
@@ -98,6 +99,8 @@ ADDED_COLUMNS = (
     ("grp", "alarm_w", "REAL"),
     ("alarm", "push_start", "INTEGER"),  # 1 = Push gesendet, 0 = Fehler, NULL = nicht
     ("alarm", "push_end", "INTEGER"),
+    ("account", "access", "TEXT"),  # JSON-Liste freigegebener Kreise, NULL = alle
+    ("account", "flags", "TEXT"),  # JSON-Freigaben (access.FLAGS)
 )
 PUSH_COLUMNS = {"start": "push_start", "end": "push_end"}
 ALARM_FIELDS = (
@@ -140,13 +143,27 @@ def _latest(rows):
     return max(found, key=lambda r: r[0]) if found else None
 
 
-INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created, access, flags) VALUES (?, ?, ?, ?, ?, ?)"
 # „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
 # ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
+# Herabstufung zu „user“ ohne Liste: danach sieht das Konto nichts, nicht alles
 SQL_SET_ROLE = (
-    "UPDATE account SET role = ? WHERE name = ? AND (? = 'admin' OR role != 'admin' "
-    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+    "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' AND role != 'user' "
+    "THEN COALESCE(access, '[]') ELSE access END WHERE name = ? AND (? = 'admin' "
+    "OR role != 'admin' OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
 )
+# versioniert: Ein geänderter Trigger braucht einen neuen Namen, sonst bleibt der alte bestehen
+SQL_ACCESS_DEFAULT = (
+    "CREATE TRIGGER IF NOT EXISTS account_access_default_v1 AFTER INSERT ON account "
+    "WHEN NEW.access IS NULL AND NEW.role = 'user' BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+)
+SQL_ACCESS_DEMOTE = (
+    "CREATE TRIGGER IF NOT EXISTS account_access_demote_v1 AFTER UPDATE OF role ON account "
+    "WHEN NEW.role = 'user' AND OLD.role != 'user' AND NEW.access IS NULL BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+)
+SQL_SET_ACCESS = "UPDATE account SET access = ?, flags = ? WHERE name = ?"
 SQL_DELETE_ACCOUNT = (
     "DELETE FROM account WHERE name = ? AND (role != 'admin' "
     "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
@@ -163,6 +180,17 @@ def _discard_database(path):
     for suffix in ("", "-wal", "-shm", "-journal"):
         with contextlib.suppress(FileNotFoundError):
             os.remove(path + suffix)
+
+
+def _account_of(row):
+    """Konto aus einer Zeile (Name, Rolle, Passwort-Hash, Freigaben, Schalter)."""
+    return {
+        "name": row[0],
+        "role": row[1],
+        "pw": row[2],
+        "access": load_access(row[3]),
+        "flags": load_flags(row[4]),
+    }
 
 
 class Store:
@@ -228,6 +256,9 @@ class Store:
                     self._db.execute(
                         f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
                     )  # NOSONAR S2077: feste Liste
+        with self._lock, self._db:
+            self._db.execute(SQL_ACCESS_DEFAULT)
+            self._db.execute(SQL_ACCESS_DEMOTE)
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -269,11 +300,24 @@ class Store:
         return [{"name": n, "role": r, "created": c} for n, r, c in rows]
 
     def account(self, name):
-        row = self._one("SELECT name, role, pw FROM account WHERE name = ?", (name,))
-        return {"name": row[0], "role": row[1], "pw": row[2]} if row else None
+        row = self._one(
+            "SELECT name, role, pw, access, flags FROM account WHERE name = ?", (name,)
+        )
+        return _account_of(row) if row else None
 
-    def add_account(self, name, role, pw, created):
-        self._write(INSERT_ACCOUNT, (name, role, pw, created))
+    def add_account(self, name, role, pw, created, access=None, flags=None):
+        """Konto anlegen; `access` sind die freigegebenen Kreise (None = alle).
+
+        Ein Benutzer ohne Liste bekommt durch einen Trigger „nichts sichtbar“ ([]).
+        """
+        self._write(
+            INSERT_ACCOUNT,
+            (name, role, pw, created, dump_access(access), dump_flags(flags or {})),
+        )
+
+    def set_account_access(self, name, access, flags):
+        """Freigaben eines Kontos speichern (Liste oder None, Schalter als Objekt)."""
+        self._write(SQL_SET_ACCESS, (dump_access(access), dump_flags(flags), name))
 
     def create_first_admin(self, account, setting, session):
         """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
@@ -295,7 +339,7 @@ class Store:
 
     def set_account_role(self, name, role):
         """→ False, wenn nichts geändert wurde: kein solches Konto oder letzter Administrator."""
-        return self._write(SQL_SET_ROLE, (role, name, role, name)).rowcount == 1
+        return self._write(SQL_SET_ROLE, (role, role, name, role, name)).rowcount == 1
 
     def set_password(self, name, pw, role=None, keep="", expected=None):
         """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.

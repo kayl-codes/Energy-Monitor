@@ -452,6 +452,11 @@ EN = {
     "HA hat den Token abgelehnt": "HA rejected the token",
     "HA-Statistik: {}": "HA statistics: {}",
     "falsches Geheimnis": "wrong secret",
+    "Zugriff muss eine Liste von Kreisen sein": "Access must be a list of circuits",
+    "Kreis-Schlüssel müssen Text sein": "Circuit keys must be text",
+    "Unbekannter Kreis: {}": "Unknown circuit: {}",
+    "Freigaben müssen ein Objekt sein": "Permissions must be an object",
+    "Freigaben sind wahr oder falsch": "Permissions are true or false",
 }
 
 MONTHS = (
