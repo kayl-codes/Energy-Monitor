@@ -271,6 +271,15 @@ class ForgiveAttempt(Installation):
         self.assertEqual(self.stored()["pending"], {"attempts": 1, "x": 1})
         self.assertEqual(self.stored()["current"], "0.9.2")
 
+    def test_unwritable_state_keeps_the_attempt_and_says_so(self):
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 2})
+        with (
+            mock.patch("run.write_state", return_value=False),
+            self.assertLogs("starter", "WARNING"),
+        ):
+            run.forgive_attempt(self.root)
+        self.assertEqual(self.stored()["pending"], {"attempts": 2})
+
     def test_leaves_a_confirmed_or_uncounted_state_alone(self):
         self.state(current="0.9.2", previous="0.9.1")
         before = self.stored()
@@ -630,9 +639,15 @@ class Running(Installation):
         self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 0})
         self.seen = []
 
-    def go(self, codes, step, *args):
-        """Ergebnis von `run`; `self.seen` hält den Zähler bei jedem Start."""
+    def go(self, codes, step, *args, signaled=False):
+        """Ergebnis von `run`; `self.seen` hält den Zähler bei jedem Start.
+
+        `signaled`: Das Stopp-Signal erreicht den Starter erst nach dem Ende der Fassung.
+        """
         supervisor = run.Supervisor(self.root, list(args))
+        sleeps = mock.Mock(
+            side_effect=lambda _s: signaled and supervisor.on_signal(signal.SIGTERM)
+        )
         codes = list(codes)
 
         def launch(name):
@@ -643,7 +658,7 @@ class Running(Installation):
         with (
             mock.patch.object(supervisor, "launch", side_effect=launch),
             mock.patch("run.time.monotonic", side_effect=lambda: next(clock)),
-            mock.patch("run.time.sleep"),
+            mock.patch("run.time.sleep", sleeps),
             mock.patch.object(run.LOG, "error"),
         ):
             return supervisor.run()
@@ -651,6 +666,11 @@ class Running(Installation):
     def test_deliberate_restart_after_a_healthy_run_is_not_an_attempt(self):
         self.assertEqual(self.go([75, 0], 50), 0)
         self.assertEqual(self.seen, [1, 1])
+
+    def test_endless_self_restarts_are_counted_after_the_limit(self):
+        codes = [75] * (run.MAX_FORGIVEN_RESTARTS + 1) + [0]
+        self.assertEqual(self.go(codes, 50), 0)
+        self.assertEqual(self.seen, [1] * (run.MAX_FORGIVEN_RESTARTS + 1) + [2])
 
     def test_quick_restarts_stay_counted(self):
         self.assertEqual(self.go([75, 0], 1), 0)
@@ -661,12 +681,23 @@ class Running(Installation):
         self.assertEqual(self.seen, [1, 2])
 
     def test_a_stop_after_a_healthy_run_is_not_an_attempt(self):
-        self.assertEqual(self.go([-signal.SIGTERM], 50), 0)
+        self.assertEqual(self.go([-signal.SIGTERM], 50, signaled=True), 0)
         self.assertEqual(self.stored()["pending"]["attempts"], 0)
 
     def test_a_stop_signal_that_beat_the_starter_is_a_clean_end(self):
-        self.assertEqual(self.go([-signal.SIGTERM], 1), 0)
+        self.assertEqual(self.go([-signal.SIGTERM], 1, signaled=True), 0)
         self.assertEqual(len(self.seen), 1)
+        self.assertEqual(
+            self.stored()["pending"]["attempts"], 0
+        )  # auch nach kurzem Lauf
+
+    def test_a_version_ended_by_someone_else_is_not_a_stop(self):
+        self.state(current="0.9.1")
+        self.assertEqual(self.go([-signal.SIGTERM], 50), 128 + 15)
+
+    def test_someone_elses_signal_is_no_healthy_end_under_trial(self):
+        self.assertEqual(self.go([-signal.SIGTERM, 0], 50), 0)
+        self.assertEqual(self.seen, [1, 2])
 
     def test_a_command_killed_by_a_signal_returns_128_plus_signal(self):
         self.assertEqual(self.go([-signal.SIGTERM], 1, "--import-ha"), 128 + 15)

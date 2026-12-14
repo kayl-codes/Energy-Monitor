@@ -74,11 +74,15 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
 - Stürzt eine Fassung unter Bewährung ab, startet der Starter sie selbst nach 5 s erneut, bis der
   Zähler zurückschaltet. So hängt der Rückfall nicht an systemd (Windows hat keinen Dienst).
 - Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
-- Gezählt wird jeder Start unter Bewährung. Lief die Fassung danach mindestens 30 s und endete
-  gewollt (Neustart mit Code 75 bis 79 oder Stopp-Signal, auch wenn systemd das Signal vor dem
-  Starter an die Fassung schickt), nimmt der Starter den Versuch zurück: Zwei Neustarts durch den
-  mDNS-Wächter oder ein Reboot in den drei Minuten bis zur Bestätigung sperren so keine gesunde
-  Fassung. Ein Neustart nach weniger als 30 s bleibt gezählt und wartet 5 s.
+- Gezählt wird jeder Start unter Bewährung. Der Starter nimmt den Versuch zurück, wenn er selbst
+  ein Stopp-Signal bekam (Reboot, `systemctl restart`; auch nach wenigen Sekunden) oder wenn die
+  Fassung nach mindestens 30 s mit Code 75 bis 79 neu startete, höchstens dreimal je Lauf des
+  Starters. So sperren zwei Neustarts durch den mDNS-Wächter in den drei Minuten bis zur
+  Bestätigung keine gesunde Fassung, eine Fassung, die sich ständig selbst neu startet, wird aber
+  zurückgeschaltet. Ein Neustart nach weniger als 30 s bleibt gezählt und wartet 5 s.
+- Endet die Fassung durch SIGTERM oder SIGINT, bevor das Signal den Starter erreicht (systemd
+  schickt es an beide), wartet er bis zu 2 s darauf. Kommt keines, hat jemand anders die Fassung
+  beendet: Das gilt als Absturz, der Starter endet mit 128 plus Signal, und systemd startet neu.
 - Eine `state.json`, die kein JSON oder kein Objekt ist, wird als `state.json.corrupt` beiseitegelegt
   (Spur für die Fehlersuche) und gilt dann als fehlend. `failed` ist damit verloren: Der Starter
   nimmt die höchste vollständige Fassung.

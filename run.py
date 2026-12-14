@@ -38,8 +38,14 @@ STOP_GRACE_S = 10
 # Lief eine Fassung so lange, war ein Neustart oder Stopp gewollt und kein Fehlstart. Kürzer:
 # vor dem Neustart warten, sonst drehte eine Fassung, die gleich wieder neu startet, im Kreis.
 HEALTHY_RUN_S = 30
-# Beenden durch das Stopp-Signal selbst (systemd schickt es auch an die Fassung, oft vor dem Starter)
+# Beendet das Stopp-Signal die Fassung, kann es den Starter noch nicht erreicht haben (systemd
+# schickt es an beide). Er wartet kurz darauf: Kommt keines, hat jemand anders die Fassung beendet.
 STOP_CODES = frozenset({-signal.SIGTERM, -signal.SIGINT})
+SIGNAL_WAIT_S = 2
+# So viele gewollte Neustarts je Lauf des Starters nimmt er unter Bewährung zurück (der mDNS-Wächter
+# startet höchstens dreimal neu). Danach zählen sie: Eine Fassung, die sich ständig selbst neu
+# startet und nie bestätigt wird, soll zurückgeschaltet werden.
+MAX_FORGIVEN_RESTARTS = 3
 VERSION_PATTERN = re.compile(r"v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-rc\.?(\d{0,5}))?")
 
 
@@ -164,7 +170,9 @@ def forgive_attempt(root):
     state = read_state(root)
     pending = state.get("pending")
     if attempts := attempts_of(pending):
-        write_state(root, {**state, "pending": {**pending, "attempts": attempts - 1}})
+        taken_back = {**state, "pending": {**pending, "attempts": attempts - 1}}
+        if not write_state(root, taken_back):
+            LOG.warning("Der Versuch bleibt gezählt (state.json nicht schreibbar)")
 
 
 def next_release(root):
@@ -267,6 +275,7 @@ class Supervisor:
         self.stop_signal = None
         self.stopped_at = 0.0
         self.terminated = False
+        self.forgiven = 0
 
     def on_signal(self, signum, _frame=None):
         # das erste Signal gibt die Zeit vor; ein späteres SIGINT nimmt dem SIGTERM nichts weg
@@ -352,11 +361,16 @@ class Supervisor:
             self.env.pop(RESTARTS_ENV, None)
         return True
 
-    def stopping(self, code=0):
-        """Gewolltes Ende: Stopp-Signal oder Beenden durch eines. Ein Befehl behält seinen Code."""
-        if self.command:
-            return False
-        return self.stop_signal is not None or code in STOP_CODES
+    def stopping(self):
+        """Gewolltes Ende durch ein Stopp-Signal. Ein Befehl behält seinen Code."""
+        return self.stop_signal is not None and not self.command
+
+    def await_signal(self):
+        """Gibt einem Stopp-Signal, das die Fassung vor dem Starter traf, Zeit anzukommen."""
+        for _ in range(int(SIGNAL_WAIT_S / POLL_S)):
+            if self.stop_signal is not None:
+                return
+            time.sleep(POLL_S)
 
     def run(self):
         while not self.stopping():
@@ -367,17 +381,29 @@ class Supervisor:
             started = time.monotonic()
             code = self.launch(name)
             ran = time.monotonic() - started
-            if on_trial and ran >= HEALTHY_RUN_S and self.deliberate(code):
+            if code in STOP_CODES:
+                self.await_signal()
+            if on_trial and self.forgivable(code, ran):
                 forgive_attempt(self.root)
-            if self.stopping(code):
+            if self.stopping():
                 break
             if not self.start_again(name, on_trial, code, ran):
                 return 128 - code if code < 0 else code
         return 0  # gewolltes Ende: systemd soll nicht neu starten
 
-    def deliberate(self, code):
-        """Hat sich die Fassung gewollt beendet (Stopp oder Neustart) und nicht abgestürzt?"""
-        return self.stopping(code) or 0 <= code - RESTART_CODE <= MAX_CARRIED_RESTARTS
+    def forgivable(self, code, ran):
+        """Soll der Start unter Bewährung nicht als Fehlversuch zählen?
+
+        Ein Stopp-Signal des Starters selbst nie als Fehler. Ein Neustart auf Wunsch der Fassung
+        nur nach einem gesunden Lauf und höchstens `MAX_FORGIVEN_RESTARTS`-mal.
+        """
+        if self.stopping():
+            return True
+        restart = 0 <= code - RESTART_CODE <= MAX_CARRIED_RESTARTS
+        if restart and ran >= HEALTHY_RUN_S and self.forgiven < MAX_FORGIVEN_RESTARTS:
+            self.forgiven += 1
+            return True
+        return False
 
     def start_again(self, name, on_trial, code, ran):
         """Neustart auf Wunsch der Fassung, oder ein neuer Versuch unter Bewährung."""
