@@ -42,6 +42,7 @@ class ScopeTest(unittest.TestCase):
         scope = scope_for({"role": "user", "flags": {}}, CIRCUITS, GROUPS)
         self.assertIsNotNone(scope)
         self.assertEqual(scope["allowed"], set())
+        self.assertEqual(scope["groups"], set())
 
     def test_user_with_empty_list_sees_nothing(self):
         # so speichern die Trigger neue und herabgestufte Benutzer
@@ -199,11 +200,13 @@ class DefaultAccessTest(unittest.TestCase):
     def test_demotion_clears_a_stored_list(self):
         # eine Liste aus der Zeit als Administrator greift nach der Herabstufung nicht weiter
         self.assertTrue(self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS))
+        self.assertEqual(self.store.account("Chef2")["access"], ["c1"])
         self.assertTrue(self.store.set_account_role("Chef2", "user"))
         self.assertEqual(self.store.account("Chef2")["access"], [])
 
     def test_demotion_through_set_password_clears_list(self):
         self.assertTrue(self.store.set_account_access("Chef2", ["c1"], DEFAULT_FLAGS))
+        self.assertEqual(self.store.account("Chef2")["access"], ["c1"])
         self.store.set_password("Chef2", "neu", role="user")
         self.assertEqual(self.store.account("Chef2")["access"], [])
 
@@ -289,6 +292,7 @@ class DefaultAccessTest(unittest.TestCase):
             {"totals": False, "alarms": True, "export": False},
         )
         self.store.set_account_access("Gast", ["c1"], {"export": True})
+        self.assertEqual(self.store.account("Gast")["access"], ["c1"])
         self.assertEqual(
             self.store.account("Gast")["flags"], dict(DEFAULT_FLAGS, export=True)
         )

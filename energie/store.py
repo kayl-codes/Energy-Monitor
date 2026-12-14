@@ -261,9 +261,14 @@ class Store:
                     r[1] for r in self._db.execute(f"PRAGMA table_info({table})")
                 }  # NOSONAR S2077: feste Liste
                 if column not in names:
-                    self._db.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
-                    )  # NOSONAR S2077: feste Liste
+                    try:
+                        self._db.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
+                        )  # NOSONAR S2077: feste Liste
+                    except sqlite3.OperationalError as error:
+                        # ein zweiter Prozess hat die Spalte zwischen Prüfung und Änderung ergänzt
+                        if "duplicate column" not in str(error):
+                            raise
         with self._lock, self._db:
             self._db.execute(SQL_ACCESS_DEFAULT)
             self._db.execute(SQL_DROP_DEMOTE_V1)
