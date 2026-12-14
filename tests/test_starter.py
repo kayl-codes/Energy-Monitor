@@ -35,6 +35,9 @@ code = codes.pop(0) if codes else "0"
 with open(plan, "w", encoding="utf-8") as fh:
     fh.write(" ".join(codes))
 if code == "wait":
+    import signal
+    if hasattr(signal, "SIGBREAK"):  # Strg+Pause trifft die ganze Prozessgruppe: nur der Starter darf beenden
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     time.sleep(60)
 sys.exit(int(code))
 """
@@ -128,9 +131,14 @@ class ReadState(Installation):
         self.assertEqual(self.stored(), {"current": "0.9.1"})
 
     def test_a_write_syncs_the_folder_entry(self):
-        with mock.patch("run.sync_directory") as synced:
+        seen = []
+        # gesichert wird erst, wenn die neue Datei an ihrem Platz liegt
+        with mock.patch(
+            "run.sync_directory", side_effect=lambda root: seen.append(self.stored())
+        ) as synced:
             self.assertTrue(run.write_state(self.root, {"current": "0.9.2"}))
         synced.assert_called_once_with(self.root)
+        self.assertEqual(seen, [{"current": "0.9.2"}])
 
     def test_the_folder_is_synced_on_posix(self):
         calls = []
@@ -562,14 +570,21 @@ class Processes(Installation):
         self.addCleanup(process.kill)
         self.wait_for_start(process)
         self.addCleanup(kill_quietly, self.starts()[0]["pid"])
+        sent = time.monotonic()
         send(process)
         code = process.wait(40)
+        self.stopped_in = time.monotonic() - sent
         self.assert_gone(self.starts()[0]["pid"])
         return code
+
+    def assert_stopped_by_forwarding(self):
+        """Hart beendet der Starter erst nach 2 x STOP_GRACE_S: schneller heißt weitergereicht."""
+        self.assertLess(self.stopped_in, 2 * run.STOP_GRACE_S - 5)
 
     @unittest.skipIf(os.name == "nt", "Signale nur unter POSIX")
     def test_stop_is_passed_on_and_ends_cleanly(self):
         self.assertEqual(self.stop(lambda p: p.send_signal(signal.SIGTERM)), 0)
+        self.assert_stopped_by_forwarding()
 
     @unittest.skipUnless(os.name == "nt", "Strg+Pause gibt es nur unter Windows")
     def test_ctrl_break_ends_starter_and_version(self):
@@ -578,6 +593,7 @@ class Processes(Installation):
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
         self.assertEqual(code, 0)
+        self.assert_stopped_by_forwarding()
 
     @unittest.skipUnless(os.name == "nt", "Job-Objekt nur unter Windows")
     def test_killed_starter_takes_the_version_with_it(self):
@@ -680,6 +696,8 @@ class Decisions(unittest.TestCase):
             ["--reset-password", "Anna"],
             ["--reset-password=Anna"],
             ["--reset", "Anna"],  # argparse erlaubt die Kürzung
+            ["--r", "Anna"],
+            ["--i"],
             ["--import"],
             ["--help"],
             ["-h"],
