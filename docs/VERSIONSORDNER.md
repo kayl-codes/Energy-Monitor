@@ -1,6 +1,6 @@
 # Entwurf: Versionsordner statt Dateitausch
 
-Stand: 12.12.2026. Entwurf, noch nicht umgesetzt. Der offene Punkt steht in
+Stand: 12.12.2026. Entwurf; umgesetzt sind die Schritte 2 und 3 der Aufteilung unten. Der offene Punkt steht in
 [BACKLOG.md](BACKLOG.md) (Punkt 21), die Entscheidung in [ROADMAP.md](ROADMAP.md).
 
 ## Ziel
@@ -68,6 +68,49 @@ Genau das beseitigt EM-066: Es gibt keinen Zeitpunkt, zu dem die neue Fassung ak
 
 Die Rückfalllogik liegt damit im stabilen Starter und nicht in der Fassung, die womöglich gar nicht
 startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Syntaxfehler dort nicht.
+
+**Im Starter außerdem festgelegt (Schritt 3):**
+
+- Stürzt eine Fassung unter Bewährung ab, startet der Starter sie selbst nach 5 s erneut, bis der
+  Zähler zurückschaltet. So hängt der Rückfall nicht an systemd (Windows hat keinen Dienst).
+- Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
+- Gezählt wird jeder Start unter Bewährung. Der Starter nimmt den Versuch zurück, wenn er selbst
+  ein Stopp-Signal bekam (Reboot, `systemctl restart`; auch nach wenigen Sekunden) oder wenn die
+  Fassung nach mindestens 30 s mit Code 75 bis 79 neu startete, höchstens dreimal je Lauf des
+  Starters. So sperren zwei Neustarts durch den mDNS-Wächter in den drei Minuten bis zur
+  Bestätigung keine gesunde Fassung, eine Fassung, die sich ständig selbst neu startet, wird aber
+  zurückgeschaltet. Ein Neustart nach weniger als 30 s bleibt gezählt und wartet 5 s.
+- `pending: null` gilt wie ein fehlender Eintrag als bestätigt: Die Bestätigung (Schritt 4) darf
+  den Eintrag löschen oder auf `null` setzen.
+- Endet die Fassung durch SIGTERM oder SIGINT (oder unter Bewährung mit Code 0, so beendet Strg+C
+  die App), bevor das Signal den Starter erreicht (systemd
+  schickt es an beide), wartet er bis zu 2 s darauf. Kommt keines, hat jemand anders die Fassung
+  beendet: Das gilt als Absturz. Unter Bewährung zählt der Versuch, und der Starter startet nach
+  5 s neu (nach zwei Versuchen folgt der Rückfall); sonst endet er mit 128 plus Signal, und
+  systemd startet neu. Endet die Fassung unter Bewährung von selbst mit Code 0, endet der Starter
+  mit 0, der Versuch bleibt gezählt und es folgt kein Neustart: Eine saubere Beendigung ist
+  gewollt, auch wenn niemand ein Signal geschickt hat.
+- Eine `state.json`, die kein JSON oder kein Objekt ist, wird als `state.json.corrupt` beiseitegelegt
+  (Spur für die Fehlersuche) und gilt dann als fehlend. `failed` ist damit verloren: Der Starter
+  nimmt die höchste vollständige Fassung.
+- Code 75 heißt „neu starten“, 76 bis 79 zusätzlich „mit so vielen mDNS-Selbstneustarts bisher“:
+  Der Zähler stand in der Umgebung des beendeten Prozesses und ginge sonst verloren.
+- Die Fassung bekommt `ENERGIE_STARTER` (Installationsordner) und `ENERGIE_VERSION` (ihr
+  Ordnername). Die Bestätigung (Schritt 4) darf `pending` nur löschen, wenn `ENERGIE_VERSION`
+  gleich `current` ist, sonst bestätigte die alte Fassung die neue.
+- Befehle (`--reset-password`, `--import-ha`, `--help`, auch gekürzt wie `--reset`) laufen einmal,
+  ohne zu zählen. Andere Optionen (`--since`, `--ha-db`) starten den Server und zählen wie ein
+  Start ohne Argumente.
+- `state.json` wird mit `fsync` auf die Datei und (unter Linux) auf den Ordner geschrieben, damit
+  der Zähler einen Stromausfall überlebt. Gibt es einen Ordner `releases/`, aber keine vollständige Fassung darin,
+  startet der Starter das `app.py` neben sich und meldet das als Fehler.
+- Unter Windows endet die Fassung mit, wenn der Starter hart beendet wird (Job-Objekt).
+  `ENERGIE_PIDFILE` nennt den Starter; lässt sich die Datei nicht schreiben, startet nichts.
+- Unter Windows bedeutet „weiterreichen“: Strg+C erreicht die Fassung von der Konsole selbst, sie
+  hat dann 10 s zum Beenden. Beenden und Strg+Pause gehen als `terminate()` weiter, das ist dort
+  hart (`TerminateProcess`). SQLite im WAL-Betrieb übersteht das; ein sauberes Herunterfahren
+  bräuchte einen Signalbehandler in `app.py` und eine eigene Prozessgruppe, die Strg+C von der
+  Fassung abschnitte.
 
 **Bestätigung:** Antwortet die neue Fassung 3 Minuten nach dem Start auf `/api/health`
 (`UpdateWatcher`, wie heute), löscht die Anwendung `pending` aus `state.json`. Antwortet sie nicht,
@@ -144,7 +187,17 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
 
 ## Zu klären bei der Umsetzung
 
-- Exit-Code 75 für „neu starten“ gegen die heutige Selbstneustart-Funktion (`respawn`) in `app.py`:
-  Mit dem Starter als Elternprozess wird `respawn` überflüssig.
+- `respawn` in `app.py` endet unter dem Starter nur noch mit dem Code. Der eigene Neustart bleibt
+  für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
 - Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
+- Eine Fassung, die vor dem Start des Servers hängt, bestätigt sich nie und wird nie
+  zurückgeschaltet, denn der `UpdateWatcher` läuft erst nach dem Start. Schritt 4 braucht eine Frist
+  im Starter: Ist `pending` nach so langer Zeit noch gesetzt, beendet er die Fassung und zählt das
+  als Fehlversuch.
+- `startup_guard` und `UpdateWatcher` im `app.py` einer Fassung kennen den Starter nicht: Sie
+  zählen und tauschen im Ordner der Fassung (`releases/<version>/.update`). Mit Schritt 4 müssen
+  sie durch den Zähler in `state.json` ersetzt werden; bis dahin legt nichts `releases/` an.
+- `run.py` selbst liegt im Hauptordner, und der alte Updater tauscht ihn wie `app.py`, wenn das
+  Release eine Fassung davon enthält. Das ist der Weg, auf dem er auf bestehende Installationen
+  kommt; Schritt 4 nimmt ihn aus dem Tausch heraus (atomares Ersetzen).

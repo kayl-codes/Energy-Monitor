@@ -27,7 +27,12 @@ from energie.collector import Collector
 from energie.config import DEFAULTS, check_channel_keys, load_config
 from energie.connectors import ConnectorManager
 from energie.ha_import import open_statistics, run_import
-from energie.mdns import DEFAULT_HOSTNAME, MdnsResponder, MdnsWatchdog
+from energie.mdns import (
+    DEFAULT_HOSTNAME,
+    MdnsResponder,
+    MdnsWatchdog,
+    carried_restarts,
+)
 from energie.notify import Notifier
 from energie.reports import ReportScheduler
 from energie.server import App, make_handler
@@ -41,6 +46,10 @@ LOG = logging.getLogger("energie")
 CONFIG_ENV = "ENERGIE_CONFIG"
 CONFIG_NAME = "config.json"
 HOME_ENV = "ENERGIE_HOME"  # Datenordner, wenn Programm und Daten getrennt liegen
+# Absprache mit dem Starter; run.py hat dieselben Werte und importiert nichts von hier
+STARTER_ENV = "ENERGIE_STARTER"
+RESTART_CODE = 75
+MAX_CARRIED_RESTARTS = 4
 
 
 def data_dir():
@@ -193,6 +202,12 @@ def write_pidfile():
 
 def respawn():
     """Das Programm mit denselben Argumenten neu starten (beendet diesen Prozess)."""
+    if os.environ.get(STARTER_ENV):
+        # der Starter (run.py) wartet auf diesen Prozess; der mDNS-Zähler geht im Code mit,
+        # die Umgebung dieses Prozesses erreicht die nächste Fassung nicht
+        code = RESTART_CODE + min(carried_restarts(), MAX_CARRIED_RESTARTS)
+        logging.shutdown()
+        os._exit(code)
     args = [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
     if os.name == "nt":  # execv würde dort nur einen neuen Prozess starten
         subprocess.Popen(args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang

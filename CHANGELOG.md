@@ -18,6 +18,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   Konfiguration, während die bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine
   fehlende Datei zeigt. Vorbereitung für die Versionsordner
   (`docs/VERSIONSORDNER.md`).
+- Starter `run.py` mit `state.json`: startet die aktive Fassung aus `releases/<version>/`, schaltet
+  auf die vorherige zurück, wenn eine unbestätigte Fassung zweimal nicht stabil startet, und reicht
+  Strg+C und Beenden weiter. Ohne Versionsordner startet er wie bisher das `app.py` daneben. Noch
+  legt kein Update Versionsordner an, und `energie.service` startet weiter `app.py`.
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach

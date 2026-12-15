@@ -4,6 +4,9 @@ config.json
 *.db
 *.db-journal
 .update/
+releases/
+state.json
+state.json.tmp
 venv/
 .venv/
 __pycache__/
