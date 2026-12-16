@@ -1,11 +1,9 @@
-import contextlib
 import functools
 import io
 import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -18,11 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import run
 from energie import updater
 from energie.server import App, make_handler
 from energie.updater import (
-    FAILED_FILE,
-    MARKER_FILE,
     STATE_DIR,
     InstallError,
     InternalUpdateError,
@@ -32,14 +29,13 @@ from energie.updater import (
     extract,
     install,
     pick_release,
-    read_json,
-    startup_guard,
     validate,
     version_key,
-    write_json,
 )
 
 NEW_TAG = "v0.9.1"
+OLD = "0.9.0"
+NEW = "0.9.1"
 
 
 def release(tag, prerelease=False, draft=False):
@@ -91,6 +87,10 @@ class VersionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 clean_repo(bad)
 
+    def test_a_blocked_version_is_skipped_with_and_without_the_v(self):
+        rels = [release("v0.9.1"), release("0.9.2")]
+        self.assertIsNone(pick_release(rels, "0.9.0", False, skip={"0.9.1", "v0.9.2"}))
+
 
 def make_archive(path, files, root="owner-repo-abc123"):
     with tarfile.open(path, "w:gz") as tar:
@@ -104,6 +104,7 @@ def make_archive(path, files, root="owner-repo-abc123"):
 def program(version, extra=None):
     files = {
         "app.py": "import energie.about\n",
+        "run.py": f"# Starter {version}\n",
         "energie/__init__.py": "",
         "energie/about.py": f'VERSION = "{version}"\n',
         "static/index.html": f"<p>{version}</p>",
@@ -112,17 +113,16 @@ def program(version, extra=None):
 
 
 class TempDirTest(unittest.TestCase):
+    """Installationsordner mit der laufenden Fassung 0.9.0 unter `releases/`."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        # Zustand im Speicher des Moduls darf nicht in den nächsten Test lecken
-        self.addCleanup(updater._UNRECORDED.clear)
-        self.app = os.path.join(self.tmp, "app")
-        os.makedirs(os.path.join(self.app, "data"))
-        self.put(self.app, program("0.9.0"))
-        self.put(
-            self.app, {"config.json": "{}", "data/energie.db": "DB", "old_only.py": "x"}
-        )
+        self.root = os.path.join(self.tmp, "app")
+        self.put(self.root, {"config.json": "{}", "data/energie.db": "DB"})
+        self.put(self.root, {"run.py": "# Starter alt\n"})
+        self.put(self.release(OLD), program(OLD))
+        self.write_state({"current": OLD, "previous": None})
 
     @staticmethod
     def put(base, files):
@@ -132,9 +132,21 @@ class TempDirTest(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
 
+    def release(self, name):
+        return os.path.join(self.root, "releases", name)
+
     def read(self, rel):
-        with open(os.path.join(self.app, *rel.split("/")), encoding="utf-8") as fh:
+        with open(os.path.join(self.root, *rel.split("/")), encoding="utf-8") as fh:
             return fh.read()
+
+    def write_state(self, state):
+        self.put(self.root, {"state.json": json.dumps(state)})
+
+    def state(self):
+        return json.loads(self.read("state.json"))
+
+    def current(self):
+        return self.state()["current"]
 
     def archive(self, files, root="owner-repo-abc123"):
         path = os.path.join(self.tmp, "release.tar.gz")
@@ -157,46 +169,7 @@ class RecordingLock:
         self.held = False
 
 
-class InstallTest(TempDirTest):
-    def test_install_swaps_program_and_keeps_data_and_config(self):
-        install(self.archive(program(NEW_TAG.lstrip("v"))), self.app, NEW_TAG)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assertEqual(self.read("data/energie.db"), "DB")
-        self.assertEqual(self.read("config.json"), "{}")
-        # kein Programmname und nicht im Release: bleibt liegen (siehe PROGRAM_NAMES)
-        self.assertEqual(self.read("old_only.py"), "x")
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
-        self.assertFalse(
-            [
-                n
-                for n in os.listdir(os.path.join(self.app, STATE_DIR))
-                if n.startswith("new-")
-            ]
-        )
-
-    def test_version_must_match_tag(self):
-        with self.assertRaises(InstallError) as ctx:
-            install(self.archive(program("0.9.5")), self.app, NEW_TAG)
-        self.assertIn("passt nicht", str(ctx.exception))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-
-    def test_syntax_error_is_rejected_before_swap(self):
-        files = program("0.9.1", {"energie/broken.py": "def (:\n"})
-        with self.assertRaises(InstallError):
-            install(self.archive(files), self.app, NEW_TAG)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-
-    def test_import_error_is_rejected_before_swap(self):
-        files = program("0.9.1", {"app.py": "import gibt_es_nicht\n"})
-        with self.assertRaises(InstallError) as ctx:
-            install(self.archive(files), self.app, NEW_TAG)
-        self.assertIn("Importtest", str(ctx.exception))
-
-    def test_archive_without_program_is_rejected(self):
-        with self.assertRaises(InstallError):
-            install(self.archive({"README.md": "x"}), self.app, NEW_TAG)
-
+class ArchiveTest(TempDirTest):
     def test_path_traversal_and_links_are_rejected(self):
         for name in ("../evil.py", "/abs.py"):
             path = os.path.join(self.tmp, "bad.tar.gz")
@@ -216,36 +189,78 @@ class InstallTest(TempDirTest):
         with open(path, "wb") as fh:
             fh.write(b"kein archiv")
         with self.assertRaises(InstallError):
-            install(path, self.app, NEW_TAG)
+            install(path, self.root, NEW_TAG, OLD)
 
-    def test_dotfiles_of_the_release_are_not_installed(self):
-        files = program("0.9.1", {".github/workflows/ci.yml": "x", ".gitignore": "x"})
-        install(self.archive(files), self.app, NEW_TAG)
-        self.assertFalse(os.path.exists(os.path.join(self.app, ".github")))
-        self.assertFalse(os.path.exists(os.path.join(self.app, ".gitignore")))
+    def test_validate_returns_without_pycache_left(self):
+        tree = os.path.join(self.tmp, "tree")
+        self.put(tree, program(NEW))
+        validate(tree, NEW_TAG)
+        left = [d for _r, dirs, _f in os.walk(tree) for d in dirs if d == "__pycache__"]
+        self.assertEqual(left, [])
 
-    def test_failed_swap_restores_everything(self):
-        real_move = updater._move
-        calls = []
 
-        def flaky(src, dst):
-            calls.append(src)
-            if len(calls) == 4:  # mitten im Einspielen
-                raise OSError("gesperrt")
-            return real_move(src, dst)
+class InstallTest(TempDirTest):
+    def install(self, files=None, tag=NEW_TAG, **kwargs):
+        archive = self.archive(files or program(tag.lstrip("v")))
+        return install(archive, self.root, tag, OLD, **kwargs)
 
-        with (
-            mock.patch("energie.updater._move", flaky),
-            self.assertRaises(InstallError),
-        ):
-            install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
+    def assert_untouched(self):
+        self.assertEqual(self.state(), {"current": OLD, "previous": None})
+        self.assertFalse(os.path.exists(self.release(NEW)))
+
+    def test_release_is_placed_and_state_switches_to_it_on_probation(self):
+        self.assertTrue(self.install())
+        state = self.state()
+        self.assertEqual(
+            (state["current"], state["previous"], state["pending"]),
+            (NEW, OLD, {"attempts": 0}),
+        )
+        self.assertIn(NEW, self.read(f"releases/{NEW}/energie/about.py"))
+        # die laufende Fassung und die Daten bleiben unberührt
+        self.assertIn(OLD, self.read(f"releases/{OLD}/energie/about.py"))
         self.assertEqual(self.read("data/energie.db"), "DB")
+        self.assertEqual(self.read("run.py"), "# Starter alt\n")
+        self.assertEqual(os.listdir(os.path.join(self.root, STATE_DIR)), [])
 
-    def test_lock_covers_the_cancel_check_and_the_swap_but_not_the_validation(self):
+    def test_hidden_top_level_entries_are_not_installed(self):
+        files = program(NEW, {".github/ci.yml": "x", ".gitignore": "x"})
+        self.install(files)
+        names = os.listdir(self.release(NEW))
+        self.assertEqual([n for n in names if n.startswith(".")], [])
+
+    def test_a_rest_of_an_earlier_attempt_is_replaced(self):
+        self.put(self.release(NEW), {"halb.txt": "x"})
+        self.install()
+        self.assertFalse(os.path.exists(os.path.join(self.release(NEW), "halb.txt")))
+        self.assertTrue(run.complete(self.root, NEW))
+
+    def test_the_block_of_this_version_is_lifted_and_others_stay(self):
+        failed = {NEW: "kaputt", "0.9.7": "auch"}
+        self.write_state({"current": OLD, "previous": None, "failed": failed})
+        self.install()
+        self.assertEqual(self.state()["failed"], {"0.9.7": "auch"})
+
+    def test_a_bad_release_changes_nothing(self):
+        cases = {
+            "passt nicht": program("0.9.5"),
+            "Syntaxfehler": program(NEW, {"energie/broken.py": "def (:\n"}),
+            "Importtest": program(NEW, {"app.py": "import gibt_es_nicht\n"}),
+            "kein Programm": {"README.md": "x"},
+            "run.py": {k: v for k, v in program(NEW).items() if k != "run.py"},
+        }
+        for text, files in cases.items():
+            with self.subTest(text), self.assertRaisesRegex(InstallError, text):
+                self.install(files)
+            self.assert_untouched()
+
+    def test_the_running_version_is_never_overwritten(self):
+        with self.assertRaises(UpdateError):
+            self.install(program(OLD), tag=f"v{OLD}")
+        self.assertIn(OLD, self.read(f"releases/{OLD}/energie/about.py"))
+
+    def test_lock_covers_the_cancel_check_and_the_switch_but_not_the_validation(self):
         lock, held = RecordingLock(), {}
-        real_validate, real_swap = updater.validate, updater.swap
+        real_validate, real_place = updater.validate, updater._place
 
         def validate_spy(*args):
             held["validate"] = lock.held
@@ -255,767 +270,54 @@ class InstallTest(TempDirTest):
             held["cancelled"] = lock.held
             return False
 
-        def swap_spy(*args):
-            held["swap"] = lock.held
-            real_swap(*args)
+        def place_spy(*args):
+            held["switch"] = lock.held
+            real_place(*args)
+
+        def backup():
+            held["backup"] = lock.held
 
         with (
             mock.patch("energie.updater.validate", validate_spy),
-            mock.patch("energie.updater.swap", swap_spy),
+            mock.patch("energie.updater._place", place_spy),
         ):
-            done = install(
-                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
-            )
+            done = self.install(cancelled=cancelled, lock=lock, before_switch=backup)
         self.assertTrue(done)
-        self.assertEqual(held, {"validate": False, "cancelled": True, "swap": True})
+        expected = {"validate": False, "backup": False, "cancelled": True}
+        self.assertEqual(held, {**expected, "switch": True})
         self.assertEqual((lock.taken, lock.held), (1, False))
-        self.assertIn("0.9.1", self.read("energie/about.py"))
 
     def test_cancelled_install_keeps_the_old_version_and_releases_the_lock(self):
-        lock, held = RecordingLock(), {}
-
-        def cancelled():
-            held["cancelled"] = lock.held
-            return True
-
-        with mock.patch("energie.updater.swap") as swap:
-            done = install(
-                self.archive(program("0.9.1")), self.app, NEW_TAG, cancelled, None, lock
-            )
-        self.assertFalse(done)
-        self.assertEqual((held, lock.taken, lock.held), ({"cancelled": True}, 1, False))
-        swap.assert_not_called()
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertFalse(os.path.exists(os.path.join(self.app, STATE_DIR, MARKER_FILE)))
-
-    def test_the_data_names_are_asked_under_the_lock_and_a_failure_releases_it(self):
-        lock, held = RecordingLock(), []
-
-        def keep():
-            held.append(lock.held)
-            return ("strom",)
-
-        self.put(self.app, {"strom": "EIGENE DB"})
-        install(
-            self.archive(program("0.9.1")), self.app, NEW_TAG, None, None, lock, keep
-        )
-        self.assertEqual((held, lock.taken, lock.held), ([True], 1, False))
-        self.assertEqual(self.read("strom"), "EIGENE DB")
-
-        def broken():
-            raise OSError("Store nicht lesbar")
-
-        archive = self.archive(program("0.9.2"))
-        with self.assertRaises(UpdateError):
-            install(archive, self.app, "v0.9.2", None, None, lock, broken)
-        self.assertEqual((lock.taken, lock.held), (2, False))
-
-    def test_lock_is_released_when_the_cancel_check_raises(self):
         lock = RecordingLock()
-
-        def cancelled():
-            raise RuntimeError("kaputt")
-
-        archive = self.archive(program("0.9.1"))
-        with self.assertRaises(RuntimeError):
-            install(archive, self.app, NEW_TAG, cancelled, None, lock)
+        self.assertFalse(self.install(cancelled=lambda: True, lock=lock))
         self.assertEqual((lock.taken, lock.held), (1, False))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assert_untouched()
 
-    def test_validate_returns_without_pycache_left(self):
-        tree = os.path.join(self.tmp, "tree")
-        self.put(tree, program("0.9.1"))
-        validate(tree, NEW_TAG)
-        left = [d for _r, dirs, _f in os.walk(tree) for d in dirs if d == "__pycache__"]
-        self.assertEqual(left, [])
+    def test_a_failed_backup_stops_before_the_switch(self):
+        def backup():
+            raise UpdateError("Platte voll")
 
+        with self.assertRaisesRegex(UpdateError, "Platte voll"):
+            self.install(before_switch=backup)
+        self.assert_untouched()
 
-DB_FILES = {
-    "energie.db": "DB",
-    "energie.db-wal": "WAL",
-    "energie.db-shm": "SHM",
-    "energie.db.alt": "ALT",
-    "backups/energie-1.db": "SICHERUNG",
-}
-
-
-class DataSafetyTest(TempDirTest):
-    """Die Standard-Datenbank liegt neben app.py, nicht unter data/ (Fehler in 0.9.1-rc1)."""
-
-    def setUp(self):
-        super().setUp()
-        self.put(self.app, DB_FILES)
-
-    def assert_data_untouched(self, files=DB_FILES):
-        for name, text in files.items():
-            self.assertEqual(self.read(name), text, name)
-
-    def test_database_next_to_the_program_survives_an_update(self):
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assert_data_untouched()
-        backup = os.path.join(self.app, STATE_DIR, "backup")
-        # Datenbank, Begleiter und Sicherungsordner wurden nie ins Backup verschoben
-        self.assertFalse(set(os.listdir(backup)) & {n.split("/")[0] for n in DB_FILES})
-
-    def test_database_survives_a_rollback(self):
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-        self.put(self.app, {"energie.db": "NEUER STAND"})  # läuft weiter und schreibt
-        for _ in range(3):
-            startup_guard(self.app)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assert_data_untouched({**DB_FILES, "energie.db": "NEUER STAND"})
-
-    def test_rollback_does_not_overwrite_a_database_created_since(self):
-        """Marke ohne `keep` (0.9.1-rc1): die Datenbank liegt im Backup, eine neue daneben."""
-        state = os.path.join(self.app, STATE_DIR)
-        backup = os.path.join(state, "backup")
-        os.makedirs(backup)
-        self.put(backup, {"energie.db": "ALT", "app.py": "ALTES PROGRAMM"})
-        self.put(self.app, {"energie.db": "NEU", "app.py": "NEUES PROGRAMM"})
-        write_json(
-            os.path.join(state, MARKER_FILE),
-            {"from": "0.9.0", "to": NEW_TAG, "attempts": 3},
-        )
-        self.assertTrue(startup_guard(self.app))
-        self.assertEqual(self.read("app.py"), "ALTES PROGRAMM")  # der Rückfall lief
-        self.assertEqual(self.read("energie.db"), "NEU")
-        self.assertEqual(self.read(f"{STATE_DIR}/backup/energie.db"), "ALT")
-
-    def test_names_are_kept_regardless_of_case_on_windows(self):
-        with mock.patch.object(updater.os.path, "normcase", str.lower):
-            self.assertTrue(updater._kept("Strom", {"strom"}))
-            self.assertFalse(updater._kept("Strom2", {"strom"}))
-            self.assertTrue(updater._kept("ENERGIE.DB", ()))  # auch die Muster
-            self.assertTrue(updater._kept("Backups", ()))
-
-    def test_configured_names_are_kept_and_remembered_for_the_rollback(self):
-        self.put(self.app, {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"})
-        keep = updater.protected_names(
-            self.app,
-            os.path.join(self.app, "strom"),
-            os.path.join(self.app, "meine", "sicherung"),
-        )
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG, keep=keep)
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual(set(marker["keep"]), keep)
-        self.assert_data_untouched(
-            {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
-        )
-        # ohne Konfiguration, nur mit der Marke: der dritte Start nimmt das Update zurück
-        self.assertEqual(
-            [startup_guard(self.app) for _ in range(3)], [False, False, True]
-        )
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assert_data_untouched(
-            {"strom": "EIGENE DB", "strom-wal": "W", "meine/x.txt": "X"}
-        )
-
-    def test_failed_swap_restores_without_touching_configured_data(self):
-        self.put(self.app, {"strom": "EIGENE DB"})
-        real_move = updater._move
-        calls = []
-
-        def failing_move(src, dst):
-            calls.append(src)
-            if len(calls) == 3:  # mitten im Tausch
-                raise OSError("Platte voll")
-            return real_move(src, dst)
-
-        archive = self.archive(program("0.9.1"))
-        keep = frozenset({"strom"})
+    def test_an_unreadable_state_stops_the_switch(self):
+        os.remove(os.path.join(self.root, "state.json"))
+        os.mkdir(os.path.join(self.root, "state.json"))  # lässt sich nicht öffnen
         with (
-            mock.patch("energie.updater._move", failing_move),
-            self.assertRaises(InstallError),
+            self.assertLogs("starter", "ERROR"),
+            self.assertRaisesRegex(UpdateError, "nicht lesbar"),
         ):
-            install(archive, self.app, NEW_TAG, keep=keep)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
-        self.assert_no_pending_update()
+            self.install()
+        self.assertFalse(os.path.exists(self.release(NEW)))
 
-    def test_failed_swap_while_the_new_files_move_in_restores_the_old_ones(self):
-        """Der Fehler kommt erst im zweiten Teil: Neues liegt schon halb im Programmordner."""
-        self.put(self.app, {"strom": "EIGENE DB"})
-        real_move = updater._move
-        failed = []
-
-        def failing_move(src, dst):
-            # `static` kommt als Letztes an die Reihe: app.py und energie sind dann schon neu
-            if not failed and dst == os.path.join(self.app, "static"):
-                failed.append(src)
-                raise OSError("Platte voll")
-            return real_move(src, dst)
-
-        new = program("0.9.1", {"app.py": "# neu\n", "energie/new_only.py": "x"})
-        archive = self.archive(new)
+    def test_a_state_that_cannot_be_written_is_an_error_without_a_switch(self):
         with (
-            mock.patch("energie.updater._move", failing_move),
-            self.assertRaises(InstallError),
+            mock.patch.object(run, "write_state", return_value=False),
+            self.assertRaisesRegex(UpdateError, "nicht schreiben"),
         ):
-            install(archive, self.app, NEW_TAG, keep={"strom"})
-        self.assertTrue(failed)
-        self.assertEqual(self.read("app.py"), "import energie.about\n")
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertFalse(
-            os.path.exists(os.path.join(self.app, "energie", "new_only.py"))
-        )
-        self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
-        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
-        self.assert_no_pending_update()
-
-    def assert_no_pending_update(self):
-        self.assertFalse(os.path.exists(os.path.join(self.app, STATE_DIR, MARKER_FILE)))
-
-    def test_damaged_keep_in_the_marker_deletes_nothing(self):
-        """Ein lückenhaft gelesener Schutz würde Daten unter eigenem Namen mitlöschen."""
-        state = os.path.join(self.app, STATE_DIR)
-        os.makedirs(os.path.join(state, "backup"))
-        self.put(os.path.join(state, "backup"), {"app.py": "ALT"})
-        self.put(self.app, {"app.py": "NEU", "strom": "EIGENE DB"})
-        for keep in ("strom", ["strom", 7], 5, {"strom": 1}, None):  # None: `null`
-            with self.subTest(keep=keep):
-                marker = {
-                    "from": "0.9.0",
-                    "to": NEW_TAG,
-                    "attempts": updater.MAX_START_ATTEMPTS + 1,
-                    "keep": keep,
-                }
-                write_json(os.path.join(state, MARKER_FILE), marker)
-                with self.assertLogs("energie", "ERROR"):
-                    self.assertFalse(startup_guard(self.app))  # kein Rückfall
-                self.assertEqual(self.read("app.py"), "NEU")
-                self.assertEqual(self.read("strom"), "EIGENE DB")
-                self.assertTrue(os.path.exists(os.path.join(state, MARKER_FILE)))
-                self.assertEqual(self.read(f"{STATE_DIR}/backup/app.py"), "ALT")
-
-    def test_protected_names_skip_a_path_that_relpath_rejects(self):
-        """Unter Windows wirft `relpath` bei einem anderen Laufwerk einen ValueError."""
-        with mock.patch("os.path.relpath", side_effect=ValueError("anderes Laufwerk")):
-            self.assertEqual(
-                updater.protected_names(self.app, "D:\\x\\energie.db"), set()
-            )
-
-    def test_protected_names_ignore_paths_outside_the_program_folder(self):
-        outside = os.path.join(self.tmp, "woanders", "energie.db")
-        self.assertEqual(updater.protected_names(self.app, outside), set())
-        inside = updater.protected_names(self.app, os.path.join(self.app, "a", "b.db"))
-        self.assertEqual(inside, {"a", "a-wal", "a-shm", "a-journal"})
-
-    def test_protected_names_keep_the_link_inside_the_program_folder(self):
-        target = os.path.join(self.tmp, "woanders")
-        os.makedirs(target)
-        link = os.path.join(self.app, "meinlink")
-        try:
-            os.symlink(target, link, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            self.skipTest("Links sind hier nicht erlaubt")
-        names = updater.protected_names(self.app, os.path.join(link, "energie.db"))
-        self.assertIn("meinlink", names)
-
-    def test_protected_names_treat_a_folder_starting_with_dots_as_inside(self):
-        inside = updater.protected_names(
-            self.app, os.path.join(self.app, "..daten", "energie.db")
-        )
-        self.assertEqual(
-            inside, {"..daten", "..daten-wal", "..daten-shm", "..daten-journal"}
-        )
-
-    def test_data_path_in_the_updater_folder_stops_the_update(self):
-        archive = self.archive(program("0.9.1"))
-        with self.assertRaises(UpdateError):
-            install(archive, self.app, NEW_TAG, keep=(STATE_DIR,))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assert_no_pending_update()
-
-    def test_data_path_in_the_updater_folder_is_found_regardless_of_case(self):
-        archive = self.archive(program("0.9.1"))
-        with (
-            mock.patch.object(updater.os.path, "normcase", str.lower),
-            self.assertRaises(UpdateError),
-        ):
-            install(archive, self.app, NEW_TAG, keep=(".Update",))
-        self.assert_no_pending_update()
-
-    def test_watcher_takes_the_data_names_as_they_are_when_it_asks(self):
-        names = ["a"]
-        watcher = UpdateWatcher(
-            FakeStore(), self.app, lambda: None, lambda: True, keep=lambda: tuple(names)
-        )
-        names.append("b")  # Sicherungsordner zur Laufzeit geändert
-        self.assertEqual(tuple(watcher.keep()), ("a", "b"))
-        fixed = UpdateWatcher(
-            FakeStore(), self.app, lambda: None, lambda: True, keep="strom"
-        )
-        self.assertEqual(fixed.keep(), "strom")  # nicht in Zeichen zerlegt
-
-    def test_sqlite_files_with_any_suffix_are_kept(self):
-        self.assertTrue(updater._kept("x.sqlite", ()))
-        self.assertTrue(updater._kept("x.sqlite3", ()))
-        self.assertTrue(updater._kept("x.sqlite3-wal", ()))
-        self.assertTrue(updater._kept("x.sqlite-shm", ()))
-        self.assertTrue(updater._kept("x.sqlite.bak", ()))
-        self.assertTrue(updater._kept("x.sqlite3.alt", ()))
-        self.assertFalse(updater._kept("sqlite_helper.py", ()))
-
-    def test_data_path_in_a_folder_of_the_release_stops_the_update(self):
-        self.put(self.app, {"energie/meine.dat": "D"})
-        archive = self.archive(program("0.9.1"))
-        with self.assertRaises(UpdateError):
-            install(archive, self.app, NEW_TAG, keep=("energie",))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertEqual(self.read("energie/meine.dat"), "D")
-        self.assert_no_pending_update()
-
-    def test_install_asks_for_the_data_names_right_before_the_swap(self):
-        names = []
-
-        def settings_change_meanwhile():
-            names.append("strom")  # Einstellung während Download und Prüfung geändert
-            return False
-
-        self.put(self.app, {"strom": "EIGENE DB"})
-        install(
-            self.archive(program("0.9.1")),
-            self.app,
-            NEW_TAG,
-            cancelled=settings_change_meanwhile,
-            keep=lambda: tuple(names),
-        )
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual(marker["keep"], ["strom"])
-        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
-
-    def test_a_single_name_is_not_split_into_characters(self):
-        self.put(self.app, {"strom": "EIGENE DB"})
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG, keep="strom")
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual(marker["keep"], ["strom"])
-        self.assert_data_untouched({**DB_FILES, "strom": "EIGENE DB"})
-
-    def test_data_path_under_a_hidden_folder_of_the_release_does_not_block(self):
-        self.put(self.app, {".meins/energie.db": "EIGENE DB"})
-        extra = {".meins/readme": "aus dem Release"}
-        install(
-            self.archive(program("0.9.1", extra)), self.app, NEW_TAG, keep=(".meins",)
-        )
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assertEqual(self.read(".meins/energie.db"), "EIGENE DB")
-        self.assertFalse(os.path.exists(os.path.join(self.app, ".meins", "readme")))
-
-    def test_data_names_that_cannot_be_determined_stop_the_update(self):
-        def broken():
-            raise OSError("Store nicht lesbar")
-
-        def locked():
-            raise sqlite3.OperationalError("database is locked")
-
-        def invalid():
-            raise ValueError("kein Pfad")
-
-        archive = self.archive(program("0.9.1"))
-        for keep in (
-            broken,
-            locked,  # der Sicherungsordner steht in der Datenbank
-            invalid,
-            lambda: None,  # keine Namen
-            lambda: [None],  # Eintrag ohne Pfadnamen
-            lambda: (7,),
-        ):
-            with self.subTest(keep=keep), self.assertRaises(UpdateError):
-                install(archive, self.app, NEW_TAG, keep=keep)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assert_no_pending_update()
-
-
-class RollbackTest(TempDirTest):
-    def installed(self):
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG)
-
-    def test_first_starts_are_counted_and_keep_new_version(self):
-        self.installed()
-        self.assertFalse(startup_guard(self.app))
-        self.assertFalse(startup_guard(self.app))
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-
-    def test_third_start_without_confirmation_rolls_back(self):
-        self.installed()
-        startup_guard(self.app)
-        startup_guard(self.app)
-        self.assertTrue(startup_guard(self.app))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertTrue(os.path.exists(os.path.join(self.app, "old_only.py")))
-        self.assertEqual(self.read("data/energie.db"), "DB")
-        state = os.path.join(self.app, STATE_DIR)
-        self.assertEqual(read_json(os.path.join(state, FAILED_FILE))["tag"], NEW_TAG)
-        self.assertFalse(os.path.exists(os.path.join(state, MARKER_FILE)))
-        self.assertFalse(startup_guard(self.app))  # danach keine Marke mehr
-
-    def test_rollback_blocks_the_release_only_for_its_repo(self):
-        install(self.archive(program("0.9.1")), self.app, NEW_TAG, repo="kayl-codes/a")
-        startup_guard(self.app)
-        startup_guard(self.app)
-        startup_guard(self.app)
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), NEW_TAG)
-        self.assertIsNone(updater.skipped_tag(failed, "kayl-codes/b"))
-
-    def test_rollback_without_a_repo_blocks_the_release_everywhere(self):
-        self.installed()  # ohne Repo, etwa von einer älteren Fassung installiert
-        startup_guard(self.app)
-        startup_guard(self.app)
-        startup_guard(self.app)
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertNotIn("repo", failed)
-        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/b"), NEW_TAG)
-
-    def test_no_marker_means_nothing_to_do(self):
-        self.assertFalse(startup_guard(self.app))
-
-    def pending(self):
-        return os.path.join(self.app, STATE_DIR, MARKER_FILE)
-
-    def set_counter(self, value):
-        write_json(self.pending(), {**read_json(self.pending()), "attempts": value})
-
-    def test_unreadable_start_counter_is_counted_anew(self):
-        self.installed()
-        marker = read_json(self.pending())
-        for value in ("x", "2", None, [], True, 2.9, float("inf"), float("nan")):
-            with self.subTest(value=value):
-                # aus der Kopie, damit ein Fehlschlag die folgenden Werte nicht verdeckt
-                write_json(self.pending(), {**marker, "attempts": value})
-                with self.assertLogs(updater.LOG, "WARNING"):
-                    self.assertFalse(startup_guard(self.app))
-                self.assertEqual(read_json(self.pending())["attempts"], 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-
-    def test_marker_without_a_start_counter_starts_at_one(self):
-        self.installed()
-        marker = read_json(self.pending())
-        del marker["attempts"]
-        write_json(self.pending(), marker)
-        self.assertFalse(startup_guard(self.app))
-        self.assertEqual(read_json(self.pending())["attempts"], 1)
-
-    def test_unreadable_marker_is_logged_and_left_alone(self):
-        self.installed()
-        for content in ("", "{", "[1]", "{}"):
-            with self.subTest(content=content):
-                with open(self.pending(), "w", encoding="utf-8") as fh:
-                    fh.write(content)
-                with self.assertLogs(updater.LOG, "ERROR"):
-                    self.assertFalse(startup_guard(self.app))
-                self.assertEqual(self.read(f"{STATE_DIR}/{MARKER_FILE}"), content)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-
-    def test_negative_start_counter_does_not_postpone_the_rollback(self):
-        self.installed()
-        self.set_counter(-50)
-        self.assertEqual(
-            [startup_guard(self.app) for _ in range(3)], [False, False, True]
-        )
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-
-    def test_start_counter_that_cannot_be_saved_does_not_stop_the_start(self):
-        self.installed()
-        os.mkdir(f"{self.pending()}.tmp")  # die Hilfsdatei lässt sich nicht anlegen
-        with self.assertLogs(updater.LOG, "ERROR") as logs:
-            starts = [startup_guard(self.app) for _ in range(3)]
-        self.assertEqual(len(logs.records), 3)  # jeder ungezählte Start steht im Log
-        self.assertEqual(starts, [False, False, False])  # ungezählt, kein Rückfall
-        self.assertEqual(read_json(self.pending())["attempts"], 0)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assertEqual(self.read("data/energie.db"), "DB")
-
-    def test_reached_limit_rolls_back_even_if_the_counter_cannot_be_saved(self):
-        self.installed()
-        self.set_counter(2)
-        os.mkdir(f"{self.pending()}.tmp")
-        self.assertTrue(startup_guard(self.app))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertEqual(failed["tag"], NEW_TAG)
-        self.assertFalse(os.path.exists(self.pending()))
-
-    def locked_marker(self, writable=True):
-        """Die Update-Marke lässt sich nicht löschen, mit `writable=False` auch nicht beschreiben."""
-        real_remove, real_replace, real_open = os.remove, os.replace, open
-
-        def remove(path, *args, **kwargs):
-            if os.path.basename(path) == MARKER_FILE:
-                raise PermissionError(13, "Permission denied", path)
-            return real_remove(path, *args, **kwargs)
-
-        def opener(path, mode="r", *args, **kwargs):
-            if os.path.basename(str(path)) == MARKER_FILE and "w" in mode:
-                raise PermissionError(13, "Permission denied", path)
-            return real_open(path, mode, *args, **kwargs)
-
-        def replace(src, dst, *args, **kwargs):
-            if os.path.basename(dst) == MARKER_FILE:
-                raise PermissionError(13, "Permission denied", dst)
-            return real_replace(src, dst, *args, **kwargs)
-
-        stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch("os.remove", remove))
-        if not writable:
-            stack.enter_context(mock.patch("builtins.open", opener))
-            stack.enter_context(mock.patch("os.replace", replace))
-        return stack
-
-    def failed_path(self):
-        return os.path.join(self.app, STATE_DIR, FAILED_FILE)
-
-    def test_marker_that_cannot_be_removed_keeps_the_decision_and_does_not_loop(self):
-        self.installed()
-        with self.locked_marker(), self.assertLogs(updater.LOG, "WARNING"):
-            starts = [startup_guard(self.app) for _ in range(5)]
-        self.assertEqual(
-            starts, [False, False, True, False, False]
-        )  # ein Neustart, dann Ruhe
-        marker = read_json(self.pending())
-        self.assertEqual(marker[updater.MARKER_PHASE], updater.PHASE_ROLLED_BACK)
-        # die Felder bleiben: Eine ältere Fassung liest die Marke weiter und kennt die Namen
-        self.assertEqual((marker["to"], marker["attempts"]), (NEW_TAG, 0))
-        self.assertIn("keep", marker)
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
-        self.assertFalse(startup_guard(self.app))  # Hindernis weg: nur noch aufräumen
-        self.assertFalse(os.path.lexists(self.pending()))
-
-    def test_rollback_that_cannot_be_recorded_does_not_restart_until_it_can(self):
-        self.installed()
-        for _ in range(2):  # die Starts werden noch gezählt
-            startup_guard(self.app)
-        with (
-            self.locked_marker(writable=False),
-            self.assertLogs(updater.LOG, "ERROR") as logs,
-        ):
-            starts = [startup_guard(self.app) for _ in range(3)]
-        self.assertEqual(starts, [False] * 3)  # sonst startete jeder Start neu
-        self.assertTrue(any("bleibt liegen" in r.getMessage() for r in logs.records))
-        self.assertIn("0.9.0", self.read("energie/about.py"))  # der Rückfall gelang
-        self.assertTrue(startup_guard(self.app))  # wiederholbar, jetzt mit Neustart
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertFalse(os.path.lexists(self.pending()))
-
-    def test_rollback_restarts_when_only_the_decision_cannot_be_written(self):
-        self.installed()
-        for _ in range(2):
-            startup_guard(self.app)
-        with (
-            mock.patch.object(
-                updater, "_write_decision", side_effect=OSError(28, "Platte voll")
-            ),
-            self.assertLogs(updater.LOG, "ERROR"),
-        ):
-            self.assertTrue(startup_guard(self.app))  # die Marke ließ sich löschen
-        self.assertFalse(os.path.lexists(self.pending()))
-        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
-
-    def test_repeated_rollback_keeps_the_note_about_leftovers(self):
-        self.installed()
-        marker = updater.read_marker(self.app)
-        with (
-            mock.patch.object(updater, "restore", side_effect=[["extra"], []]),
-            self.assertLogs(updater.LOG, "ERROR"),
-        ):
-            with self.locked_marker(writable=False):
-                self.assertFalse(updater.rollback(self.app, "erster Lauf", marker))
-            self.assertTrue(updater.rollback(self.app, "zweiter Lauf", marker))
-        reason = read_json(self.failed_path())["reason"]
-        self.assertIn("erster Lauf", reason)
-        self.assertIn("extra", reason)
-
-    def test_reason_from_the_failure_marker_cannot_forge_log_lines(self):
-        self.installed()
-        marker = updater.read_marker(self.app)
-        write_json(self.failed_path(), {"tag": NEW_TAG, "reason": "a\r\nFAKE entry"})
-        with self.assertLogs(updater.LOG, "ERROR") as logs:
-            updater.rollback(self.app, "Test", marker)
-        line = logs.records[-1].getMessage()
-        self.assertIn("FAKE entry", line)
-        self.assertNotIn("\n", line)
-        self.assertNotIn("\r", line)
-
-    def test_confirmed_cleanup_keeps_what_an_open_way_back_needs(self):
-        self.installed()
-        swap = os.path.join(self.app, STATE_DIR, updater.SWAP_FILE)
-        write_json(swap, {updater.SWAP_STATE: updater.SWAP_RESTORING})
-        write_json(self.failed_path(), {"tag": NEW_TAG, "incomplete": True})
-        updater._clean_up(self.app, {"phase": updater.PHASE_CONFIRMED})
-        self.assertTrue(os.path.isfile(swap))
-        self.assertEqual(read_json(self.failed_path())["tag"], NEW_TAG)
-        self.assertFalse(os.path.lexists(self.pending()))
-
-    def test_failure_marker_with_a_repo_does_not_cover_a_marker_without_one(self):
-        failed = {"tag": NEW_TAG, "repo": "a/b"}
-        self.assertFalse(updater._blocks(failed, NEW_TAG, None))
-        self.assertTrue(updater._blocks(failed, NEW_TAG, "A/B"))
-        self.assertFalse(updater._blocks(failed, NEW_TAG, "a/c"))
-        self.assertTrue(updater._blocks({"tag": NEW_TAG}, NEW_TAG, None))
-
-    def test_a_decision_that_cannot_be_written_leaves_the_marker_untouched(self):
-        self.installed()
-        before = read_json(self.pending())
-        # der echte Schreiber läuft, erst das Ersetzen scheitert
-        denied = PermissionError(13, "denied")
-        with (
-            mock.patch("os.replace", side_effect=denied) as replace,
-            self.assertRaises(PermissionError),
-        ):
-            updater._write_decision(self.app, {"phase": updater.PHASE_CONFIRMED})
-        replace.assert_called_once()
-        self.assertEqual(read_json(self.pending()), before)
-
-    def test_rolled_back_marker_goes_only_once_the_release_is_blocked(self):
-        self.installed()
-        marker = {**read_json(self.pending()), "phase": "rolled_back", "reason": "x"}
-        write_json(self.pending(), marker)
-        with (
-            mock.patch.object(updater, "mark_failed", side_effect=OSError("voll")),
-            self.assertLogs(updater.LOG, "WARNING"),
-        ):
-            self.assertFalse(startup_guard(self.app))
-        self.assertTrue(
-            os.path.lexists(self.pending())
-        )  # sie sperrt das Release selbst
-        self.assertFalse(startup_guard(self.app))
-        self.assertFalse(os.path.lexists(self.pending()))
-        failed = read_json(self.failed_path())
-        self.assertEqual((failed["tag"], failed["reason"]), (NEW_TAG, "x"))
-
-    def test_cleanup_of_a_rollback_replaces_a_stale_failure_marker(self):
-        self.installed()
-        repo = "kayl-codes/a"
-        marker = {**read_json(self.pending()), "repo": repo, "phase": "rolled_back"}
-        for stale in (
-            {"tag": NEW_TAG, "repo": repo, "incomplete": True},
-            {"tag": NEW_TAG, "repo": "kayl-codes/b"},
-            {"tag": "v0.0.1", "repo": repo},
-        ):
-            with self.subTest(stale=stale):
-                write_json(self.pending(), marker)
-                write_json(self.failed_path(), stale)
-                startup_guard(self.app)
-                failed = read_json(self.failed_path())
-                self.assertEqual((failed["tag"], failed["repo"]), (NEW_TAG, repo))
-                self.assertNotIn("incomplete", failed)
-
-    def test_rollback_log_line_has_no_line_breaks_from_the_marker(self):
-        self.installed()
-        write_json(
-            self.pending(), {**read_json(self.pending()), "to": "v1\nFAKE entry"}
-        )
-        with self.assertLogs(updater.LOG, "ERROR") as logs:
-            for _ in range(3):
-                startup_guard(self.app)
-        lines = [
-            r.getMessage() for r in logs.records if "zurückgenommen" in r.getMessage()
-        ]
-        self.assertEqual(len(lines), 1)
-        self.assertNotIn("\n", lines[0])
-        self.assertIn("v1 FAKE entry", lines[0])
-
-    def test_only_the_known_phases_count_as_decided(self):
-        self.installed()
-        state = os.path.join(self.app, STATE_DIR)
-        for value in ("Confirmed", "pending", True, ["confirmed"], None):
-            with self.subTest(value=value):
-                write_json(
-                    self.pending(), {**read_json(self.pending()), "phase": value}
-                )
-                self.assertIsNotNone(updater.read_marker(self.app))
-                self.assertEqual(updater._marker_phase(state), updater.PHASE_PENDING)
-
-    def test_marker_fields_of_the_wrong_type_do_not_reach_the_failed_marker(self):
-        self.installed()
-        write_json(
-            self.pending(), {**read_json(self.pending()), "repo": ["x"], "to": 5}
-        )
-        for _ in range(3):
-            startup_guard(self.app)
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertEqual(failed["tag"], "?")
-        self.assertNotIn("repo", failed)
-        self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), "?")
-
-    def test_skipped_tag_tolerates_wrong_types_in_the_failure_marker(self):
-        cases = (
-            ({"tag": ["x"], "repo": 5}, None),
-            ({"tag": "v1", "repo": 5}, "v1"),
-            ({"tag": "v1", "repo": None}, "v1"),
-            ({"tag": "v1", "repo": "KAYL-codes/A"}, "v1"),
-            ({"tag": "v1", "repo": "kayl-codes/b"}, None),
-        )
-        for failed, expected in cases:
-            with self.subTest(failed=failed):
-                self.assertEqual(updater.skipped_tag(failed, "kayl-codes/a"), expected)
-
-    def test_unreadable_failed_marker_is_logged_once(self):
-        self.installed()
-        path = os.path.join(self.app, STATE_DIR, FAILED_FILE)
-        self.addCleanup(updater._UNREADABLE_REPORTED.clear)
-        self.assertIsNone(updater.read_failed(self.app))  # keine Marke: kein Eintrag
-
-        def damage():
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("{")
-
-        damage()
-        with self.assertLogs(updater.LOG, "ERROR"):
-            self.assertIsNone(updater.read_failed(self.app))
-        with self.assertNoLogs(updater.LOG, "ERROR"):
-            self.assertIsNone(updater.read_failed(self.app))
-        write_json(path, {"tag": NEW_TAG})  # wieder lesbar, danach erneut beschädigt
-        self.assertEqual(updater.read_failed(self.app), {"tag": NEW_TAG})
-        damage()
-        with self.assertLogs(updater.LOG, "ERROR"):
-            self.assertIsNone(updater.read_failed(self.app))
-        os.remove(path)
-        self.assertIsNone(updater.read_failed(self.app))
-        damage()  # nach dem Löschen und neuem Schaden steht es wieder im Log
-        with self.assertLogs(updater.LOG, "ERROR"):
-            self.assertIsNone(updater.read_failed(self.app))
-        write_json(path, {})  # leer, aber lesbar: kein Fehlalarm
-        with self.assertNoLogs(updater.LOG, "ERROR"):
-            self.assertEqual(updater.read_failed(self.app), {})
-
-    def test_rollback_works_with_the_marker_it_is_given(self):
-        self.installed()
-        marker = updater.read_marker(self.app)
-        with open(self.pending(), "w", encoding="utf-8") as fh:
-            fh.write(
-                "{"
-            )  # nach dem Lesen beschädigt: der Rückfall darf es nicht merken
-        real = updater.read_json
-
-        def no_second_read(path):
-            self.assertNotEqual(
-                os.path.basename(path), MARKER_FILE, "Marke zweimal gelesen"
-            )
-            return real(path)
-
-        with mock.patch.object(updater, "read_json", no_second_read):
-            self.assertTrue(updater.rollback(self.app, "Test", marker))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertFalse(os.path.lexists(self.pending()))
-        failed = read_json(os.path.join(self.app, STATE_DIR, FAILED_FILE))
-        self.assertEqual(failed["tag"], NEW_TAG)
-
-    def test_read_marker_tells_missing_from_unreadable(self):
-        self.assertIsNone(updater.read_marker(self.app))
-        self.installed()
-        self.assertEqual(updater.read_marker(self.app)["to"], NEW_TAG)
-        for content in ("", "{", "[1]", "{}"):
-            with self.subTest(content=content):
-                with open(self.pending(), "w", encoding="utf-8") as fh:
-                    fh.write(content)
-                with self.assertRaisesRegex(UpdateError, "unlesbar"):
-                    updater.read_marker(self.app)
-        for phase in updater.DECIDED:
-            write_json(self.pending(), {updater.MARKER_PHASE: phase})
-            self.assertIsNone(updater.read_marker(self.app), "entschieden ist beendet")
+            self.install()
+        self.assertEqual(self.current(), OLD)
 
 
 class FakeStore:
@@ -1052,11 +354,8 @@ class WatcherTest(TempDirTest):
         self.store = FakeStore()
         self.restarts = []
         self.healthy = True
-        self.watcher = UpdateWatcher(
-            self.store, self.app, lambda: self.restarts.append(1), lambda: self.healthy
-        )
-        # Nimmt ein Code-Pfad die Sperre doppelt, schlägt der Test nach 10 s fehl, statt zu hängen
-        self.watcher._save_lock = WatchedLock()
+        self.backups = []
+        self.watcher = self.make_watcher(OLD)
         self.watcher.save(
             {"enabled": True, "repo": "kayl-codes/Energy-Monitor", "token": "T0K"}
         )
@@ -1075,45 +374,222 @@ class WatcherTest(TempDirTest):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def make_watcher(self, running, root=None):
+        watcher = UpdateWatcher(
+            self.store,
+            lambda: self.restarts.append(1),
+            lambda: self.healthy,
+            root=self.root if root is None else root,
+            running=running,
+            backup=lambda: self.backups.append(self.current()),
+        )
+        # Nimmt ein Code-Pfad die Sperre doppelt, schlägt der Test nach 10 s fehl, statt zu hängen
+        watcher._save_lock = WatchedLock()
+        return watcher
+
+    def restarted_into_the_new_version(self):
+        """Wie nach dem Neustart: Die neue Fassung läuft und wird beobachtet."""
+        self.watcher.tick()
+        self.watcher = self.make_watcher(NEW)
+
     def test_new_release_is_installed_and_restart_requested(self):
         self.watcher.tick()
         self.assertEqual(len(self.restarts), 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.current(), NEW)
         self.assertTrue(self.watcher.status()["pending"])
+        self.assertEqual(self.backups, [OLD])  # gesichert vor dem Umschalten
+
+    def test_nothing_is_installed_again_before_the_restart(self):
+        self.watcher.tick()
+        with self.assertRaisesRegex(UpdateError, "Neustart"):
+            self.watcher.run()
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_an_unconfirmed_version_takes_no_further_update(self):
+        self.restarted_into_the_new_version()
+        self.releases = [release("v0.9.2")]
+        with self.assertRaisesRegex(UpdateError, "noch nicht bestätigt"):
+            self.watcher.run()
+        self.assertEqual(self.current(), NEW)
 
     def test_installed_version_is_confirmed_when_server_answers(self):
-        self.watcher.tick()
+        self.restarted_into_the_new_version()
         self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertNotIn("pending", self.state())
         self.assertFalse(self.watcher.status()["pending"])
+        self.assertEqual(self.state()["previous"], OLD)
+        # der Starter im Installationsordner bekommt den Stand der bestätigten Fassung
+        self.assertEqual(self.read("run.py"), f"# Starter {NEW}\n")
+
+    def test_the_old_version_does_not_confirm_the_new_one(self):
+        self.watcher.tick()
+        self.watcher.tick()  # läuft noch bis zum Neustart
+        self.assertIn("pending", self.state())
+
+    def test_a_starter_that_cannot_be_replaced_keeps_the_confirmation(self):
+        self.restarted_into_the_new_version()
+        with (
+            mock.patch("energie.updater.refresh_starter", side_effect=OSError("zu")),
+            self.assertLogs("energie", "WARNING") as logs,
+        ):
+            self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertIn("run.py", "\n".join(logs.output))
+        self.assertNotIn("pending", self.state())
+
+    def test_a_confirmation_that_cannot_be_saved_is_retried(self):
+        self.restarted_into_the_new_version()
+        with mock.patch.object(run, "write_state", return_value=False):
+            self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertIn("nicht gespeichert", self.watcher.warning())
+        self.assertIn("pending", self.state())
+        self.assertEqual(self.read("run.py"), "# Starter alt\n")
+        self.assertEqual(self.watcher.tick(), "confirmed")
+        self.assertIsNone(self.watcher.warning())
 
     def test_unhealthy_new_version_is_rolled_back_after_three_ticks(self):
-        self.watcher.tick()
+        self.restarted_into_the_new_version()
         self.healthy = False
         self.assertEqual(self.watcher.tick(), "waiting")
         self.assertEqual(self.watcher.tick(), "waiting")
-        self.assertEqual(self.watcher.tick(), "rolled_back")
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        state = self.state()
+        self.assertEqual((state["current"], state["previous"]), (OLD, None))
+        self.assertNotIn("pending", state)
+        self.assertEqual(state["failed"], {NEW: "Neue Version antwortet nicht"})
         self.assertEqual(len(self.restarts), 2)
+        self.assertEqual(self.read("run.py"), "# Starter alt\n")
+
+    def test_a_healthy_tick_starts_the_count_again(self):
+        self.restarted_into_the_new_version()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        self.healthy = True
+        self.watcher._unsaved = False
+        with mock.patch.object(run, "write_state", return_value=False):
+            self.watcher.tick()
+        self.healthy = False
+        self.assertEqual(self.watcher.tick(), "waiting")
+        self.assertEqual(self.current(), NEW)
+
+    def test_without_a_previous_version_there_is_no_rollback(self):
+        self.restarted_into_the_new_version()
+        shutil.rmtree(self.release(OLD))
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertIn("Keine vorherige Version", self.watcher.warning())
+        self.assertEqual(self.current(), NEW)
+        self.assertEqual(len(self.restarts), 1)
+        self.assertEqual(self.watcher.tick(), "rollback_failed")  # erst später erneut
+
+    def test_a_rollback_that_cannot_be_saved_restarts_nothing(self):
+        self.restarted_into_the_new_version()
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with (
+            mock.patch.object(run, "write_state", return_value=False),
+            self.assertLogs("energie", "ERROR"),
+        ):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertEqual(len(self.restarts), 1)
+        self.watcher._rollback_retry_at = float("-inf")  # Wartezeit abgelaufen
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rolled_back")
+        self.assertEqual(self.current(), OLD)
+
+    def test_a_rolled_back_release_is_reported_and_not_tried_again(self):
+        self.write_state({"current": OLD, "failed": {NEW: "kaputt"}})
+        self.watcher.run()
+        self.assertEqual((len(self.fetches), self.restarts), (1, []))
+        self.assertEqual(
+            self.watcher.status()["failed"], {"tag": NEW_TAG, "reason": "kaputt"}
+        )
         self.assertIn(NEW_TAG, self.watcher.warning())
 
-    def test_failed_release_is_not_tried_again(self):
-        self.releases = [release("v0.9.1")]
-        with mock.patch("energie.updater.install", side_effect=InstallError("kaputt")):
+    def test_newer_release_after_failure_is_tried(self):
+        self.write_state({"current": OLD, "failed": {NEW: "kaputt"}})
+        self.releases = [release("v0.9.1"), release("v0.9.2")]
+        self.watcher.run()
+        self.assertEqual(self.current(), "0.9.2")
+
+    def test_a_failure_that_is_outdated_is_not_reported(self):
+        self.write_state({"current": OLD, "failed": {"0.8.0": "alt"}})
+        self.assertIsNone(self.watcher.status()["failed"])
+        self.assertIsNone(self.watcher.warning())
+
+    def test_a_bad_release_is_remembered_and_not_loaded_again(self):
+        with (
+            mock.patch("energie.updater.install", side_effect=InstallError("kaputt")),
+            self.assertLogs("energie", "ERROR"),
+        ):
             self.watcher.tick()
         self.assertEqual(self.watcher.status()["error"], "kaputt")
-        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.state()["failed"], {NEW: "kaputt"})
+        self.assertEqual(self.current(), OLD)
         self.assertIn("kaputt", self.watcher.warning())
-        self.watcher._last_run = float("-inf")  # Abstand abgelaufen
         with mock.patch("energie.updater.install") as again:
-            self.watcher.tick()
+            self.watcher.run()
         again.assert_not_called()
-        self.assertEqual(len(self.fetches), 2)  # die Liste wurde wieder abgefragt
 
-    def test_newer_release_after_failure_is_tried(self):
-        updater.mark_failed(self.app, "v0.9.1", "kaputt")
-        self.releases = [release("v0.9.1"), release("v0.9.2")]
-        self.watcher.tick()
-        self.assertIn("0.9.2", self.read("energie/about.py"))
+    def test_a_bad_release_that_cannot_be_noted_is_skipped_until_the_restart(self):
+        with (
+            mock.patch("energie.updater.install", side_effect=InstallError("kaputt")),
+            mock.patch.object(run, "write_state", return_value=False),
+            self.assertLogs("energie", "WARNING"),
+        ):
+            self.watcher.run()
+        with mock.patch("energie.updater.install") as again:
+            self.watcher.run()
+        again.assert_not_called()
+
+    def test_without_version_folders_there_is_no_update(self):
+        for root, running in (("", OLD), (self.root, None), (self.root, "main")):
+            with self.subTest(running=running, root=bool(root)):
+                watcher = self.make_watcher(running, root)
+                with self.assertRaisesRegex(UpdateError, "Versionsordner"):
+                    watcher.run()
+                self.assertEqual(
+                    (watcher.status()["pending"], watcher.status()["failed"]),
+                    (False, None),
+                )
+        self.assertEqual(self.restarts, [])
+
+    def test_a_failing_backup_stops_the_update_and_is_tried_again(self):
+        def full():
+            raise OSError("Platte voll")
+
+        self.watcher.backup = full
+        with self.assertRaisesRegex(UpdateError, "Datensicherung.*Platte voll"):
+            self.watcher.run()
+        self.assertEqual((self.current(), self.restarts), (OLD, []))
+        self.assertNotIn("failed", self.state())  # das Release selbst ist in Ordnung
+        self.watcher.backup = None
+        self.watcher.run()
+        self.assertEqual(self.current(), NEW)
+
+    def test_the_archive_is_removed_after_the_installation(self):
+        self.watcher.run()
+        self.assertEqual(os.listdir(os.path.join(self.root, STATE_DIR)), [])
+
+    def test_a_manual_run_over_http_reports_a_failed_switch(self):
+        """Die Anfrage bekommt den Fehler, alles bleibt beim Alten, und es folgt kein Neustart."""
+        with (
+            mock.patch.object(run, "write_state", return_value=False),
+        ):
+            status, body = self.post_update_run()
+        self.assertEqual(status, 400)
+        self.assertIn("state.json", body["error"])
+        self.assertEqual((self.current(), self.restarts), (OLD, []))
+
+    def test_app_reports_update_warning(self):
+        self.write_state({"current": OLD, "failed": {NEW: "kaputt"}})
+        app = SimpleNamespace(mdns_watchdog=None, updater=self.watcher)
+        self.assertEqual(len(App.warnings(app)), 1)
 
     def test_check_happens_only_after_the_chosen_interval(self):
         self.releases = [release("v0.9.0")]
@@ -1294,7 +770,7 @@ class WatcherTest(TempDirTest):
             status = self.watcher.run()
         download.assert_not_called()  # schon der Download unterbleibt
         self.assertEqual(self.restarts, [])
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.0")
         self.assertIsNone(status["checked"])  # gehört zu den alten Werten
         self.watcher.tick()  # der nächste Durchlauf prüft mit den neuen Werten
         self.assertEqual(len(self.restarts), 1)
@@ -1315,9 +791,9 @@ class WatcherTest(TempDirTest):
             (None, None, False, None),
         )
         self.assertEqual(self.restarts, [])
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.0")
         self.assertFalse(
-            os.path.exists(os.path.join(self.app, STATE_DIR, "release.tar.gz"))
+            os.path.exists(os.path.join(self.root, STATE_DIR, "release.tar.gz"))
         )
 
     def test_settings_saved_during_the_validation_stop_the_installation(self):
@@ -1336,45 +812,9 @@ class WatcherTest(TempDirTest):
             (None, None, False, None),
         )
         self.assertEqual(self.restarts, [])
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.0")
         # weder Archiv noch Zwischenordner noch Sicherung bleiben liegen
-        self.assertEqual(os.listdir(os.path.join(self.app, STATE_DIR)), [])
-
-    def test_a_data_path_in_the_updater_folder_stops_before_the_download(self):
-        self.watcher.keep = lambda: (STATE_DIR,)
-        refused = self.assertRaises(UpdateError)
-        with mock.patch("energie.updater.download") as download, refused:
-            self.watcher.run()
-        download.assert_not_called()
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.assertEqual(self.restarts, [])
-        self.assertFalse(os.path.exists(self.failed_file()))  # das Release bleibt frei
-
-    def failed_file(self):
-        return os.path.join(self.app, STATE_DIR, FAILED_FILE)
-
-    def test_the_watcher_hands_its_data_names_to_the_installation(self):
-        self.put(self.app, {"strom": "EIGENE DB"})
-        self.watcher.keep = lambda: ("strom",)
-        self.watcher.tick()
-        self.assertEqual(len(self.restarts), 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
-        self.assertEqual(self.read("strom"), "EIGENE DB")
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual(marker["keep"], ["strom"])
-
-    def test_a_data_path_in_the_release_is_not_blocked_for_good(self):
-        self.put(self.app, {"energie/meine.dat": "D"})
-        self.watcher.keep = lambda: ("energie",)  # das Release bringt `energie/` mit
-        with self.assertRaises(UpdateError):
-            self.watcher.run()
-        self.assertEqual(self.restarts, [])
-        self.assertFalse(os.path.exists(self.failed_file()))
-        self.assertIn("0.9.0", self.read("energie/about.py"))
-        self.watcher.keep = lambda: ()  # Einstellung korrigiert
-        self.watcher.run()
-        self.assertEqual(len(self.restarts), 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(os.listdir(os.path.join(self.root, STATE_DIR)), [])
 
     def test_settings_saved_during_the_installation_keep_the_restart(self):
         real_install = updater.install
@@ -1389,9 +829,9 @@ class WatcherTest(TempDirTest):
         self.assertEqual(len(self.restarts), 1)
         self.assertEqual((status["pending"], status["latest"]), (True, None))
 
-    def test_save_waits_for_the_file_swap_of_the_installation(self):
+    def test_save_waits_for_the_switch_of_the_installation(self):
         lock = self.watcher._save_lock
-        real_swap = updater.swap
+        real_swap = updater._place
         saver = threading.Thread(
             target=lambda: self.watcher.save({"rc": True}), daemon=True
         )
@@ -1405,17 +845,17 @@ class WatcherTest(TempDirTest):
             )
             real_swap(*args)
 
-        with mock.patch("energie.updater.swap", swap_with_a_save_waiting):
+        with mock.patch("energie.updater._place", swap_with_a_save_waiting):
             self.watcher.run()
         saver.join(5)
         self.assertFalse(saver.is_alive())
-        self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
+        self.assertTrue(seen["waits"], "Speichern wartet nicht auf das Umschalten")
         self.assertFalse(seen["settings_during_swap"].get("rc"))
         self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {})["rc"])
         self.assertEqual(len(self.restarts), 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.1")
 
-    def test_save_lock_is_held_during_a_failed_swap_and_released_after_it(self):
+    def test_save_lock_is_held_during_a_failed_switch_and_released_after_it(self):
         lock = self.watcher._save_lock
         saver = threading.Thread(
             target=lambda: self.watcher.save({"rc": True}), daemon=True
@@ -1429,14 +869,14 @@ class WatcherTest(TempDirTest):
             raise InstallError("kaputt")
 
         with (
-            mock.patch("energie.updater.swap", failing_swap_with_a_save_waiting),
+            mock.patch("energie.updater._place", failing_swap_with_a_save_waiting),
             self.assertLogs("energie", "ERROR"),
         ):
             status = self.watcher.run()
         saver.join(5)
         self.assertFalse(saver.is_alive(), "Sperre nach dem Fehler nicht freigegeben")
         self.assertEqual(status["error"], "kaputt")
-        self.assertTrue(seen["waits"], "Speichern wartet nicht auf den Dateitausch")
+        self.assertTrue(seen["waits"], "Speichern wartet nicht auf das Umschalten")
         self.assertFalse(seen["saved_during_swap"].get("rc"))
         self.assertTrue(self.store.json_setting(updater.SETTING_KEY, {}).get("rc"))
 
@@ -1478,7 +918,7 @@ class WatcherTest(TempDirTest):
             self.watcher.tick()
         self.assertEqual(len(self.fetches), 1)  # geprüft wurde, nur nicht installiert
         self.assertEqual(self.restarts, [])
-        self.assertIn("0.9.0", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.0")
 
     def test_save_during_the_end_of_a_check_is_not_overwritten(self):
         self.releases = [release("v0.9.0")]
@@ -1526,7 +966,7 @@ class WatcherTest(TempDirTest):
         with mock.patch("energie.updater.download", download_and_save):
             self.watcher.run()
         self.assertEqual(len(self.restarts), 1)
-        self.assertIn("0.9.1", self.read("energie/about.py"))
+        self.assertEqual(self.current(), "0.9.1")
 
     def test_rejected_save_changes_nothing(self):
         before = dict(self.store.data[updater.SETTING_KEY])
@@ -1587,7 +1027,7 @@ class WatcherTest(TempDirTest):
         app.auth.user_for.return_value = {"name": "Chef", "role": "admin"}
         fake = SimpleNamespace(_updater=lambda: self.watcher)
         app.run_update = functools.partial(App.run_update, fake)
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, self.app))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, self.root))
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
@@ -1673,60 +1113,6 @@ class WatcherTest(TempDirTest):
         # erst vorbelegt, dann aus dem Status übernommen
         self.assertEqual((page["initial"], page["shown"]), (default, saved))
 
-    def test_install_error_is_reported_even_if_settings_change_meanwhile(self):
-        def broken(*_args):
-            self.watcher.save({"repo": "kayl-codes/anderes"})
-            raise InstallError("kaputt")
-
-        patched = mock.patch("energie.updater.install", broken)
-        with patched, self.assertLogs("energie", "ERROR") as logs:
-            status = self.watcher.run()
-        self.assertEqual(status["error"], "kaputt")
-        self.assertIn("kaputt", logs.output[0])
-        self.assertEqual(status["failed"]["repo"], "kayl-codes/Energy-Monitor")
-        self.watcher.tick()  # derselbe Tag aus dem neuen Repo wird nicht übersprungen
-        self.assertEqual(self.fetches[-1][0], "kayl-codes/anderes")
-        self.assertEqual(len(self.restarts), 1)
-
-    def test_failure_stays_remembered_if_the_repo_stays(self):
-        def broken(*_args):
-            self.watcher.save({"enabled": False})  # gleiches Repo
-            raise InstallError("kaputt")
-
-        with (
-            mock.patch("energie.updater.install", broken),
-            self.assertLogs("energie", "ERROR"),
-        ):
-            self.watcher.run()
-        self.assertEqual(self.watcher.status()["failed"]["tag"], NEW_TAG)
-        self.assertIn("kaputt", self.watcher.warning())
-
-    def test_failure_marker_blocks_the_tag_only_for_its_repo(self):
-        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
-        self.watcher.run()  # gleiches Repo: gesperrt
-        self.assertEqual((len(self.fetches), self.restarts), (1, []))
-        self.watcher.save({"repo": "kayl-codes/anderes"})  # später gewechselt
-        self.watcher.run()
-        self.assertEqual(len(self.fetches), 2)
-        self.assertEqual(len(self.restarts), 1)
-
-    def test_failure_marker_ignores_the_case_of_the_repo_name(self):
-        updater.mark_failed(self.app, NEW_TAG, "kaputt", "kayl-codes/Energy-Monitor")
-        self.watcher.save({"repo": "KAYL-CODES/energy-monitor"})  # gleiches Repo
-        self.watcher.run()
-        self.assertEqual((len(self.fetches), self.restarts), (1, []))
-
-    def test_install_hands_the_repo_to_the_marker_of_the_new_version(self):
-        self.watcher.run()
-        marker = read_json(os.path.join(self.app, STATE_DIR, MARKER_FILE))
-        self.assertEqual(marker["repo"], self.store.data[updater.SETTING_KEY]["repo"])
-
-    def test_failure_marker_without_repo_blocks_every_repo(self):
-        updater.mark_failed(self.app, NEW_TAG, "kaputt")  # etwa nach einem Rückfall
-        self.watcher.save({"repo": "kayl-codes/anderes"})
-        self.watcher.run()
-        self.assertEqual((len(self.fetches), self.restarts), (1, []))
-
     def test_disabled_does_not_check(self):
         self.watcher.save({"enabled": False})
         self.watcher.tick()
@@ -1775,50 +1161,10 @@ class WatcherTest(TempDirTest):
         self.assertFalse(self.watcher.status()["token_set"])
 
     def test_enabling_needs_repo_and_token(self):
-        fresh = UpdateWatcher(FakeStore(), self.app, lambda: None, lambda: True)
+        fresh = UpdateWatcher(FakeStore(), lambda: None, lambda: True)
         with self.assertRaises(ValueError):
             fresh.save({"enabled": True, "repo": "a/b"})
 
-    def test_manual_run_over_http_rolls_back_a_swap_that_fails_midway(self):
-        """Der Dateitausch bricht mitten im Programmordner ab: Die Anfrage bekommt den Fehler,
-        das alte Programm liegt wieder da, die Daten bleiben, und es folgt kein Neustart."""
-        self.put(self.app, {"data/energie.db": "EIGENE DB"})
-        real_move = updater._move
-        calls = []
 
-        def failing_move(src, dst):
-            calls.append(src)
-            if len(calls) == 3:  # mitten im Tausch
-                raise OSError("Platte voll")
-            return real_move(src, dst)
-
-        with (
-            mock.patch("energie.updater._move", failing_move),
-            self.assertLogs("energie", "ERROR"),
-        ):
-            status, body = self.post_update_run()
-        self.assertEqual(status, 200)
-        self.assertIn("Platte voll", body["error"])
-        self.assertEqual(self.read("energie/about.py"), 'VERSION = "0.9.0"\n')
-        self.assertEqual(self.read("app.py"), "import energie.about\n")
-        self.assertEqual(self.read("static/index.html"), "<p>0.9.0</p>")
-        self.assertEqual(self.read("energie/__init__.py"), "")
-        self.assertEqual(self.read("data/energie.db"), "EIGENE DB")
-        self.assertEqual(self.restarts, [])
-        self.assertFalse(self.watcher.status()["pending"])
-        self.assertEqual(body["failed"]["tag"], NEW_TAG)
-
-    def test_app_reports_update_warning(self):
-        updater.mark_failed(self.app, NEW_TAG, "kaputt")
-        app = SimpleNamespace(mdns_watchdog=None, updater=self.watcher)
-        self.assertEqual(len(App.warnings(app)), 1)
-
-
-class JsonTest(TempDirTest):
-    def test_garbage_json_reads_as_none(self):
-        path = os.path.join(self.tmp, "x.json")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("[1]")
-        self.assertIsNone(read_json(path))
-        write_json(path, {"a": 1})
-        self.assertEqual(read_json(path), {"a": 1})
+if __name__ == "__main__":
+    unittest.main()

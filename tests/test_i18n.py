@@ -56,9 +56,9 @@ def backend_texts():
     Rückgabe: (alle Texte, Texte, die direkt an tr()/fmt() gehen) je mit Dateiname.
     """
     found, translated = {}, {}
-    for path in sorted(
-        glob.glob(os.path.join(ROOT, "energie", "**", "*.py"), recursive=True)
-    ):
+    # run.py schreibt Gründe nach state.json, die die Oberfläche anzeigt
+    sources = glob.glob(os.path.join(ROOT, "energie", "**", "*.py"), recursive=True)
+    for path in sorted([*sources, os.path.join(ROOT, "run.py")]):
         if os.path.basename(path) == "lang_en.py":
             continue
         with open(path, encoding="utf-8") as fh:

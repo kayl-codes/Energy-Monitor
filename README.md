@@ -14,9 +14,12 @@ Keine Abhängigkeiten, nur Python 3.10 oder neuer.
 python app.py
 ```
 
+In einer Installation ohne Git legt der erste Start Versionsordner an (siehe „Auto-Update aus
+GitHub“); `python run.py` startet dasselbe.
+
 Standard: Port 8080, Quelle `sim` (Testwerte). Die Konfiguration liegt in `config.json`
 (Vorlage: `config.example.json`), die Daten in `energie.db` (SQLite). Beides und die Sicherungen
-liegen im Programmordner, mit der Umgebungsvariable `ENERGIE_HOME` in einem eigenen Ordner. Dafür
+liegen im Installationsordner, mit der Umgebungsvariable `ENERGIE_HOME` in einem eigenen Ordner. Dafür
 den Server beenden und die vorhandenen Daten dorthin verschieben (`config.json`, die Datenbank samt
 `-wal` und `-shm`, den Ordner `backups/`): Bleiben Datenbank oder Konfiguration zurück, bricht der
 Start ab, statt leer oder mit den Vorgaben anzufangen. Zeigt `ENERGIE_CONFIG` (etwa in
@@ -156,7 +159,7 @@ noch nach, ob sie sich geändert hat (ETag), und lädt sie nur dann neu.
 
 ```
 sudo useradd -r -s /usr/sbin/nologin energie
-sudo mkdir -p /opt/energie-web && sudo cp -r app.py energie static config.example.json /opt/energie-web/
+sudo mkdir -p /opt/energie-web && sudo cp -r app.py run.py energie static config.example.json LICENSE /opt/energie-web/
 sudo cp /opt/energie-web/config.example.json /opt/energie-web/config.json
 sudo chown -R energie: /opt/energie-web
 sudo cp energie.service /etc/systemd/system/
@@ -401,62 +404,49 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
 - **Das Token** braucht nur Lesezugriff auf dieses eine Repo (Fine-grained Token: Repository
   „Contents: Read-only“ und „Metadata: Read-only“). Es liegt in der Datenbank, wird nie angezeigt
   und geht nur an `api.github.com`.
+- **Versionsordner:** Jede Fassung liegt vollständig unter `releases/<version>/`, `state.json`
+  nennt die aktive und die vorherige, der Starter `run.py` startet die aktive. `config.json`, die
+  Datenbank, `backups/` und `venv/` liegen daneben im Installationsordner und gehören keiner
+  Fassung.
 - **Ablauf:** Archiv laden → in einem Zwischenordner prüfen (Dateien, `VERSION` in
-  `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Programmdateien tauschen →
-  Neustart. `data/`, `config.json`, `venv/`, `releases/` und `state.json` bleiben unberührt, ebenso jede Datenbank im
-  Programmordner (`*.db`, `*.db-wal`, `*.db-shm`, `*.db.*`, ebenso `*.sqlite` und `*.sqlite3`),
-  der Ordner `backups/` und die in der Konfiguration eingestellten Pfade für Datenbank und
-  Sicherung. Eine Datenbank in einem Unterordner schützt nur ihr eingestellter Pfad. Liegt ein
-  Datenpfad im Ordner `.update` oder in einem Ordner, den das Release selbst mitbringt (etwa
-  `energie/`), bricht das Update mit einer Meldung ab. Punkt-Dateien des Repos
-  (`.github` usw.) werden nicht installiert.
-- **Wichtig bei 0.9.1-rc1:** Diese Fassung schützt nur `data/`, `config.json` und `venv/`. Liegt
-  die Datenbank (Standard: `energie.db` neben `app.py`) woanders, verschiebt das Update **von
-  dieser Fassung aus** sie in `.update/backup/`, und es startet mit einer leeren Datenbank.
-  Vor dem Update auf die nächste Fassung die Datenbank nach `data/` legen und in `config.json`
-  `"db_path": "data/energie.db"` eintragen (Server vorher beenden, auch `-wal` und `-shm`
-  mitnehmen). Die alten Daten einer verunglückten Aktualisierung liegen noch in
-  `.update/backup/`; das nächste Update legt diesen Ordner als `.update/backup-rest-<Zeit>` beiseite,
-  statt ihn zu löschen.
-- **Getauscht** wird, was das Release mitbringt, plus die bekannten Programmnamen (`app.py`,
-  `energie/`, `static/`, `docs/` …). Andere Einträge im Programmordner, etwa ein dort
-  angelegter Ordner, bleiben liegen. Ein Backup eines früheren Tauschs überschreibt das Update
-  nie: Ein Rest eines gescheiterten Tauschs wird zuerst zurückgespielt, gelingt das nicht, bleibt
-  das Backup liegen und das Update bricht ab. Vor dem ersten Verschieben für das neue Release
-  prüft das Update dann die Rechte (ein Ordner, in den der Dienstbenutzer nicht schreiben darf,
-  lässt sich nicht verschieben); scheitert das, bricht es ab, ohne dass das neue Release etwas
-  verändert hat. Plan und Stand des Tauschs stehen in `.update/swap.json`. Das Backup der
-  vorletzten, schon bestätigten Fassung löscht das Update beim nächsten Tausch; lässt es sich nicht
-  löschen (etwa wegen eines Ordners von root darin), legt es den Rest als
-  `.update/backup-rest-<Zeit>` beiseite und macht weiter. Solche Ordner räumt das Update nie
-  selbst weg; sie dürfen von Hand gelöscht werden, sobald klar ist, dass nichts Wichtiges darin
-  liegt.
-- **Rückfall:** Die alte Fassung liegt in `.update/backup`. Startet die neue nicht stabil
-  (mehr als zwei Starts ohne Bestätigung) oder antwortet sie 3 Minuten nach dem Start nicht auf
-  `/api/health`, stellt der Server die alte wieder her. Das Release wird dann nicht noch einmal
-  versucht, oben erscheint eine Warnung. Ein neueres Release wird wieder versucht. Das gilt auch,
-  wenn schon der Dateitausch scheitert. Ist dabei sogar der Rückweg nicht vollständig gelungen,
-  steht in der Warnung „Programm unvollständig“, und die Reste der alten Fassung liegen in
-  `.update/backup`. Ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten
-  wiederholt. Ist nur der Startzähler in `.update/pending.json` unlesbar, wird neu gezählt. Lässt
-  er sich nicht speichern, startet die neue Fassung trotzdem, und ein Fehler steht im Log. Solche
-  Starts zählen nicht: Bleibt das so, greift der Rückfall nach Fehlstarts nicht. Dasselbe gilt
-  beim Start, wenn die ganze Datei unlesbar ist; der Wächter behandelt die Fassung dann als
-  unbestätigt: Antwortet sie, bestätigt er sie, sonst meldet die Seite, dass der Rückfall nicht
-  möglich ist (ohne die Marke kennt er die geschützten Namen nicht). Bestätigung und Rückfall
-  stehen als `"phase"` in der Marke (`confirmed` bzw. `rolled_back`), bevor aufgeräumt wird. Ein
-  begonnener Rückfall steht als `rolling_back` darin: Bricht er ab, setzt der nächste Start oder der
-  Wächter ihn fort, bestätigt wird die Fassung nie. Lässt sich eine Bestätigung nicht schreiben,
-  bleibt alles liegen, die Seite warnt, und der Wächter versucht es erneut (die Marke dann nicht löschen). Lässt sich
-  die Marke nicht löschen, gilt die Entscheidung deshalb auch nach einem Neustart; der Server räumt
-  später auf, die Seite meldet es, und ein neues Update wartet so lange. Lässt sich die Marke weder
-  schreiben noch löschen, entfällt der Neustart nach dem Rückfall. Startet der Server gar nicht mehr, weil `app.py` oder `energie/` fehlt (etwa nach
-  einem Stromausfall mitten im Tausch), kann er sich nicht selbst helfen: die Einträge aus
-  `.update/backup` von Hand in den Programmordner zurücklegen.
-- **Rechte:** Der Dienstbenutzer muss in das Programmverzeichnis schreiben dürfen (auf der VM
-  `/opt/energie-web` dem Benutzer `energie` gehören). Läuft der Server nicht unter systemd und
-  stürzt die neue Version vor dem ersten Start ab, bleibt er aus. Der Importtest vor dem Tausch
-  fängt das meiste ab.
+  `energie/about.py` muss zum Tag passen, Syntax, Importtest) → Datensicherung → als
+  `releases/<version>/` ablegen → `state.json` umschalten → Neustart. Die laufende Fassung wird
+  dabei nicht angefasst: Bricht das Update ab, bleibt alles, wie es war. Scheitert die
+  Datensicherung, wird nicht umgeschaltet. Punkt-Dateien des Repos (`.github` usw.) werden nicht
+  installiert.
+- **Bestätigung und Rückfall:** Nach etwa einer Minute fragt die neue Fassung sich selbst unter
+  `/api/health`. Antwortet sie, ist sie bestätigt; antwortet sie dreimal nacheinander nicht, schaltet
+  sie auf die vorherige zurück. Startet sie gar nicht (zweimal nicht stabil oder 10 Minuten ohne
+  Bestätigung), tut das der Starter. Das Release wird dann nicht noch einmal versucht, oben erscheint
+  eine Warnung; ein neueres Release wird versucht. Soll dasselbe noch einmal drankommen: den Server
+  beenden und den Eintrag unter `failed` in `state.json` löschen.
+- **Voraussetzung:** Aktualisiert wird nur, was über Versionsordner und `run.py` läuft. Ein
+  Git-Checkout wird nie umgestellt, er wird mit `git pull` aktualisiert; gibt es dort ein neueres
+  Release, meldet die Seite das, statt es zu installieren.
+- **Starter:** Nach der Bestätigung ersetzt die neue Fassung `run.py` im Installationsordner durch
+  ihre eigene. Das wirkt beim nächsten Start des Dienstes.
+- **Alte Fassungen** bleiben vorerst liegen. Ordner unter `releases/`, die in `state.json` weder
+  als `current` noch als `previous` stehen, dürfen von Hand gelöscht werden.
+- **Bestehende Installationen:** Die erste Fassung mit Versionsordnern installiert noch der
+  bisherige Updater. Beim ersten Start kopiert sie das Programm nach `releases/<version>/`, legt
+  `state.json` an, entfernt die Marken des bisherigen Updaters und gibt an den Starter ab; auch eine
+  unveränderte `energie.service` (Start von `app.py`) funktioniert weiter. Für diese eine Fassung
+  gibt es **keinen automatischen Rückfall**. Die bisherigen Programmdateien bleiben im
+  Installationsordner liegen; `.update/backup` darf gelöscht werden, sobald die neue Fassung läuft.
+  Ist ein früheres Update halb eingespielt (`.update/swap.json`), wird nicht umgestellt, und das
+  steht im Log.
+- **Wichtig bei 0.9.1-rc1:** Deren Updater schützt nur `data/`, `config.json` und `venv/`. Liegt die
+  Datenbank (Standard: `energie.db` neben `app.py`) woanders, verschiebt das Update **von dieser
+  Fassung aus** sie in `.update/backup/`, und es startet mit einer leeren Datenbank. Vor diesem
+  Update die Datenbank nach `data/` legen und in `config.json` `"db_path": "data/energie.db"`
+  eintragen (Server vorher beenden, auch `-wal` und `-shm` mitnehmen).
+- **Von Hand aktualisieren:** Den Dienst beenden, die neuen Programmdateien in den
+  Installationsordner kopieren und dort einmal `python app.py` starten (unter Linux als
+  Dienstbenutzer). Ist die Version neuer, wird sie übernommen und unter Bewährung gestartet, mit
+  Rückfall auf die bisherige. Danach mit Strg+C beenden und den Dienst wieder starten. Kopieren
+  allein reicht nicht: `run.py` startet die Fassung aus `releases/`.
+- **Rechte:** Der Dienstbenutzer muss in den Installationsordner schreiben dürfen (auf der VM
+  `/opt/energie-web` dem Benutzer `energie` gehören).
 - **Release anlegen:** `VERSION` in `energie/about.py` erhöhen, auf GitHub einen Release mit
   gleichem Tag erstellen (`VERSION = "0.9.1"` ↔ Tag `v0.9.1`; für Vorabversionen „Pre-release“
   ankreuzen).
@@ -491,7 +481,7 @@ python app.py --import-ha --since 2026-01-01
 python app.py --import-ha --ha-db "X:\home-assistant_v2.db"   # ohne Token, direkt aus der Recorder-Datenbank
 ```
 
-Aufrufen im Projektordner (dort liegt `app.py`), bei Bedarf mit `$env:ENERGIE_CONFIG` auf die
+Aufrufen im Installationsordner (dort liegt `app.py`), bei Bedarf mit `$env:ENERGIE_CONFIG` auf die
 verwendete Konfiguration (und `$env:ENERGIE_HOME` wie beim Server). Beim Import aus der Recorder-Datenbank wird auch der Tageshöchststand
 des Batterie-Ladestands übernommen.
 
@@ -506,10 +496,10 @@ des Batterie-Ladestands übernommen.
 
 ## Aufbau und Entwicklung
 
-- `run.py`: Starter für die geplanten Versionsordner ([Entwurf](docs/VERSIONSORDNER.md)). Heute
-  gleichwertig zu `python app.py`.
+- `run.py`: Starter; startet die aktive Fassung aus `releases/<version>/`, ohne Versionsordner das
+  `app.py` daneben ([Entwurf](docs/VERSIONSORDNER.md)).
 - `app.py`: Startpunkt. `energie/`: Backend (Erfassung, Speicher, Auswertung, HTTP, Alarme, Push,
-  mDNS, Auto-Update), `energie/connectors/`: Konnektor-Typen und Verwaltung.
+  mDNS, Auto-Update, Versionsordner), `energie/connectors/`: Konnektor-Typen und Verwaltung.
 - `static/`: Oberfläche als ES-Module ohne Build, Chart.js liegt lokal unter `static/vendor/`,
   funktioniert also offline. Icons unter `static/assets/`, Logo und Banner unter `docs/brand/`.
 - Tests: `python -m unittest discover -s tests -t .`, Stil: `ruff check .` und `ruff format .`

@@ -84,7 +84,7 @@ class StartupTest(unittest.TestCase):
         with (
             mock.patch.object(sys, "argv", ["app.py", *argv]),
             mock.patch.object(program.logging, "basicConfig"),
-            mock.patch.object(program, "startup_guard", return_value=False),
+            mock.patch.object(program, "use_release_layout", return_value=None),
             mock.patch.object(program, "data_dir", return_value=self.home),
             mock.patch.object(program, "config_file", return_value=self.path),
             mock.patch.object(program, "check_data_dir"),

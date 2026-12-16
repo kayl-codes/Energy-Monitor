@@ -31,7 +31,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | Datei | Aufgabe |
 |---|---|
 | `run.py` | Starter: Fassung aus `releases/` laut `state.json`, Rückfall, Neustart (Code 75–79) |
-| `app.py` | Start, Verdrahtung, Neustart, Rückfall-Wächter beim Start |
+| `app.py` | Start, Verdrahtung, Neustart, Übergabe an den Starter |
 | `energie/server.py` | HTTP: JSON-API und statische Dateien (`CONTENT_TYPES`, ETag/304) |
 | `energie/pwa.py`, `static/sw.js`, `static/pwa.js` | Web-App: Service Worker mit Dateiliste und Version aus den Dateiständen |
 | `energie/auth.py`, `auth_http.py` | Konten, Sitzungen, Notfall-Token; Rechte je Adresse |
@@ -44,7 +44,8 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 | `energie/alarms.py`, `notify.py`, `reports.py` | Schwellwerte, ntfy-Push, Berichte |
 | `energie/backup.py`, `export.py`, `ha_import.py` | Datensicherung, CSV, Import aus HA |
 | `energie/mdns.py` | `<name>.local` und Selbstschutz (Prüfung je Minute, max. 3 Neustarts) |
-| `energie/updater.py` | Auto-Update aus GitHub-Releases mit Rückfall |
+| `energie/updater.py` | Auto-Update aus GitHub-Releases, Bestätigung und Rückfall |
+| `energie/layout.py` | Versionsordner: Übernahme einer alten Installation, `run.py` erneuern |
 | `energie/about.py` | `VERSION`, Name, Autor |
 | `static/` | Oberfläche; `main.js`, `settings.js` (Einstellungs-Popup), Chart.js lokal in `vendor/` |
 | `static/i18n.js`, `lang/en.js`, `help.en.html` | Sprache der Oberfläche, englische Texte, englische Hilfe |
@@ -72,10 +73,7 @@ node --check --input-type=module < static/<datei>.js   # jedes geänderte JS-Mod
 - Keine persönlichen Daten (Namen, Heimnetz-Adressen, Pfade) ins Repo: Das Auto-Update verteilt
   jeden Eintrag im Hauptordner ohne führenden Punkt auf jede Installation, Ordner samt allem darin
   (auch versteckte Dateien in `docs/` oder `static/`). Draußen bleiben nur versteckte Einträge
-  direkt im Hauptordner, die Einträge aus `KEEP` in `energie/updater.py` (`data`, `config.json`,
-  `__pycache__`, `venv`, `releases`, `state.json`), die Treffer von `KEEP_PATTERNS` (Datenbanken, `backups`) und die Namen
-  der eingestellten Pfade aus `protected_names()`: Die verteilt das Update nicht, es lässt die
-  vorhandenen unverändert. Eine Release-Datei mit so einem Namen würde also nicht installiert.
+  direkt im Hauptordner.
   Darum liegt diese Datei unter `.claude/` und nicht im Hauptordner: Sie nennt Ports und
   Testaufbau des Entwicklers.
 

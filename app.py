@@ -19,7 +19,8 @@ import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from energie import i18n
+import run as starter
+from energie import i18n, layout
 from energie.alarms import AlarmMonitor
 from energie.auth import Auth, Busy, HashUnavailable, clean_name
 from energie.backup import BackupManager, BackupScheduler
@@ -38,7 +39,7 @@ from energie.reports import ReportScheduler
 from energie.server import App, make_handler
 from energie.sources import make_reader
 from energie.store import Store
-from energie.updater import UpdateWatcher, protected_names, startup_guard
+from energie.updater import UpdateWatcher
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -52,15 +53,23 @@ RESTART_CODE = 75
 MAX_CARRIED_RESTARTS = 4
 
 
+def program_dir():
+    """Installationsordner: unter dem Starter seiner, sonst der Ordner dieses Programms."""
+    return os.environ.get(STARTER_ENV) or BASE_DIR
+
+
 def data_dir():
     """Ordner, gegen den `config.json`, Datenbank und Sicherungen aufgelöst werden.
 
-    Ohne `ENERGIE_HOME` der Programmordner. Ein gesetzter, aber fehlender Ordner bricht ab:
-    Sonst liefe der Server still mit den Vorgaben oder einer leeren Datenbank.
+    Ohne `ENERGIE_HOME` der Installationsordner, auch wenn das Programm in `releases/<version>/`
+    liegt. Ein gesetzter, aber fehlender Ordner bricht ab: Sonst liefe der Server still mit den
+    Vorgaben oder einer leeren Datenbank.
     """
     home = os.environ.get(HOME_ENV)
     if not home:
-        return BASE_DIR
+        if layout.is_release_folder(BASE_DIR):
+            return os.path.dirname(os.path.dirname(BASE_DIR))
+        return program_dir()
     if not os.path.isdir(home):
         raise SystemExit(f"{HOME_ENV}={home} ist kein Ordner.")
     return os.path.abspath(home)
@@ -79,7 +88,7 @@ def has_content(path):
 def database_beside_program(config_path):
     """Datenbankpfad, den `config_path` mit dem Programmordner als Datenordner ergäbe."""
     try:
-        return load_config(config_path, BASE_DIR)["db_path"]
+        return load_config(config_path, program_dir())["db_path"]
     except (OSError, ValueError, TypeError) as exc:
         raise SystemExit(
             f"Bisherige Konfiguration {config_path} nicht lesbar: {exc}"
@@ -91,8 +100,8 @@ def previous_config_paths(config_path):
     # ohne ENERGIE_HOME benutzt, oder die Konfiguration ist schon umgezogen; auch die Datei
     # im Programmordner zählt: ENERGIE_CONFIG kann erst jetzt woandershin zeigen
     paths = (
-        config_file(BASE_DIR),
-        os.path.join(BASE_DIR, CONFIG_NAME),
+        config_file(program_dir()),
+        os.path.join(program_dir(), CONFIG_NAME),
         config_path,
     )
     return tuple(dict.fromkeys(paths))
@@ -116,7 +125,7 @@ def check_config(home, config_path):
     """Nie still mit den Vorgaben laufen, während die bisherige Konfiguration zurückblieb."""
     if os.path.isfile(config_path):
         return
-    previous = os.path.join(BASE_DIR, CONFIG_NAME)
+    previous = os.path.join(program_dir(), CONFIG_NAME)
     if os.path.isfile(previous):
         raise SystemExit(
             f"Konfiguration {config_path} fehlt, die bisherige liegt in {previous}. "
@@ -127,10 +136,10 @@ def check_config(home, config_path):
 
 def old_backup_dirs(config_path):
     """Sicherungsordner, die ohne ENERGIE_HOME in Gebrauch gewesen sein können."""
-    folders = {os.path.join(BASE_DIR, DEFAULTS["backup_dir"])}
+    folders = {os.path.join(program_dir(), DEFAULTS["backup_dir"])}
     for path in previous_config_paths(config_path):
         try:
-            folders.add(load_config(path, BASE_DIR)["backup_dir"])
+            folders.add(load_config(path, program_dir())["backup_dir"])
         except (OSError, ValueError, TypeError) as exc:
             # nur für den Hinweis gebraucht: kein Grund, den Start abzubrechen
             LOG.warning(
@@ -158,7 +167,7 @@ def warn_old_backups(config_path, backup_dir):
 
 def check_data_dir(home, config_path, cfg):
     """Mit eigenem Datenordner nie still ohne die bisherigen Daten starten."""
-    if home == BASE_DIR:
+    if home == program_dir():
         return
     LOG.info("Datenordner: %s", home)
     # z. B. die alte Zeile in energie.service nach dem Umzug: sonst gälten still die Vorgaben
@@ -213,6 +222,24 @@ def respawn():
         subprocess.Popen(args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang
         os._exit(0)
     os.execv(sys.executable, args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang
+
+
+def use_release_layout(command):
+    """Eine Installation im alten Aufbau nach `releases/` übernehmen und an den Starter abgeben.
+
+    Gibt dessen Exit-Code zurück; None, wenn dieser Prozess selbst weitermacht.
+    """
+    if layout.is_release_folder(BASE_DIR) or layout.is_checkout(BASE_DIR):
+        return None
+    created = not command and layout.adopt(BASE_DIR)  # ein Befehl stellt nichts um
+    if os.environ.get(STARTER_ENV):
+        # der Starter hat dieses app.py als Notbehelf gestartet: neu wählen lassen
+        if created:
+            respawn()
+        return None
+    if starter.active_release(BASE_DIR, starter.read_state(BASE_DIR)) is None:
+        return None
+    return starter.main(sys.argv[1:], BASE_DIR)
 
 
 def restart_process(server, mdns):
@@ -365,10 +392,9 @@ def main():
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
-    # unbestätigte neue Version startete nicht stabil: die alte ist zurück, neu starten
     command = args.import_ha or resetting  # kein Serverstart
-    if not command and startup_guard(BASE_DIR):
-        respawn()
+    if (code := use_release_layout(command)) is not None:
+        sys.exit(code)
     home = data_dir()
     config_path = config_file(home)
     cfg = load_config(config_path, home)
@@ -424,13 +450,11 @@ def main():
     app.mdns_watchdog.start()
     app.updater = UpdateWatcher(
         store,
-        BASE_DIR,
         request_restart,
         lambda: server_answers(cfg["port"]),
-        # Der Sicherungsordner ist einstellbar: gilt der Stand beim Update, nicht beim Start
-        keep=lambda: protected_names(
-            BASE_DIR, cfg["db_path"], backup.directory, config_path
-        ),
+        root=os.environ.get(STARTER_ENV),
+        running=os.environ.get(starter.VERSION_ENV),
+        backup=backup.run,
     )
     app.updater.start()
     write_pidfile()
