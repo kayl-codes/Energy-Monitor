@@ -961,10 +961,10 @@ class Deadline(Installation):
         super().setUp()
         self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 1})
 
-    def wait(self, polls, trial="0.9.2", supervisor=None):
+    def wait(self, polls, trial="0.9.2", supervisor=None, grace=1):
         """Aufrufe am Kind nach `polls` Wartetakten.
 
-        Frist 2 Takte, Gnadenfrist 1 Takt, neuer Blick nach 2 Takten.
+        Frist 2 Takte, Gnadenfrist `grace` Takte, neuer Blick nach 2 Takten.
         """
         supervisor = supervisor or run.Supervisor(self.root, [])
         supervisor.trial, supervisor.overdue = trial, False
@@ -973,7 +973,7 @@ class Deadline(Installation):
         child.wait.side_effect = [timeout] * polls + [0]
         with (
             mock.patch("run.CONFIRM_DEADLINE_S", 2 * run.POLL_S),
-            mock.patch("run.STOP_GRACE_S", run.POLL_S),
+            mock.patch("run.STOP_GRACE_S", grace * run.POLL_S),
             mock.patch("run.RECHECK_S", 2 * run.POLL_S),
             mock.patch.object(run.LOG, "error") as self.errors,
             mock.patch.object(run.LOG, "warning") as self.warnings,
@@ -997,6 +997,10 @@ class Deadline(Installation):
         self.warnings.assert_called_once()
         with mock.patch("run.read_state", side_effect=unreadable):
             self.assertEqual(self.wait(4), ["terminate"])
+        # die Gnadenfrist zählt ab dem späteren Blick, nicht ab der ersten Frist
+        for polls, calls in ((5, ["terminate"]), (6, ["terminate", "kill"])):
+            with mock.patch("run.read_state", side_effect=unreadable):
+                self.assertEqual(self.wait(polls, grace=2), calls)
 
     def test_a_stop_signal_replaces_the_deadline(self):
         supervisor = run.Supervisor(self.root, [])
@@ -1009,6 +1013,7 @@ class Deadline(Installation):
         supervisor = run.Supervisor(self.root, [])
         self.assertEqual(self.wait(6, supervisor=supervisor), ["terminate", "kill"])
         self.assertEqual(self.wait(1, supervisor=supervisor), [])
+        self.assertEqual(self.wait(2, supervisor=supervisor), ["terminate"])
 
     def test_a_confirmed_version_is_left_alone(self):
         self.state(current="0.9.2", previous="0.9.1", pending=None)
