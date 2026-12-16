@@ -7,6 +7,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Added
 
+- Test-Eintrag zur Prüfung der Sourcery-Abschaltung (wird wieder entfernt, PR bitte nicht mergen).
+
 - Kanal-Schlüssel in `config.json` müssen eindeutig sein und dürfen nicht wie Quellen oder Gruppen heißen
   (`pv`, `grid_import`, `house`, `soc`, `meter_import`, `g1` …). Der Server startet sonst nicht und
   nennt den Schlüssel. `--reset-password` geht trotzdem. Bereits gespeicherte
