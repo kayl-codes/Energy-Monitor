@@ -38,6 +38,11 @@ STOP_GRACE_S = 10
 # Lief eine Fassung so lange, war ein Neustart oder Stopp gewollt und kein Fehlstart. Kürzer:
 # vor dem Neustart warten, sonst drehte eine Fassung, die gleich wieder neu startet, im Kreis.
 HEALTHY_RUN_S = 30
+# So lange darf eine Fassung unter Bewährung laufen, ohne sich zu bestätigen (ihr Wächter tut das
+# nach etwa einer Minute und schaltet nach dreien selbst zurück). Danach hängt sie: Der Starter
+# beendet sie, der Versuch bleibt gezählt. Gezählt wird seine Wartezeit, nicht die Uhr: Nach einem
+# Ruhezustand des Rechners gälte sonst eine gesunde Fassung als hängend.
+CONFIRM_DEADLINE_S = 600
 # Beendet das Stopp-Signal die Fassung, kann es den Starter noch nicht erreicht haben (systemd
 # schickt es an beide). Er wartet kurz darauf: Kommt keines, hat jemand anders die Fassung beendet.
 STOP_CODES = frozenset({-signal.SIGTERM, -signal.SIGINT})
@@ -193,6 +198,12 @@ def roll_back(root, state, reason):
     return previous
 
 
+def unconfirmed(root, name):
+    """Steht `name` noch als unbestätigte aktive Fassung in `state.json`?"""
+    state = read_state(root)
+    return state.get("current") == name and state.get("pending") is not None
+
+
 def attempts_of(pending):
     value = pending.get("attempts") if isinstance(pending, dict) else None
     return value if type(value) is int and value > 0 else 0
@@ -309,6 +320,9 @@ class Supervisor:
         self.stopped_at = 0.0
         self.terminated = False
         self.forgiven = 0
+        # Name der laufenden Fassung unter Bewährung, solange die Frist läuft
+        self.trial = None
+        self.overdue = False  # die Frist ist abgelaufen, die Fassung wird beendet
 
     def on_signal(self, signum, _frame=None):
         # das erste Signal gibt die Zeit vor; ein späteres SIGINT nimmt dem SIGTERM nichts weg
@@ -355,13 +369,34 @@ class Supervisor:
             )
             child.terminate()
 
+    def enforce_deadline(self, child, waited):
+        """Beendet eine Fassung, die sich in der Frist nicht bestätigt hat; hart, wenn sie bleibt."""
+        if self.overdue:
+            if waited >= CONFIRM_DEADLINE_S + STOP_GRACE_S:
+                child.kill()
+        elif self.trial and waited >= CONFIRM_DEADLINE_S:
+            if not unconfirmed(self.root, self.trial):
+                self.trial = None  # bestätigt: nicht weiter nachsehen
+                return
+            self.overdue = True
+            LOG.error(
+                "Fassung %s nach %s s nicht bestätigt, wird beendet",
+                self.trial,
+                CONFIRM_DEADLINE_S,
+            )
+            child.terminate()
+
     def wait(self, child):
+        waited = 0.0
         while True:
             try:
                 return child.wait(POLL_S)
             except subprocess.TimeoutExpired:
                 if self.stop_signal is not None:
                     self.stop_child(child)
+                else:
+                    waited += POLL_S
+                    self.enforce_deadline(child, waited)
 
     def launch(self, name):
         """Exit-Code der Fassung; `name` None: das `app.py` neben dem Starter."""
@@ -414,23 +449,37 @@ class Supervisor:
                 return
             time.sleep(POLL_S)
 
+    def startable(self, name):
+        """False, wenn es nichts zu starten gibt; meldet den Rückgriff auf das `app.py` daneben."""
+        if name:
+            return True
+        if not os.path.isfile(self.fallback_script()):
+            LOG.error("Keine startbare Fassung in %s", self.root)
+            return False
+        if os.path.isdir(os.path.join(self.root, RELEASES_NAME)):
+            LOG.error(
+                "%s ohne vollständige Fassung, starte %s", RELEASES_NAME, APP_NAME
+            )
+        return True
+
+    def supervise(self, name, on_trial):
+        """Ein Start der Fassung bis zu ihrem Ende → (Exit-Code, Laufzeit)."""
+        self.trial, self.overdue = name if on_trial else None, False
+        started = time.monotonic()
+        code = self.launch(name)
+        ran = time.monotonic() - started
+        if not self.overdue and self.may_be_stop(code, on_trial):
+            self.await_signal()
+        if on_trial and self.forgivable(code, ran):
+            forgive_attempt(self.root)
+        return code, ran
+
     def run(self):
         while not self.stopping():
             name, on_trial = self.choose()
-            if not name and not os.path.isfile(self.fallback_script()):
-                LOG.error("Keine startbare Fassung in %s", self.root)
+            if not self.startable(name):
                 return 1
-            if not name and os.path.isdir(os.path.join(self.root, RELEASES_NAME)):
-                LOG.error(
-                    "%s ohne vollständige Fassung, starte %s", RELEASES_NAME, APP_NAME
-                )
-            started = time.monotonic()
-            code = self.launch(name)
-            ran = time.monotonic() - started
-            if self.may_be_stop(code, on_trial):
-                self.await_signal()
-            if on_trial and self.forgivable(code, ran):
-                forgive_attempt(self.root)
+            code, ran = self.supervise(name, on_trial)
             if self.stopping():
                 break
             if not self.start_again(name, on_trial, code, ran):
@@ -445,6 +494,8 @@ class Supervisor:
         """
         if self.stopping():
             return True
+        if self.overdue:
+            return False
         restart = 0 <= code - RESTART_CODE <= MAX_CARRIED_RESTARTS
         if restart and ran >= HEALTHY_RUN_S and self.forgiven < MAX_FORGIVEN_RESTARTS:
             self.forgiven += 1
@@ -453,6 +504,8 @@ class Supervisor:
 
     def start_again(self, name, on_trial, code, ran):
         """Neustart auf Wunsch der Fassung, oder ein neuer Versuch unter Bewährung."""
+        if self.overdue:
+            return True  # ihr Code zählt nicht; der nächste Start zählt weiter oder schaltet zurück
         if self.restart_requested(code):
             if ran < HEALTHY_RUN_S:
                 time.sleep(RETRY_S)
