@@ -38,11 +38,14 @@ STOP_GRACE_S = 10
 # Lief eine Fassung so lange, war ein Neustart oder Stopp gewollt und kein Fehlstart. Kürzer:
 # vor dem Neustart warten, sonst drehte eine Fassung, die gleich wieder neu startet, im Kreis.
 HEALTHY_RUN_S = 30
-# So lange darf eine Fassung unter Bewährung laufen, ohne sich zu bestätigen (ihr Wächter tut das
-# nach etwa einer Minute und schaltet nach dreien selbst zurück). Danach hängt sie: Der Starter
-# beendet sie, der Versuch bleibt gezählt. Gezählt wird seine Wartezeit, nicht die Uhr: Nach einem
-# Ruhezustand des Rechners gälte sonst eine gesunde Fassung als hängend.
+# So lange darf eine Fassung unter Bewährung laufen, ohne sich zu bestätigen (`pending` in
+# `state.json` löschen). Danach hängt sie: Der Starter beendet sie, der Versuch bleibt gezählt.
+# Gezählt wird seine Wartezeit, nicht die Uhr: Nach einem Ruhezustand des Rechners gälte sonst eine
+# gesunde Fassung als hängend.
 CONFIRM_DEADLINE_S = 600
+RECHECK_S = (
+    60  # gibt `state.json` an der Frist keine Auskunft, so viel später noch einmal
+)
 # Beendet das Stopp-Signal die Fassung, kann es den Starter noch nicht erreicht haben (systemd
 # schickt es an beide). Er wartet kurz darauf: Kommt keines, hat jemand anders die Fassung beendet.
 STOP_CODES = frozenset({-signal.SIGTERM, -signal.SIGINT})
@@ -199,9 +202,14 @@ def roll_back(root, state, reason):
 
 
 def unconfirmed(root, name):
-    """Steht `name` noch als unbestätigte aktive Fassung in `state.json`?"""
+    """Ist `name` noch unbestätigt? None, wenn `state.json` keine Auskunft gibt."""
     state = read_state(root)
-    return state.get("current") == name and state.get("pending") is not None
+    if not state:
+        return None
+    if state.get("current") != name:
+        LOG.warning("%s ist nicht mehr die aktive Fassung, läuft aber noch", name)
+        return False
+    return state.get("pending") is not None
 
 
 def attempts_of(pending):
@@ -322,6 +330,7 @@ class Supervisor:
         self.forgiven = 0
         # Name der laufenden Fassung unter Bewährung, solange die Frist läuft
         self.trial = None
+        self.check_at = 0.0  # Wartezeit, ab der die Frist (wieder) geprüft wird
         self.overdue = False  # die Frist ist abgelaufen, die Fassung wird beendet
 
     def on_signal(self, signum, _frame=None):
@@ -372,22 +381,32 @@ class Supervisor:
     def enforce_deadline(self, child, waited):
         """Beendet eine Fassung, die sich in der Frist nicht bestätigt hat; hart, wenn sie bleibt."""
         if self.overdue:
-            if waited >= CONFIRM_DEADLINE_S + STOP_GRACE_S:
+            if waited >= self.check_at + STOP_GRACE_S:
+                LOG.error("Fassung %s endet nicht, wird hart beendet", self.trial)
+                self.check_at = float("inf")  # einmal genügt
                 child.kill()
-        elif self.trial and waited >= CONFIRM_DEADLINE_S:
-            if not unconfirmed(self.root, self.trial):
+        elif self.trial and waited >= self.check_at:
+            pending = unconfirmed(self.root, self.trial)
+            if pending is None:
+                LOG.warning(
+                    "Bestätigung von %s nicht prüfbar, neuer Blick in %s s",
+                    self.trial,
+                    RECHECK_S,
+                )
+                self.check_at = waited + RECHECK_S
+            elif not pending:
                 self.trial = None  # bestätigt: nicht weiter nachsehen
-                return
-            self.overdue = True
-            LOG.error(
-                "Fassung %s nach %s s nicht bestätigt, wird beendet",
-                self.trial,
-                CONFIRM_DEADLINE_S,
-            )
-            child.terminate()
+            else:
+                self.overdue = True
+                LOG.error(
+                    "Fassung %s nach %d s nicht bestätigt, wird beendet",
+                    self.trial,
+                    waited,
+                )
+                child.terminate()
 
     def wait(self, child):
-        waited = 0.0
+        waited, self.check_at = 0.0, CONFIRM_DEADLINE_S
         while True:
             try:
                 return child.wait(POLL_S)
@@ -492,10 +511,10 @@ class Supervisor:
         Ein Stopp-Signal des Starters selbst nie als Fehler. Ein Neustart auf Wunsch der Fassung
         nur nach einem gesunden Lauf und höchstens `MAX_FORGIVEN_RESTARTS`-mal.
         """
+        if self.overdue:
+            return False  # auch wenn inzwischen ein Stopp-Signal kam
         if self.stopping():
             return True
-        if self.overdue:
-            return False
         restart = 0 <= code - RESTART_CODE <= MAX_CARRIED_RESTARTS
         if restart and ran >= HEALTHY_RUN_S and self.forgiven < MAX_FORGIVEN_RESTARTS:
             self.forgiven += 1

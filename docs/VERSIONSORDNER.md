@@ -77,7 +77,8 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
   (etwa vor dem Start des Servers) oder kann sich nicht bestätigen: Der Starter beendet sie, nach
   10 s hart, und startet neu, egal mit welchem Code sie endet. Der Versuch bleibt gezählt, nach
   zweien folgt der Rückfall. Gezählt wird die Wartezeit des Starters, nicht die Uhr, damit ein
-  Ruhezustand des Rechners keine gesunde Fassung trifft.
+  Ruhezustand des Rechners keine gesunde Fassung trifft. Gibt `state.json` an der Frist keine
+  Auskunft, sieht er jede Minute erneut nach.
 - Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
 - Gezählt wird jeder Start unter Bewährung. Der Starter nimmt den Versuch zurück, wenn er selbst
   ein Stopp-Signal bekam (Reboot, `systemctl restart`; auch nach wenigen Sekunden) oder wenn die
