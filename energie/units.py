@@ -36,7 +36,7 @@ def entity_hints(available, known, circuits):
     """
     out = {}
     for entity in available:
-        info = known.get(entity, {})
+        info = known[entity] if entity in known else {}
         out[entity] = {
             "unit": info.get("unit") or guess_unit(entity),
             "channel": bool(info.get("channel")) or entity in circuits,
