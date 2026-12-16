@@ -73,6 +73,10 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 - Jede Verbindung hat ein Zeitlimit; Hintergrund-Threads überleben Ausnahmen und loggen sie.
 - Fehlende Werte werden als fehlend gezeigt, nicht still als 0 verrechnet.
 - Neustart-Auslöser sind begrenzt (keine Endlosschleife).
+- Überwachter Prozess (Starter `run.py`): Für jeden Weg, auf dem die Fassung endet (Code 0, Signal
+  von außen, Neustart-Code, Absturz, Abbruch durch den Starter selbst), steht fest, ob er als
+  Startversuch zählt, ob neu gestartet wird und womit der Starter endet. Jeder Weg hat einen Test
+  (Funde aus PR #46).
 
 ## Code und Oberfläche
 
