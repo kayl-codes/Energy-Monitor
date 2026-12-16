@@ -81,6 +81,7 @@ EN = {
     "Lage der Hauptwandler muss sub oder grid sein": "Main CT position must be sub or grid",
     "Gruppenname fehlt": "Group name is missing",
     "Mindestens ein bekannter Kreis muss gewählt sein": "At least one known circuit must be selected",
+    "Spalte ist keine Zeichenkette": "Column is not a text value",
     "Konnektoren sind hier nicht verfügbar": "Connectors are not available here",
     "Auto-Update ist hier nicht verfügbar": "Auto-update is not available here",
     "Neustart ist hier nicht verfügbar": "Restart is not available here",
@@ -452,6 +453,12 @@ EN = {
     "HA hat den Token abgelehnt": "HA rejected the token",
     "HA-Statistik: {}": "HA statistics: {}",
     "falsches Geheimnis": "wrong secret",
+    "Zugriff muss eine Liste von Kreisen sein": "Access must be a list of circuits",
+    "Kreis-Schlüssel müssen Text sein": "Circuit keys must be text",
+    "Unbekannter Kreis: {}": "Unknown circuit: {}",
+    "Freigaben müssen ein Objekt sein": "Permissions must be an object",
+    "Freigaben sind wahr oder falsch": "Permissions are true or false",
+    "Unbekannte Freigabe: {}": "Unknown permission: {}",
 }
 
 MONTHS = (

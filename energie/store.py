@@ -15,6 +15,15 @@ import secrets
 import sqlite3
 import threading
 
+from .access import (
+    check_access_shape,
+    clean_flags,
+    dump_access,
+    dump_flags,
+    is_damaged,
+    load_access,
+    load_flags,
+)
 from .config import is_reserved_key
 
 LOG = logging.getLogger("energie")
@@ -98,6 +107,8 @@ ADDED_COLUMNS = (
     ("grp", "alarm_w", "REAL"),
     ("alarm", "push_start", "INTEGER"),  # 1 = Push gesendet, 0 = Fehler, NULL = nicht
     ("alarm", "push_end", "INTEGER"),
+    ("account", "access", "TEXT"),  # JSON-Liste freigegebener Kreise, NULL = alle
+    ("account", "flags", "TEXT"),  # JSON-Freigaben (access.FLAGS)
 )
 PUSH_COLUMNS = {"start": "push_start", "end": "push_end"}
 ALARM_FIELDS = (
@@ -140,12 +151,34 @@ def _latest(rows):
     return max(found, key=lambda r: r[0]) if found else None
 
 
-INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created) VALUES (?, ?, ?, ?)"
+INSERT_ACCOUNT = "INSERT INTO account(name, role, pw, created, access, flags) VALUES (?, ?, ?, ?, ?, ?)"
 # „ein Administrator bleibt“ ist Bedingung derselben Anweisung wie die Änderung, auch wenn
 # ein zweiter Prozess gerade den anderen herabstuft oder löscht; feste Texte, nichts eingesetzt
+# Herabstufung zu „user“: danach sieht das Konto nichts, bis die Freigaben neu gesetzt sind
+# (eine alte Liste aus der Zeit als Administrator würde sonst wieder greifen)
 SQL_SET_ROLE = (
-    "UPDATE account SET role = ? WHERE name = ? AND (? = 'admin' OR role != 'admin' "
-    "OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+    "UPDATE account SET role = ?, access = CASE WHEN ? = 'user' AND role != 'user' "
+    "THEN '[]' ELSE access END WHERE name = ? AND (? = 'admin' "
+    "OR role != 'admin' OR EXISTS (SELECT 1 FROM account WHERE role = 'admin' AND name != ?))"
+)
+# versioniert: Ein geänderter Trigger braucht einen neuen Namen, sonst bleibt der alte bestehen
+SQL_ACCESS_DEFAULT = (
+    "CREATE TRIGGER IF NOT EXISTS account_access_default_v1 AFTER INSERT ON account "
+    "WHEN NEW.access IS NULL AND NEW.role = 'user' BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+)
+# jede Herabstufung zu „user“ leert die Liste, auch über andere Wege (etwa set_password mit Rolle)
+SQL_ACCESS_DEMOTE = (
+    "CREATE TRIGGER IF NOT EXISTS account_access_demote_v2 AFTER UPDATE OF role ON account "
+    "WHEN NEW.role = 'user' AND OLD.role != 'user' BEGIN "
+    "UPDATE account SET access = '[]' WHERE name = NEW.name; END"
+)
+# v1 war nur für NULL-Listen gedacht und ist durch v2 ersetzt
+SQL_DROP_DEMOTE_V1 = "DROP TRIGGER IF EXISTS account_access_demote_v1"
+# Ein Benutzer bekommt nie NULL („alle“): ohne Liste sieht er nichts
+SQL_SET_ACCESS = (
+    "UPDATE account SET access = CASE WHEN role = 'user' THEN COALESCE(?, '[]') ELSE ? END, "
+    "flags = ? WHERE name = ?"
 )
 SQL_DELETE_ACCOUNT = (
     "DELETE FROM account WHERE name = ? AND (role != 'admin' "
@@ -165,9 +198,22 @@ def _discard_database(path):
             os.remove(path + suffix)
 
 
+def _account_of(row):
+    """Konto aus einer Zeile (Name, Rolle, Passwort-Hash, Freigaben, Schalter)."""
+    return {
+        "name": row[0],
+        "role": row[1],
+        "pw": row[2],
+        "access": load_access(row[3]),
+        "flags": load_flags(row[4]),
+    }
+
+
 class Store:
     def __init__(self, path, channels, default_price):
         self._lock = threading.Lock()
+        # Kontonamen mit defekten Freigaben, je Start einmal gemeldet
+        self._warned_damaged = set()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA journal_mode = WAL")
@@ -217,17 +263,43 @@ class Store:
             )
 
     def _add_columns(self):
-        """Ältere Datenbanken um neue Spalten ergänzen."""
-        with self._db:
-            for table, column, kind in ADDED_COLUMNS:
-                # Tabellen- und Spaltennamen aus fester Liste, nie aus Eingaben
-                names = {
-                    r[1] for r in self._db.execute(f"PRAGMA table_info({table})")
-                }  # NOSONAR S2077: feste Liste
-                if column not in names:
-                    self._db.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
-                    )  # NOSONAR S2077: feste Liste
+        """Ältere Datenbanken um neue Spalten und Trigger ergänzen, in einer Transaktion.
+
+        `BEGIN IMMEDIATE` sperrt Schreibzugriffe anderer Prozesse, bis alles fertig ist. Ohne das
+        könnte ein Konto zwischen Spalte und Trigger ohne Freigabe-Regel entstehen, und die
+        Prüfung auf fehlende Spalten könnte zwischen zwei Prozessen gegeneinander laufen.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for table, column, kind in ADDED_COLUMNS:
+                    self._add_column(table, column, kind)
+                self._db.execute(SQL_ACCESS_DEFAULT)
+                self._db.execute(SQL_DROP_DEMOTE_V1)
+                self._db.execute(SQL_ACCESS_DEMOTE)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._roll_back_migration()
+                raise
+
+    def _roll_back_migration(self):
+        """Offene Migration zurücknehmen; der ursprüngliche Fehler bleibt der gemeldete."""
+        if not self._db.in_transaction:
+            return
+        try:
+            self._db.execute("ROLLBACK")
+        except sqlite3.Error as error:
+            LOG.warning("Zurückrollen der Migration fehlgeschlagen: %s", error)
+
+    def _add_column(self, table, column, kind):
+        # Tabellen- und Spaltennamen aus fester Liste, nie aus Eingaben
+        names = {
+            r[1] for r in self._db.execute(f"PRAGMA table_info({table})")
+        }  # NOSONAR S2077: feste Liste
+        if column not in names:
+            self._db.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
+            )  # NOSONAR S2077: feste Liste
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -269,11 +341,58 @@ class Store:
         return [{"name": n, "role": r, "created": c} for n, r, c in rows]
 
     def account(self, name):
-        row = self._one("SELECT name, role, pw FROM account WHERE name = ?", (name,))
-        return {"name": row[0], "role": row[1], "pw": row[2]} if row else None
+        row = self._one(
+            "SELECT name, role, pw, access, flags FROM account WHERE name = ?", (name,)
+        )
+        if not row:
+            return None
+        self._warn_damaged(row)
+        return _account_of(row)
 
-    def add_account(self, name, role, pw, created):
-        self._write(INSERT_ACCOUNT, (name, role, pw, created))
+    def _warn_damaged(self, row):
+        """Meldet defekte Freigaben eines Kontos einmal je Start, ohne die Werte zu protokollieren."""
+        if not (is_damaged(row[3], list) or is_damaged(row[4], dict)):
+            return
+        # Prüfen und Eintragen zusammen, sonst meldet ein Parallelzugriff doppelt
+        with self._lock:
+            if row[0] in self._warned_damaged:
+                return
+            self._warned_damaged.add(row[0])
+        LOG.warning(
+            "Gespeicherte Freigaben von %r sind defekt und gelten als nichts",
+            row[0],
+        )
+
+    def add_account(self, name, role, pw, created, access=None, flags=None):
+        """Konto anlegen; `access` sind die freigegebenen Kreise (None = alle).
+
+        Ein Benutzer ohne Liste bekommt durch einen Trigger „nichts sichtbar“ ([]).
+        """
+        self._write(
+            INSERT_ACCOUNT,
+            (
+                name,
+                role,
+                pw,
+                created,
+                dump_access(check_access_shape(access)),
+                dump_flags(clean_flags(flags)),
+            ),
+        )
+
+    def set_account_access(self, name, access, flags):
+        """Freigaben eines Kontos setzen → False, wenn es dieses Konto nicht gibt.
+
+        `access` ist eine Liste oder None (bei Administratoren: alle); ein Benutzer bekommt bei None
+        „nichts“. `flags` fehlt ein Schalter, gilt der Standard.
+        """
+        value = dump_access(check_access_shape(access))
+        return (
+            self._write(
+                SQL_SET_ACCESS, (value, value, dump_flags(clean_flags(flags)), name)
+            ).rowcount
+            == 1
+        )
 
     def create_first_admin(self, account, setting, session):
         """Erstes Konto, Notfall-Token und Sitzung zusammen speichern: ganz oder gar nicht.
@@ -283,9 +402,9 @@ class Store:
         """
         with self._lock, self._db:
             first = self._db.execute(
-                "INSERT INTO account(name, role, pw, created) SELECT ?, ?, ?, ? "
+                "INSERT INTO account(name, role, pw, created, flags) SELECT ?, ?, ?, ?, ? "
                 "WHERE NOT EXISTS (SELECT 1 FROM account)",
-                account,
+                (*account, dump_flags(clean_flags(None))),
             )
             if first.rowcount != 1:
                 return False
@@ -295,7 +414,7 @@ class Store:
 
     def set_account_role(self, name, role):
         """→ False, wenn nichts geändert wurde: kein solches Konto oder letzter Administrator."""
-        return self._write(SQL_SET_ROLE, (role, name, role, name)).rowcount == 1
+        return self._write(SQL_SET_ROLE, (role, role, name, role, name)).rowcount == 1
 
     def set_password(self, name, pw, role=None, keep="", expected=None):
         """Passwort (und ggf. Rolle) setzen und die Sitzungen außer `keep` beenden, in einem Schritt.
