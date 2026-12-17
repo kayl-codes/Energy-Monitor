@@ -65,9 +65,10 @@ class BeforeUpdateTest(unittest.TestCase):
     def test_a_clock_set_back_does_not_delete_the_backup_just_written(self):
         for day in (7, 8, 9):
             self.manager.run(local_ts(2026, 12, day, 3), record=False)
-        name = self.manager.run(local_ts(2026, 12, 1, 3), record=False)["name"]
-        self.assertIn(name, self.names())
-        self.assertEqual(len(self.names()), 3)
+        self.manager.run(local_ts(2026, 12, 1, 3), record=False)
+        self.assertEqual(
+            self.names(), [f"energie-update-2026120{d}-030000.db" for d in (1, 8, 9)]
+        )
 
     def test_only_the_newest_three_are_kept(self):
         for day in (1, 2, 3, 4):
