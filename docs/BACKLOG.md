@@ -51,13 +51,10 @@ Geprüft gegen den Code am 02.12.2026.
 
 14. **Deye:** nur gegen nachgebaute Gegenstellen getestet. Beim ersten echten Anschluss `pv`,
     `battery`, `grid` und `soc` mit dem Display vergleichen (Faktoren und Vorzeichen).
-15. **Auto-Update unter echten Bedingungen:** Das erste Update aus einem echten GitHub-Release
-    (0.9.1-rc1 → rc2, Linux-VM, 05.12.2026) scheiterte am Dateitausch. Der überarbeitete Tausch
-    lief am 09.12.2026 auf der Linux-VM unter echten Rechten (Python 3.13, nachgebaute Pakete in
-    einem eigenen Testordner, vier Fälle: Update samt Rückfall, Ordner von root im Programm, fremder
-    Ordner von root im Programmordner, Ordner von root im alten Backup); alle bestanden. Offen ist
-    ein Update mit ihm aus einem echten Release. Den Wechsel von rc2 auf die nächste Fassung führt
-    noch der alte Updater aus.
+15. **Auto-Update unter echten Bedingungen:** Die Versionsordner sind nur mit nachgebauten
+    Releases geprüft. Offen auf der Linux-VM mit `systemd`: die Umstellung einer bisherigen
+    Installation durch den alten Updater (erstes Release mit `releases/`), danach ein Update samt
+    Rückfall aus einem echten GitHub-Release, auch mit noch unveränderter `energie.service`.
 16. **mDNS-Selbstschutz:** Der Neustart bei echtem Ausfall ist nur per Test abgedeckt.
 17. **Web-App:** „Zum Home-Bildschirm“, Service Worker und Anmeldung über `tailscale serve` auf
     einem echten iPhone nicht geprüft (nur Edge am PC über `localhost`). Dabei prüfen, ob
@@ -69,33 +66,13 @@ Geprüft gegen den Code am 02.12.2026.
 18. Backup: Ist der Text der Ausnahme leer (`str(exc)`), geht die Push-Meldung „Backup
     fehlgeschlagen“ ohne Grund hinaus. Dann den Ausnahmetyp oder einen festen Text einsetzen
     (`BackupManager.tick` in `energie/backup.py`).
-19. **Auto-Update: Abbruch mitten im Dateitausch** (Stromausfall, Prozess beendet): Der Tausch
-    ist wiederholbar und `.update/swap.json` hält den Stand, aber `app.py` liegt dann womöglich
-    schon im Backup, und beim Start läuft kein Code, der es zurückholt. Ideen: `app.py` als
-    letzten Eintrag aus dem Programmordner nehmen und als ersten zurückbringen, oder ein
-    kleiner Starter, der vor dem Import einen unfertigen Tausch zurückspielt. Zuerst prüfen,
-    ob der Aufwand für den Fall gerechtfertigt ist. Gleiche Klasse: Absturz zwischen dem
-    Vermerk „done“ in `swap.json` und dem Schreiben der Update-Marke. Beim Start fällt das nicht
-    auf, die neue Fassung läuft ohne Rückfallschutz; erst das nächste Update erkennt den Tausch
-    als unterbrochen und spielt ihn zurück. Auch hier hilft erst das nächste Update, wenn sich der
-    Stand „restoring“ nicht schreiben lässt und der Rückweg zugleich scheitert (die Warnung auf
-    der Seite zeigt das unvollständige Programm). Ebenso: Bleibt `energie/` nach einem
-    gescheiterten Rückweg im Backup und der Rechner startet vor dem nächsten Versuch neu, kann
-    `app.py` es nicht importieren; die Dateien sind dann von Hand zurückzukopieren.
-    Erledigt sich mit Punkt 21 (Versionsordner statt Dateitausch).
-20. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
+19. Service Worker: `tests/test_sw.py` führt `static/sw.js` unter Node mit nachgebauten
     Browser-Schnittstellen aus (Install, Aktivierung, Cache-Fehler); ohne `node` wird übersprungen,
     die CI richtet Node 24 ein. Nicht abgedeckt: `static/pwa.js` (Neuladen nach `controllerchange`,
     Prüfung beim Zurückholen) und das Verhalten in einem echten Browser.
 
 ## Größerer Umbau
 
-21. **Auto-Update mit Versionsordnern statt Dateitausch:** Jede Fassung liegt in
-    `releases/<version>/`, ein stabiler Starter (`app.py` im Hauptordner) startet die in
-    `state.json` genannte; ein Update legt die neue Fassung fertig daneben und schaltet erst dann
-    um (atomar per `os.replace`, kein Link, keine Administratorrechte unter Windows). Der Rückfall
-    ist das Zurückschalten und liegt im Starter, nicht in der möglicherweise defekten Fassung.
-    Löst Punkt 19 und die Klasse hinter EM-058, 061, 066 und 067; `swap`, `restore` und die
-    Schutzlisten für Datenpfade entfallen. Dazu eine Versionsauswahl in den Einstellungen
-    (auch Downgrade). Entwurf, offene Fragen und Aufteilung in Pull Requests:
-    [VERSIONSORDNER.md](VERSIONSORDNER.md).
+21. **Versionsauswahl:** Die Versionsordner sind eingebaut ([VERSIONSORDNER.md](VERSIONSORDNER.md)).
+    Offen sind die Auswahl in den Einstellungen samt Downgrade, das Aufräumen alter Ordner unter
+    `releases/` (die letzten drei bleiben) und optional das Nachladen älterer Releases.

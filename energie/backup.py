@@ -32,6 +32,9 @@ KEEP_MAX = 365
 DEFAULTS = {"enabled": True, "time": "03:00", "keep": 14, "dir": ""}
 DIR_MAX = 400
 NAME_PATTERN = re.compile(r"^energie-\d{8}-\d{6}\.db$")
+# Sicherungen vor einem Update zählen getrennt: Sie dürfen keine tägliche verdrängen
+UPDATE_NAME_PATTERN = re.compile(r"^energie-update-\d{8}-\d{6}\.db$")
+UPDATE_KEEP = 3
 
 
 def clean_settings(raw):
@@ -90,13 +93,13 @@ class BackupManager:
         except OSError as exc:
             raise ValueError(f"Backup-Ordner nicht beschreibbar: {exc}") from exc
 
-    def files(self):
+    def files(self, pattern=NAME_PATTERN):
         """[{name, size, ts}] der vorhandenen Sicherungen, neueste zuerst."""
         if not os.path.isdir(self.directory):
             return []
         out = []
         for name in os.listdir(self.directory):
-            if NAME_PATTERN.match(name):
+            if pattern.match(name):
                 stat = os.stat(os.path.join(self.directory, name))
                 out.append({"name": name, "size": stat.st_size, "ts": stat.st_mtime})
         return sorted(out, key=lambda f: f["name"], reverse=True)
@@ -110,29 +113,36 @@ class BackupManager:
             "files": self.files(),
         }
 
-    def run(self, now=None):
+    def run_before_update(self):
+        """Sicherung vor einem Update: eigener Name, eigene Anzahl, ohne Einfluss auf die tägliche."""
+        return self.run(record=False)
+
+    def run(self, now=None, record=True):
         """Sicherung anlegen, prüfen, alte löschen. Wirft OSError/RuntimeError bei Fehlern."""
         now = time.time() if now is None else now
         with self._run_lock:
             try:
-                info = self._create(now)
-                self._rotate(self.settings()["keep"])
+                if record:
+                    info = self._create(now, "energie-")
+                    self._rotate(NAME_PATTERN, self.settings()["keep"], info["name"])
+                else:
+                    info = self._create(now, "energie-update-")
+                    self._rotate(UPDATE_NAME_PATTERN, UPDATE_KEEP, info["name"])
             except (OSError, sqlite3.Error, RuntimeError) as exc:
-                state = {
-                    "ts": now,
-                    "ok": False,
-                    "error": str(exc) or type(exc).__name__,
-                }
-                self.store.set_json_setting(STATE_KEY, state)
+                if record:
+                    error = str(exc) or type(exc).__name__
+                    state = {"ts": now, "ok": False, "error": error}
+                    self.store.set_json_setting(STATE_KEY, state)
                 raise
-            self.store.set_json_setting(STATE_KEY, {"ts": now, "ok": True, **info})
+            if record:
+                self.store.set_json_setting(STATE_KEY, {"ts": now, "ok": True, **info})
             return info
 
-    def _create(self, now):
+    def _create(self, now, prefix):
         folder = self.directory
         os.makedirs(folder, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-        name = f"energie-{stamp}.db"
+        name = f"{prefix}{stamp}.db"
         final = os.path.join(folder, name)
         part = final + ".part"
         # Erst lokal sichern und prüfen: SQLite direkt auf ein Netzlaufwerk zu schreiben ist unsicher
@@ -161,9 +171,11 @@ class BackupManager:
         if not result or result[0] != "ok":
             raise RuntimeError("Backup-Prüfung fehlgeschlagen (quick_check)")
 
-    def _rotate(self, keep):
+    def _rotate(self, pattern, keep, fresh):
+        # die eben geschriebene bleibt auch, wenn die Uhr hinter den vorhandenen Namen zurückliegt
         folder = self.directory
-        for old in self.files()[keep:]:
+        others = [f for f in self.files(pattern) if f["name"] != fresh]
+        for old in others[max(keep - 1, 0) :]:
             os.remove(os.path.join(folder, old["name"]))
 
     def due(self, now):

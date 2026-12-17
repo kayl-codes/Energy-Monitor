@@ -1415,7 +1415,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(sys, "argv", ["app.py"]),
             mock.patch.object(program.logging, "basicConfig"),
             mock.patch.object(program, "load_config", return_value=cfg),
-            mock.patch.object(program, "startup_guard", return_value=False),
+            mock.patch.object(program, "use_release_layout", return_value=None),
             mock.patch.object(program, "Store"),
             mock.patch.multiple(
                 program,
@@ -1452,12 +1452,14 @@ class CommandLineTest(unittest.TestCase):
     def config():
         return {"db_path": "daten/a.db", "channels": [], "default_price": 0.3}
 
-    def test_reset_password_neither_runs_the_update_guard_nor_starts_the_server(self):
+    def test_reset_password_neither_moves_the_layout_nor_starts_the_server(self):
         argv = ["app.py", "--reset-password", "Chef"]
         with (
             mock.patch.object(sys, "argv", argv),
             mock.patch.object(program.logging, "basicConfig"),
-            mock.patch.object(program, "startup_guard") as guard,
+            mock.patch.object(
+                program, "use_release_layout", return_value=None
+            ) as layout_step,
             mock.patch.object(program, "respawn", side_effect=AssertionError),
             mock.patch.object(program, "load_config", return_value=self.config()),
             mock.patch.object(program, "require_database") as required,
@@ -1466,7 +1468,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(program, "ConnectorManager") as connectors,
         ):
             program.main()
-        guard.assert_not_called()
+        layout_step.assert_called_once_with(True)  # als Befehl: nichts umstellen
         connectors.assert_not_called()
         reset.assert_called_once_with(store.return_value, "Chef")
         # geprüft und geöffnet wird dieselbe Datenbank
@@ -1480,7 +1482,9 @@ class CommandLineTest(unittest.TestCase):
         with (
             mock.patch.object(sys, "argv", ["app.py", *argv]),
             mock.patch.object(program.logging, "basicConfig"),
-            mock.patch.object(program, "startup_guard") as guard,
+            mock.patch.object(
+                program, "use_release_layout", return_value=None
+            ) as layout_step,
             # fiele der Fix zurück, würde respawn() den Testprozess ersetzen oder beenden
             mock.patch.object(program, "respawn", side_effect=AssertionError),
             mock.patch.object(program, "load_config", return_value=self.config()),
@@ -1490,7 +1494,7 @@ class CommandLineTest(unittest.TestCase):
             mock.patch.object(program, "ConnectorManager", order.connectors),
         ):
             program.main()
-        guard.assert_not_called()
+        layout_step.assert_called_once_with(True)  # als Befehl: nichts umstellen
         self.order = order
         return [name for name, _args, _kw in order.mock_calls]
 

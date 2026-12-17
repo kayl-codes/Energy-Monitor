@@ -349,70 +349,31 @@ EN = {
     "Repo im Format besitzer/name angeben, z. B. kayl-codes/Energy-Monitor": (
         "Give the repo as owner/name, e.g. kayl-codes/Energy-Monitor"
     ),
-    "Release enthält kein Programm (app.py/energie fehlt)": "Release contains no program (app.py/energie missing)",
     "Version im Programm ({}) passt nicht zum Tag ({}), sonst würde das Update endlos wiederholt": (
         "Version in the program ({}) does not match the tag ({}), otherwise the update would repeat endlessly"
     ),
     "Syntaxfehler im Release": "Syntax error in the release",
-    "Neue Version startete nicht stabil": "New version did not start stably",
     "Update auf {} fehlgeschlagen, die vorherige Version ist wiederhergestellt ({}).": (
         "Update to {} failed, the previous version has been restored ({})."
     ),
     "Auto-Update funktioniert nicht: {}": "Auto-update does not work: {}",
+    "Auto-Update braucht Versionsordner und den Starter run.py (ein Git-Checkout wird mit git pull aktualisiert)": "Auto-update needs version folders and the starter run.py (a git checkout is updated with git pull)",
+    "Release enthält kein Programm (app.py/run.py/energie fehlt)": "Release contains no program (app.py/run.py/energie missing)",
+    "state.json ist nicht lesbar": "state.json cannot be read",
+    "state.json lässt sich nicht schreiben": "state.json cannot be written",
+    "Die laufende Version wird nicht überschrieben": "The running version is not overwritten",
+    "Bestätigung des Updates nicht gespeichert, bitte Speicherplatz und Rechte für state.json prüfen": "Update confirmation not saved, please check disk space and permissions for state.json",
+    "Neue Version ließ sich nicht ablegen: {}": "The new version could not be stored: {}",
+    "Der Neustart auf die neue Version steht noch aus": "The restart into the new version is still pending",
+    "Datensicherung vor dem Update fehlgeschlagen: {}": "Backup before the update failed: {}",
+    "Keine vorherige Version vorhanden": "No previous version available",
+    "Fassung unvollständig": "Version folder incomplete",
+    "startete {}-mal nicht stabil": "did not start stably {} times",
     "Neue Version antwortet nicht": "New version does not respond",
-    "Dateien ließen sich nicht ersetzen: {}; Reste der neuen Fassung bleiben liegen: {}": (
-        "Files could not be replaced: {}; leftovers of the new version stay in place: {}"
-    ),
-    "Update-Marke nicht schreibbar: {}; Reste der neuen Fassung bleiben liegen: {}": (
-        "Update marker cannot be written: {}; leftovers of the new version stay in place: {}"
-    ),
-    "{}; Reste der neuen Fassung bleiben liegen: {}": (
-        "{}; leftovers of the new version stay in place: {}"
-    ),
-    "Geschützte Pfade nicht bestimmbar: {}": "Protected paths cannot be determined: {}",
-    "Ein Datenpfad liegt im Ordner {} des Updaters, der beim Update geleert wird": (
-        "A data path lies in the updater folder {}, which is emptied during the update"
-    ),
-    "Ein Datenpfad liegt in '{}', das das Release mitbringt: Ordner für Datenbank oder Sicherungen außerhalb des Programms wählen": (
-        "A data path lies in '{}', which the release ships: choose a folder for the database or backups outside the program"
-    ),
-    "Update-Marke beschädigt: geschützte Pfade unlesbar": (
-        "Update marker damaged: protected paths unreadable"
-    ),
-    "Update-Marke unlesbar": "Update marker unreadable",
-    "Die alte Fehlmarke ließ sich nicht entfernen, bitte .update/failed.json prüfen ({})": (
-        "The old failure marker could not be removed, please check .update/failed.json ({})"
-    ),
-    "Bestätigung des Updates nicht gespeichert, bitte Speicherplatz und Rechte prüfen und .update/pending.json nicht löschen ({})": (
-        "Update confirmation not saved, please check disk space and permissions and do not delete .update/pending.json ({})"
-    ),
-    "Die Update-Marke ließ sich nicht aufräumen, bitte .update/pending.json prüfen ({})": (
-        "The update marker could not be cleaned up, please check .update/pending.json ({})"
-    ),
-    "Rückfall nicht vermerkt, der Neustart entfällt, bitte .update/pending.json prüfen": (
-        "Rollback not recorded, the restart is skipped, please check .update/pending.json"
-    ),
     "GitHub nicht erreichbar: {}": "GitHub not reachable: {}",
     "Importtest nicht ausführbar: {}": "Import test could not run: {}",
     "Importtest fehlgeschlagen: {}": "Import test failed: {}",
-    "Dateien ließen sich nicht ersetzen: {}": "Files could not be replaced: {}",
-    "Dateien ließen sich nicht ersetzen, der Rückweg ist unvollständig: {}": (
-        "Files could not be replaced and the way back is incomplete: {}"
-    ),
-    "Dateien lassen sich nicht verschieben (Rechte?), nichts wurde verändert: {}": (
-        "Files cannot be moved (permissions?), nothing was changed: {}"
-    ),
-    "Rückfall unvollständig, die alte Fassung liegt noch in .update/backup: {}": (
-        "Rollback incomplete, the old version is still in .update/backup: {}"
-    ),
-    "Update-Marke nicht schreibbar: {}": "Update marker cannot be written: {}",
-    "Die zuletzt eingespielte Version ist noch nicht bestätigt, ihre Vorgängerfassung bleibt gesichert": (
-        "The version installed last is not confirmed yet, its predecessor stays backed up"
-    ),
     "Rückfall auf die alte Version nicht möglich: {}": "Rollback to the old version not possible: {}",
-    "Update auf {} fehlgeschlagen, das Programm ist unvollständig: die alte Fassung liegt in .update/backup ({}).": (
-        "Update to {} failed, the program is incomplete: the old version is in .update/backup ({})."
-    ),
     "Ungültiges Prüfintervall": "Invalid check interval",
     "Für das Auto-Update werden Repo und Zugriffstoken gebraucht": (
         "Auto-update needs a repo and an access token"
@@ -422,19 +383,8 @@ EN = {
     "Repo und Zugriffstoken eintragen": "Enter repo and access token",
     "Archiv ist größer als 50 MB, abgebrochen": "Archive is larger than 50 MB, aborted",
     "Unzulässiger Eintrag im Archiv: {}": "Invalid entry in the archive: {}",
-    "Keine gesicherte Fassung vorhanden": "No saved version available",
-    "Rückfall nicht möglich, die alte Fassung ist nicht mehr vollständig, von Hand wiederherstellen: {}": (
-        "Rollback not possible, the old version is no longer complete, restore it by hand: {}"
-    ),
-    "Reste der neuen Fassung bleiben liegen: {}": "Leftovers of the new version stay in place: {}",
-    "früher gescheitert": "failed earlier",
-    "keine Versionsnummer in {}": "no version number in {}",
     "Die zuletzt eingespielte Version ist noch nicht bestätigt, vorher wird nicht erneut eingespielt": (
         "The last installed version is not confirmed yet; nothing is installed again before that"
-    ),
-    "{}: fehlt im Backup und im Programm": "{}: missing from the backup and from the program",
-    "Das Backup fehlt und das Programm ist unvollständig": (
-        "The backup is missing and the program is incomplete"
     ),
     "Download fehlgeschlagen: {}": "Download failed: {}",
     "Archiv unbrauchbar: {}": "Archive unusable: {}",

@@ -23,6 +23,73 @@ class FakeNotifier:
         self.sent.append((title, message))
 
 
+class BeforeUpdateTest(unittest.TestCase):
+    """Die Sicherung vor einem Update darf die tägliche nicht für erledigt erklären."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(os.path.join(folder.name, "live.db"), CHANNELS, 0.3)
+        self.addCleanup(self.store._db.close)
+        self.manager = BackupManager(self.store, os.path.join(folder.name, "sicher"))
+
+    def state(self):
+        return self.store.json_setting("backup_state", {})
+
+    def names(self):
+        return sorted(os.listdir(self.manager.directory))
+
+    def test_it_writes_a_file_but_not_the_state(self):
+        info = self.manager.run_before_update()
+        self.assertTrue(info["name"].startswith("energie-update-"))
+        self.assertEqual(self.names(), [info["name"]])
+        self.assertEqual(self.state(), {})
+
+    def test_it_does_not_push_out_a_daily_backup(self):
+        self.manager.save({"keep": 1})
+        daily = self.manager.run(local_ts(2026, 12, 1, 3))["name"]
+        before = self.manager.run_before_update()["name"]
+        self.assertEqual(self.names(), sorted([daily, before]))
+        later = self.manager.run(local_ts(2026, 12, 2, 3))["name"]
+        self.assertEqual(self.names(), sorted([later, before]))
+
+    def test_its_rotation_leaves_the_daily_backups_alone(self):
+        daily = [
+            self.manager.run(local_ts(2026, 12, d, 3))["name"] for d in range(1, 6)
+        ]
+        for day in range(6, 10):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        updates = [f"energie-update-2026120{d}-030000.db" for d in (7, 8, 9)]
+        self.assertEqual(self.names(), sorted(daily + updates))
+
+    def test_a_clock_set_back_does_not_delete_the_backup_just_written(self):
+        for day in (7, 8, 9):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        self.manager.run(local_ts(2026, 12, 1, 3), record=False)
+        self.assertEqual(
+            self.names(), [f"energie-update-2026120{d}-030000.db" for d in (1, 8, 9)]
+        )
+
+    def test_only_the_newest_three_are_kept(self):
+        for day in (1, 2, 3, 4):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        self.assertEqual(
+            self.names(), [f"energie-update-2026120{d}-030000.db" for d in (2, 3, 4)]
+        )
+
+    def test_a_failure_leaves_the_state_of_the_daily_backup(self):
+        before = {"ts": 1.0, "ok": True}
+        self.store.set_json_setting("backup_state", before)
+        with (
+            unittest.mock.patch.object(
+                self.manager, "_create", side_effect=OSError("Platte voll")
+            ),
+            self.assertRaises(OSError),
+        ):
+            self.manager.run_before_update()
+        self.assertEqual(self.state(), before)
+
+
 class BackupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

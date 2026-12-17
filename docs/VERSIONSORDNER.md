@@ -1,16 +1,16 @@
 # Entwurf: Versionsordner statt Dateitausch
 
-Stand: 12.12.2026. Entwurf; umgesetzt sind die Schritte 2, 3 und 4a der Aufteilung unten. Der offene Punkt steht in
-[BACKLOG.md](BACKLOG.md) (Punkt 21), die Entscheidung in [ROADMAP.md](ROADMAP.md).
+Stand: 17.12.2026. Umgesetzt sind die Schritte 2 bis 4 der Aufteilung unten, offen sind 5 und 6
+([BACKLOG.md](BACKLOG.md), Punkt 21); die Entscheidung steht in [ROADMAP.md](ROADMAP.md).
 
 ## Ziel
 
-Ein Update soll die laufende Installation nie anfassen. Heute tauscht `energie/updater.py` die
-Programmdateien im Programmordner gegen die des Releases und hält dafür ein Backup, einen Plan
-(`swap.json`), eine Marke und einen Rückweg (`restore()`). Das ist mit über 2000 Zeilen der größte
+Ein Update soll die laufende Installation nie anfassen. Bis Schritt 4 tauschte `energie/updater.py` die
+Programmdateien im Programmordner gegen die des Releases und hielt dafür ein Backup, einen Plan
+(`swap.json`), eine Marke und einen Rückweg (`restore()`). Das war mit über 2000 Zeilen der größte
 Teil des Updaters, und seine Fehlerfälle (Backlog 19, EM-058, EM-061, EM-066, EM-067) haben alle
-dieselbe Ursache: Zwischen „alte Dateien weg“ und „neue Dateien und Marke da“ gibt es einen
-Zustand, aus dem ein Abbruch nicht sauber herausfindet.
+dieselbe Ursache: Zwischen „alte Dateien weg“ und „neue Dateien und Marke da“ gab es einen
+Zustand, aus dem ein Abbruch nicht sauber herausfand.
 
 Neu: Jede Fassung liegt vollständig in einem eigenen Ordner. Ein Update legt einen neuen Ordner an
 und schaltet erst um, wenn er fertig und geprüft ist. Der Rückfall ist das Zurückschalten.
@@ -19,7 +19,7 @@ und schaltet erst um, wenn er fertig und geprüft ist. Der Rückfall ist das Zur
 
 ```
 <Installation>/              z. B. /opt/energie-web
-  run.py                     Starter (stabil, nur Standardbibliothek, wird nie getauscht)
+  run.py                     Starter (stabil, nur Standardbibliothek)
   state.json                 Zeiger: aktive Fassung, vorherige, Bewährungsstand
   releases/
     0.9.1/                   komplette Fassung: app.py, energie/, static/, ...
@@ -118,15 +118,17 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
   bräuchte einen Signalbehandler in `app.py` und eine eigene Prozessgruppe, die Strg+C von der
   Fassung abschnitte.
 
-**Bestätigung:** Antwortet die neue Fassung 3 Minuten nach dem Start auf `/api/health`
-(`UpdateWatcher`, wie heute), löscht die Anwendung `pending` aus `state.json`. Antwortet sie nicht,
-schreibt sie `current = previous` und beendet sich mit 75.
+**Bestätigung:** Die Anwendung fragt sich jede Minute selbst unter `/api/health` (`UpdateWatcher`).
+Antwortet sie, löscht sie `pending` aus `state.json` und ersetzt `run.py` im Installationsordner
+atomar durch die eigene Fassung davon. Antwortet sie dreimal nacheinander nicht, schreibt sie
+`current = previous`, trägt sich unter `failed` ein und beendet sich mit 75.
 
 **Update:**
 1. Archiv laden und in `.update/new-*` entpacken, prüfen (`validate`, Importtest, wie heute).
 2. Den Ordner mit `os.rename` nach `releases/<version>/` setzen (gleiches Laufwerk, atomar).
    Existiert der Ordner schon (Rest eines Abbruchs), wird er nach erneuter Prüfung ersetzt.
-3. `state.json` schreiben: `current` = neue, `previous` = bisherige, `pending` = `{"attempts": 0}`.
+3. Vorher eine Datensicherung anlegen; dann `state.json` schreiben: `current` = neue, `previous` =
+   bisherige, `pending` = `{"attempts": 0}`.
 4. Neustart mit Code 75.
 
 Ein Abbruch vor Schritt 3 lässt die laufende Fassung unberührt und einen unreferenzierten Ordner
@@ -135,7 +137,7 @@ Start der neuen Fassung.
 
 **Aufräumen:** Beim nächsten Update bleiben `current`, `previous` und die letzten
 `N` Fassungen liegen (N = 3); die übrigen und alle Fassungen aus `failed`
-werden gelöscht. Dazwischen wird nichts gelöscht.
+werden gelöscht. Dazwischen wird nichts gelöscht. (Schritt 5; bis dahin bleiben alle liegen.)
 
 **Versionsauswahl und Downgrade:** Einstellungen → System zeigt die Fassungen in `releases/` mit
 Status (aktiv, vorherige, gescheitert) und ein Knopf „Diese Fassung starten“. Das schreibt
@@ -155,21 +157,34 @@ vergeblich, und fingen leer an. Die Auswahl darf sie deshalb nicht anbieten.
 - Vor einem Wechsel auf eine andere Fassung entsteht eine Datensicherung (`BackupManager`), damit
   man im Notfall von Hand zurück kann.
 
-## Was entfällt
+## Was entfallen ist
 
 `swap()`, `restore()`, `_settle_backup`, `.update/backup`, `swap.json`, `KEEP`, `KEEP_PATTERNS`,
-`protected_names()` und `_checked_keep` mit ihren Prüfungen auf Datenpfade im Programmordner. Die
-Daten liegen nicht mehr im selben Ordner wie die Programmdateien, also muss auch nichts mehr
-auseinandergehalten werden. Backlog 19 erledigt sich, ebenso EM-058, 061, 066 und 067.
+`protected_names()` und `_checked_keep` mit ihren Prüfungen auf Datenpfade im Programmordner. Ein
+Update verschiebt keine Dateien der Installation mehr, also muss auch nichts auseinandergehalten
+werden. Damit sind Backlog 19 und EM-058, 061, 066 und 067 erledigt.
 
 ## Umstellung bestehender Installationen
 
-Es laufen nur Entwicklungs-Installationen, ein Bruch ist hier vertretbar. Vorschlag: Die erste
-Fassung mit dem neuen Aufbau installiert noch der alte Updater im alten Aufbau; `run.py` kommt
-dabei mit in den Hauptordner. Ihr `app.py` merkt beim Start, dass kein `releases/` existiert,
-verschiebt die Programmdateien nach `releases/<version>/`, schreibt `state.json` und ersetzt sich
-durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht angepasste
-`energie.service` die neue Fassung.
+Umgesetzt in `energie/layout.py`. Die erste Fassung mit dem neuen Aufbau installiert noch der alte
+Updater im alten Aufbau; `run.py` kommt dabei mit in den Hauptordner. Beim ersten Start merkt ihr
+`app.py`, dass es kein `releases/` gibt:
+
+1. Die Programmdateien werden nach `releases/<version>/` **kopiert** (erst in einen Zwischenordner,
+   dann `os.rename`). Ein Abbruch lässt die Installation, wie sie war.
+2. `state.json` entsteht ohne `pending`, die Marken des alten Updaters in `.update/` werden entfernt
+   (`.update/backup` bleibt).
+3. `app.py` gibt an den Starter ab (im selben Prozess). So startet auch eine noch nicht angepasste
+   `energie.service` die aktive Fassung, und Befehle wie `--reset-password` erreichen sie.
+
+Die Dateien im Hauptordner bleiben als Weiterleitung liegen. Folgen, die so gewollt sind:
+
+- Die erste Fassung mit dem neuen Aufbau hat keinen automatischen Rückfall: Ältere Versionen kennen
+  `ENERGIE_HOME` nicht und fänden ihre Daten im Versionsordner nicht.
+- Ein Git-Checkout wird nie umgestellt; er bekommt kein Auto-Update.
+- Ist ein Dateitausch des alten Updaters halb liegen geblieben, wird nicht umgestellt.
+- Wird von Hand eine neuere Fassung in den Hauptordner kopiert, übernimmt sie ein Start von `app.py`
+  unter Bewährung.
 
 ## Aufteilung in Pull Requests
 
@@ -179,9 +194,9 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
 3. **Starter `run.py` und `state.json`:** Startlogik, Zähler, Rückschalten, Neustart über Code 75,
    Weitergabe von Strg+C und Beenden unter Windows, Tests mit einer nachgebauten Fassung, die
    nicht startet. Noch ohne Umbau des Updaters.
-4. **Updater umbauen** (in zwei PRs; 4a, die Frist im Starter, ist umgesetzt): Installation nach `releases/`, Umschalten, Bestätigung; `swap`, `restore`
-   und Zubehör entfernen; Umstellung des alten Aufbaus; `energie.service`, README, Hilfe,
-   englische Texte.
+4. **Updater umbauen** (in zwei PRs, umgesetzt): Frist im Starter (4a); Installation nach
+   `releases/`, Umschalten, Bestätigung; `swap`, `restore` und Zubehör entfernt; Umstellung des
+   alten Aufbaus; `energie.service`, README, Hilfe, englische Texte (4b).
 5. **Versionsauswahl:** API und Oberfläche, Aufräumen, Downgrade.
 6. Optional: ältere Releases aus GitHub nachladen.
 
@@ -194,12 +209,6 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
 ## Zu klären bei der Umsetzung
 
 - `respawn` in `app.py` endet unter dem Starter nur noch mit dem Code. Der eigene Neustart bleibt
-  für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
+  für den Start ohne Starter (Git-Checkout).
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
-- Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
-- `startup_guard` und `UpdateWatcher` im `app.py` einer Fassung kennen den Starter nicht: Sie
-  zählen und tauschen im Ordner der Fassung (`releases/<version>/.update`). Mit Schritt 4 müssen
-  sie durch den Zähler in `state.json` ersetzt werden; bis dahin legt nichts `releases/` an.
-- `run.py` selbst liegt im Hauptordner, und der alte Updater tauscht ihn wie `app.py`, wenn das
-  Release eine Fassung davon enthält. Das ist der Weg, auf dem er auf bestehende Installationen
-  kommt; Schritt 4 nimmt ihn aus dem Tausch heraus (atomares Ersetzen).
+- Fassungen aus `failed` sofort oder erst beim nächsten Update löschen (Schritt 5).

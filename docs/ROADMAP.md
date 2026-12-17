@@ -28,3 +28,4 @@ Offene Punkte, auch noch ausstehende Prüfungen gegen echte Hardware: [BACKLOG.m
 - Auto-Update soll künftig **Versionsordner** statt eines Dateitauschs nutzen (Starter plus
   `state.json`, Rückfall durch Zurückschalten, auch manuelles Downgrade). Beschlossen am
   12.12.2026, Umsetzung in mehreren Pull Requests; Entwurf in [VERSIONSORDNER.md](VERSIONSORDNER.md).
+  Stand 17.12.2026: Updater umgebaut, offen ist die Versionsauswahl (Backlog 21).

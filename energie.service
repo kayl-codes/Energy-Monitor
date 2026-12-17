@@ -10,7 +10,7 @@ WorkingDirectory=/opt/energie-web
 Environment=ENERGIE_CONFIG=/opt/energie-web/config.json
 # Token für die Quelle "ha": in /etc/energie.env als HA_TOKEN=... ablegen (Rechte 600)
 EnvironmentFile=-/etc/energie.env
-ExecStart=/usr/bin/python3 /opt/energie-web/app.py
+ExecStart=/usr/bin/python3 /opt/energie-web/run.py
 Restart=on-failure
 RestartSec=5
 

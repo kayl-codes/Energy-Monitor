@@ -18,11 +18,16 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   Konfiguration, während die bisherige noch existiert, bricht der Start ab, ebenso wenn `ENERGIE_CONFIG` dann auf eine
   fehlende Datei zeigt. Vorbereitung für die Versionsordner
   (`docs/VERSIONSORDNER.md`).
-- Starter `run.py` mit `state.json`: startet die aktive Fassung aus `releases/<version>/`, schaltet
-  auf die vorherige zurück, wenn eine unbestätigte Fassung zweimal nicht stabil startet, und reicht
-  Strg+C und Beenden weiter. Eine unbestätigte Fassung, die 10 Minuten läuft, ohne sich zu
-  bestätigen, beendet er und zählt das als Fehlversuch. Ohne Versionsordner startet er wie bisher
-  das `app.py` daneben. Noch legt kein Update Versionsordner an, und `energie.service` startet weiter `app.py`.
+- Versionsordner statt Dateitausch: Jede Fassung liegt vollständig unter `releases/<version>/`,
+  `state.json` nennt die aktive und die vorherige, der Starter `run.py` startet die aktive. Ein
+  Update fasst die laufende Fassung nicht an und schaltet erst um, wenn die neue fertig und geprüft
+  ist; vorher entsteht eine Datensicherung. Antwortet die neue Fassung nicht oder startet sie nicht
+  stabil, geht es zurück auf die vorherige. `config.json`, Datenbank, `backups/` und `venv/` bleiben
+  im Installationsordner und gehören keiner Fassung. `energie.service` startet jetzt `run.py`.
+- Umstellung beim ersten Start: Eine bisherige Installation wird nach `releases/<version>/` kopiert
+  und an den Starter übergeben, auch mit unveränderter `energie.service`. Die erste Fassung mit
+  Versionsordnern hat noch keinen automatischen Rückfall. Ein Git-Checkout wird nicht umgestellt und
+  nicht mehr automatisch aktualisiert (`git pull`).
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach
@@ -58,8 +63,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   hat, statt sie bei jedem Aufruf neu zu laden.
 - Hinter einem Proxy zählt für die Prüfung auf fremde Seiten auch `X-Forwarded-Host`.
 - Meldet ein Proxy `X-Forwarded-Proto: https`, bekommt das Sitzungs-Cookie das Merkmal `Secure`.
-- Während eines Updates antworten Oberfläche und Service Worker mit „503, gleich noch einmal“
-  statt „404“ oder „500“; Version und ETag der Oberfläche richten sich nach dem Inhalt der Dateien.
+- Ändern sich Dateien der Oberfläche während des Betriebs, antworten Oberfläche und Service Worker
+  mit „503, gleich noch einmal“ statt „404“ oder „500“; Version und ETag der Oberfläche richten sich
+  nach dem Inhalt der Dateien.
 - Sichtbarer Produktname ist „Energy Monitor“.
 - Alle Adressen unter `/api/` außer Anmeldung, Gesundheitscheck und Push-Empfang verlangen eine
   Anmeldung. Skripte, die bisher direkt abfragten, bekommen jetzt „401“.
@@ -76,71 +82,22 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - Auto-Update: Die Prüfung nach dem Neustart fragt den eigenen Server ohne Proxy ab. Ein Proxy in
   der Umgebung des Rechners erreichte `127.0.0.1` nicht, die neue Version galt als tot und der
   Updater rollte ohne Grund zurück.
-- Auto-Update: Das Update und der Rückfall lassen die Datenbank jetzt liegen, wo immer sie im
-  Programmordner steht (Standard `energie.db` neben `app.py`, samt `-wal`, `-shm`, `*.db.*`,
-  `backups/` und den in der Konfiguration eingestellten Pfaden). Bisher schützte es nur
-  `data/`; ein Update verschob die Datenbank in `.update/backup/` und der Server startete
-  leer. Gilt für Updates, die von dieser Fassung aus laufen: Wer von 0.9.1-rc1 aktualisiert,
-  legt die Datenbank vorher nach `data/` (siehe README, Abschnitt Auto-Update). Der Schutz
-  folgt auch Links im Programmordner und dem Sicherungsordner, wie er zum Zeitpunkt des Updates
-  eingestellt ist. Liegt ein Datenpfad im Ordner `.update` oder in einem Ordner, den das
-  Release selbst mitbringt (etwa `energie/`), meldet das Update einen Fehler, statt Daten zu
-  verschieben oder den Programmordner zu mischen; der Pfad gehört außerhalb des Programms.
+- Auto-Update: Die Datenbank bleibt liegen, wo immer sie steht: Das Update verschiebt keine Dateien
+  der Installation mehr. Bisher war nur `data/` geschützt. Wer von 0.9.1-rc1 aktualisiert, legt die
+  Datenbank vorher nach `data/`, denn dieses eine Update führt noch die alte Fassung aus (siehe
+  README, Abschnitt Auto-Update).
+- Auto-Update: Ein fehlgeschlagener oder abgebrochener Dateitausch kann nicht mehr vorkommen. Bisher
+  ließ er ein unvollständiges Programm, eine Fassung ohne Rückfallschutz oder ein blockiertes Update
+  zurück.
 - Auto-Update: Wird während einer Prüfung gespeichert, installiert sie nicht mehr mit den alten
-  Einstellungen (letzte Abfrage direkt vor dem Dateitausch) und meldet deren Abruffehler nicht.
-- Auto-Update: Ein Ordner, der sich im alten Backup nicht löschen lässt (etwa einer von root),
-  blockiert die Updates nicht mehr. Bisher blieb das Backup halb gelöscht stehen und jedes weitere
-  Update scheiterte, bis jemand den Ordner von Hand entfernte. Jetzt legt das Update den Rest als
-  `.update/backup-rest-<Zeit>` beiseite (Hinweis im Protokoll) und macht weiter; die Reste räumt es
-  nicht selbst weg.
-- Auto-Update: Ein gescheitertes Release sperrt seinen Tag nur für das Repo, aus dem es kam;
-  nach einem Repo-Wechsel wird derselbe Tag im neuen Repo wieder versucht.
+  Einstellungen (letzte Abfrage direkt vor dem Umschalten) und meldet deren Abruffehler nicht.
 - Auto-Update: „Speichern“ überträgt nur geänderte Felder; ein länger offenes Formular setzt
   inzwischen gespeicherte Einstellungen nicht mehr zurück.
-- Auto-Update: Speichern und Dateitausch laufen nie mehr ineinander: Ein Speichern kommt vor der
-  letzten Abfrage (die Installation unterbleibt) oder erst nach dem Tausch an die Reihe.
+- Auto-Update: Speichern und Umschalten laufen nie ineinander: Ein Speichern kommt vor der letzten
+  Abfrage (die Installation unterbleibt) oder erst nach dem Umschalten an die Reihe.
 - Auto-Update: Ein unerwarteter Fehler bei „Jetzt prüfen“ wird mit HTTP 500 statt 400 beantwortet.
-- Auto-Update: Ein fehlgeschlagener Dateitausch verliert nie mehr Programm oder Daten. Auf einer
-  VM scheiterte das Update an einem Ordner im Programmordner, der root gehörte; der Rückweg
-  scheiterte am selben Ordner, und der nächste Versuch löschte die einzige Kopie des Programms.
-  Jetzt: Ein vorhandenes Backup wird nie überschrieben (ein Rest eines gescheiterten Tauschs
-  wird zuerst zurückgespielt, sonst bricht das Update ab); der Rückweg arbeitet Eintrag für
-  Eintrag, löscht das Backup nie und meldet, was nicht ging; vor dem ersten Verschieben prüft
-  das Update die Rechte und bricht ab, bevor etwas verändert ist; getauscht werden nur die
-  Namen des Releases und die bekannten Programmnamen, fremde Einträge im Programmordner bleiben
-  liegen. Ein gescheiterter Tausch sperrt das Release (keine Wiederholung im Minutentakt, Warnung
-  oben); ein gescheiterter Rückfall des Wächters wird frühestens nach 10 Minuten wiederholt.
-  Gilt für Updates, die von dieser Fassung aus laufen.
-- Auto-Update: Ein unlesbarer Startzähler in der Update-Marke oder ein Schreibfehler beim Zählen
-  verhindert nicht mehr den Start der neuen Fassung. Der Zähler beginnt dann neu bzw. der Start
-  zählt nicht (solange das Speichern scheitert, greift kein Rückfall nach Fehlstarts); eine ganz
-  unlesbare Marke steht jetzt als Fehler im Log.
-- Auto-Update: Die Update-Marke (`.update/pending.json`) und die Fehlmarke (`.update/failed.json`)
-  halten jetzt auch beschädigt oder festsitzend. Eine unlesbare Update-Marke gilt als „noch nicht
-  bestätigt“: Antwortet die neue Fassung, bestätigt der Server sie; sonst bricht der Rückfall ab
-  und die Seite meldet es, statt ohne die geschützten Namen zurückzuspielen. Bestätigung und
-  Rückfall schreibt der Server jetzt zuerst als `phase` in die Marke und räumt danach auf. Auch der
-  Beginn eines Rückfalls steht dort: Bricht er ab (Stromausfall), setzt der nächste Start oder der
-  Wächter ihn fort, statt die halb oder ganz zurückgespielte Fassung zu bestätigen. Das gilt auch,
-  wenn sich gar nichts schreiben ließ: Liegt im Programmordner wieder die alte Version, wird nie
-  bestätigt. Marken werden vor dem Umbenennen auf die Platte geschrieben. Lässt sich eine
-  Bestätigung nicht schreiben, bleibt alles liegen und wird später wiederholt. Ein erneut
-  eingespieltes Release wird nicht mehr wegen seiner alten Fehlmarke sofort zurückgenommen.
-  Scheitert ein zweites Release, bleibt das erste gesperrt (vorher kamen beide im Wechsel wieder),
-  und die Bestätigung einer Fassung hebt die Sperre eines neueren Release nicht mehr auf (die
-  Meldung dazu bleibt sichtbar). Solange eine Fassung unbestätigt ist, spielt auch „Jetzt prüfen“
-  nichts Neues ein; ohne lesbare Versionsnummer wird nicht bestätigt, und eine Statusdatei, die
-  sich nicht prüfen lässt, gilt nicht mehr als nicht vorhanden. Lässt
-  sie sich nicht löschen, startet er nicht mehr endlos neu und nimmt die bestätigte Fassung nicht
-  nach drei Starts zurück, auch nicht nach einem Neustart; die Seite meldet es, und ein neues
-  Update wartet, bis aufgeräumt ist. Ein zurückgenommenes Release bleibt auch dann gesperrt, wenn
-  sich die Fehlmarke nicht schreiben lässt. Lässt sich die Marke weder schreiben noch löschen,
-  entfällt der Neustart nach dem Rückfall. Der Rückfall liest die Marke nur einmal. Felder mit
-  falschem Typ (`repo`, `to`, `tag`) gelangen nicht mehr in die Fehlmarke und stören die Prüfung
-  auf neue Releases nicht; eine unlesbare Fehlmarke steht einmal im Log. Gilt für Updates, die von
-  dieser Fassung aus laufen.
-- Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Tauscht
-  das Update die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
+- Web-App: Der Service Worker entsteht nur aus einem unveränderten Stand der Oberfläche. Ändern
+  sich die Dateien, während der Server Liste, Version und Vorlage liest, baut er neu, statt
   alte und neue Teile zu mischen; hält der Wechsel an, antwortet er mit „503, gleich noch einmal“.
 - Backup: Die Prüfung des Zielordners beim Speichern schreibt jetzt ein Byte; ein voller oder
   schreibgeschützter Ordner fällt so gleich beim Speichern auf. Ein gescheitertes Backup steht

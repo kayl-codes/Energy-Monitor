@@ -5,33 +5,28 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
 ## Update-Sicherheit
 
 - Datenbank-Änderungen sind ergänzend; die vorherige Version kann die Datenbank weiter öffnen.
-- Neue Laufzeit-Dateien oder -Ordner stehen in `KEEP` (`energie/updater.py`) oder liegen unter
-  `data/`, sonst löscht das Update sie. Datenbank, Sicherungsordner und Konfiguration schützt
-  `protected_names()` zusätzlich nach den eingestellten Pfaden; `KEEP_PATTERNS` deckt
-  `*.db`, `*.sqlite` und `backups` ab. Achtung: Beides gilt auch für Dateien des Releases, eine
-  Release-Datei mit so einem Namen würde nicht installiert.
+- Daten (Datenbank, `config.json`, Sicherungen, `venv`) liegen im Installationsordner, nie in
+  `releases/<version>/`: Was das Programm relativ zum eigenen Ordner auflöst, ist nach dem nächsten
+  Update weg. Pfade gegen den Datenordner auflösen (`data_dir()`).
 - Neue Pflicht-Einstellungen haben einen Standardwert; alte `config.json` funktioniert weiter.
 - Keine persönlichen Daten in Einträgen des Hauptordners ohne führenden Punkt: Sie werden samt
   allem darin ausgeliefert, auch versteckte Dateien in `docs/` oder `static/`. Draußen bleiben nur
-  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`), die Einträge aus `KEEP`
-  (`data`, `config.json`, `__pycache__`, `venv`, `releases`,
-  `state.json`), die Treffer von `KEEP_PATTERNS` und die Namen
-  der eingestellten Pfade aus `protected_names()`; das Update lässt sie unverändert, siehe
-  `_managed()` in `energie/updater.py`.
+  versteckte Einträge direkt im Hauptordner (`.claude/`, `.github/`).
+- Ein neuer Programm-Eintrag im Hauptordner steht in `PROGRAM_NAMES` (`energie/layout.py`), sonst
+  fehlt er nach der Umstellung einer alten Installation.
 - Anweisungen für Agenten (`CLAUDE.md`) liegen unter `.claude/`, nicht im Hauptordner: Sonst
   verteilt das Update sie auf jede Installation.
-- Zustandsdateien (`.update/pending.json`, `failed.json`, `swap.json` und jede neue): Der Diff
-  geht für jede einzelne durch, was passiert, wenn sie fehlt, unlesbar ist, ein Feld mit falschem
-  Typ trägt (`null`, Text statt Zahl), sich nicht schreiben oder nicht löschen lässt, und wenn der
-  Prozess zwischen zwei Schritten endet (Stromausfall nach dem Tausch, vor dem Vermerk). Der Start
-  bleibt möglich, es gibt keine Endlosschleife aus Neustarts, und eine neue Fassung wird nie
-  bestätigt, solange die alte auf der Platte liegt. Ein zusätzlich abgefangener Fehler gehört nicht
-  in den gemeinsamen `read_json`, ohne alle Aufrufer zu prüfen.
-- Eine Absicht („Rückfall läuft“, „Fassung bestätigt“, „Release gesperrt“) steht in der Datei,
-  nicht nur im Speicher: Sie überlebt einen Neustart zwischen zwei Schritten, und wer sie liest,
-  folgt ihr auch dann, wenn das Aufräumen danach scheiterte. Ein vermerkter Tag gilt nur zusammen
-  mit seinem Repo (Paar aus Tag und Repo, siehe `_history`): Derselbe Tag aus einem anderen Repo
-  ist ein anderes Release. Jede Stelle, die Tags aus Marken vergleicht, vergleicht beides.
+- Zustandsdateien (`state.json` und jede neue): Der Diff geht für jede einzelne durch, was passiert,
+  wenn sie fehlt, unlesbar ist, ein Feld mit falschem Typ trägt (`null`, Text statt Zahl), sich
+  nicht schreiben lässt und wenn der Prozess zwischen zwei Schritten endet. Der Start bleibt
+  möglich, es gibt keine Endlosschleife aus Neustarts, und eine Fassung bestätigt nur sich selbst.
+- `current`, `previous` und `pending` ändern sich in **einem** Schreibvorgang. Die laufende Fassung
+  wird nie überschrieben oder gelöscht.
+- Eine Absicht („Fassung bestätigt“, „Release gesperrt“) steht in der Datei, nicht nur im Speicher:
+  Sie überlebt einen Neustart zwischen zwei Schritten.
+- `run.py` nutzt nur die Standardbibliothek und importiert nichts aus `energie/`. Ein neuer Starter
+  gilt erst nach Bestätigung und Dienstneustart, er muss also mit älteren und neueren Fassungen
+  zusammenspielen (Umgebungsvariablen, Exit-Codes, Aufbau von `state.json`).
 - Ändert sich, **wo** etwas liegt (Datenordner, Umgebungsvariable, Aufbau der Installation), geht
   der Diff jede Datei einzeln durch: Datenbank samt `-wal`, `-shm` und `-journal`, `config.json`,
   Sicherungen (auch ein in `config.json` oder in der Oberfläche eingestellter Ordner; die
@@ -39,13 +34,9 @@ Für Reviews (Menschen und Agenten). Nur melden, was im Diff verletzt wird.
   Update, beim Downgrade von Hand und beim automatischen Rückfall passiert, auch auf eine Version,
   die den neuen Ort nicht kennt. Am alten Ort Liegengebliebenes wird gemeldet, und ein leerer
   Datenstand entsteht nie stillschweigend (Funde aus PR #38).
-- Ein Rückfall oder ein Backup löscht nichts, das erst nach dem Update entstand oder eingestellt wurde, und gilt
-  nur als gelungen, wenn jeder alte Eintrag zurück ist. Prüfe: Was passiert mit Pfaden, die während oder nach dem
-  Update neu eingestellt wurden? Belege: EM-053, EM-054, EM-055, EM-056, EM-146, RS-001, RS-002.
+- Ein Rückfall schaltet nur um; er löscht weder Daten noch eine Fassung.
 - Der Start übersteht tief verschachtelte Zustandsdateien (`RecursionError`) und einen Lesefehler der Datenbank beim
   Einrichtungscode. Belege: EM-185, EM-112.
-- Die Vorprüfung eines Tauschs verlangt nicht mehr Rechte, als der Tausch braucht (Umbenennen braucht nur den
-  Elternordner). Belege: EM-141.
 
 ## Geheimnisse und Eingaben
 
