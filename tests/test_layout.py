@@ -333,12 +333,16 @@ class AdoptAfterInterruption(unittest.TestCase):
             source = os.path.join(self.root, name)
             os.chmod(source, stat.S_IREAD)
             self.addCleanup(os.chmod, source, stat.S_IREAD | stat.S_IWRITE)
-        folder = os.path.join(self.root, "energie")
-        os.chmod(folder, stat.S_IREAD | stat.S_IEXEC)
-        self.addCleanup(os.chmod, folder, stat.S_IRWXU)
+        folders = ("energie", os.path.join("energie", "sub"))
+        os.makedirs(os.path.join(self.root, folders[1]))
+        for name in reversed(folders):  # von innen nach außen sperren
+            folder = os.path.join(self.root, name)
+            os.chmod(folder, stat.S_IREAD | stat.S_IEXEC)
+        for name in reversed(folders):  # Cleanups laufen rückwärts: außen zuerst
+            self.addCleanup(os.chmod, os.path.join(self.root, name), stat.S_IRWXU)
         with self.assertLogs("energie"):
             self.assertTrue(layout.adopt(self.root))
-        for name in (*names, "energie"):
+        for name in (*names, *folders):
             copied = os.path.join(self.root, "releases", VERSION, name)
             self.assertTrue(os.stat(copied).st_mode & stat.S_IWUSR, name)
 

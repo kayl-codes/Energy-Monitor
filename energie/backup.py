@@ -124,10 +124,10 @@ class BackupManager:
             try:
                 if record:
                     info = self._create(now, "energie-")
-                    self._rotate(NAME_PATTERN, self.settings()["keep"])
+                    self._rotate(NAME_PATTERN, self.settings()["keep"], info["name"])
                 else:
                     info = self._create(now, "energie-update-")
-                    self._rotate(UPDATE_NAME_PATTERN, UPDATE_KEEP)
+                    self._rotate(UPDATE_NAME_PATTERN, UPDATE_KEEP, info["name"])
             except (OSError, sqlite3.Error, RuntimeError) as exc:
                 if record:
                     error = str(exc) or type(exc).__name__
@@ -171,9 +171,11 @@ class BackupManager:
         if not result or result[0] != "ok":
             raise RuntimeError("Backup-Prüfung fehlgeschlagen (quick_check)")
 
-    def _rotate(self, pattern, keep):
+    def _rotate(self, pattern, keep, fresh):
+        # die eben geschriebene bleibt auch, wenn die Uhr hinter den vorhandenen Namen zurückliegt
         folder = self.directory
-        for old in self.files(pattern)[keep:]:
+        others = [f for f in self.files(pattern) if f["name"] != fresh]
+        for old in others[max(keep - 1, 0) :]:
             os.remove(os.path.join(folder, old["name"]))
 
     def due(self, now):

@@ -53,6 +53,22 @@ class BeforeUpdateTest(unittest.TestCase):
         later = self.manager.run(local_ts(2026, 12, 2, 3))["name"]
         self.assertEqual(self.names(), sorted([later, before]))
 
+    def test_its_rotation_leaves_the_daily_backups_alone(self):
+        daily = [
+            self.manager.run(local_ts(2026, 12, d, 3))["name"] for d in range(1, 6)
+        ]
+        for day in range(6, 10):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        updates = [f"energie-update-2026120{d}-030000.db" for d in (7, 8, 9)]
+        self.assertEqual(self.names(), sorted(daily + updates))
+
+    def test_a_clock_set_back_does_not_delete_the_backup_just_written(self):
+        for day in (7, 8, 9):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        name = self.manager.run(local_ts(2026, 12, 1, 3), record=False)["name"]
+        self.assertIn(name, self.names())
+        self.assertEqual(len(self.names()), 3)
+
     def test_only_the_newest_three_are_kept(self):
         for day in (1, 2, 3, 4):
             self.manager.run(local_ts(2026, 12, day, 3), record=False)
