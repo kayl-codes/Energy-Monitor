@@ -1166,5 +1166,124 @@ class WatcherTest(TempDirTest):
             fresh.save({"enabled": True, "repo": "a/b"})
 
 
+class SwitchTargetTest(unittest.TestCase):
+    """Worauf ein Rückfall zeigt, und wann umgeschaltet werden darf."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        for name in ("0.9.0", "0.9.1"):
+            folder = os.path.join(self.root, "releases", name)
+            os.makedirs(os.path.join(folder, "energie"))
+            with open(os.path.join(folder, "app.py"), "w", encoding="utf-8") as fh:
+                fh.write("#\n")
+
+    def previous(self, state, running="0.9.1", name="0.9.2"):
+        return updater._previous_for(self.root, state, running, name)
+
+    def test_a_confirmed_version_becomes_the_previous_one(self):
+        state = {"current": "0.9.1", "previous": "0.9.0"}
+        self.assertEqual(self.previous(state), "0.9.1")
+
+    def test_a_version_on_trial_keeps_the_last_proven_one(self):
+        state = {"current": "0.9.1", "previous": "0.9.0", "pending": {"attempts": 1}}
+        self.assertEqual(self.previous(state), "0.9.0")
+
+    def test_without_a_usable_previous_the_running_one_stays(self):
+        state = {"current": "0.9.1", "previous": "0.8.0", "pending": {"attempts": 1}}
+        self.assertEqual(self.previous(state), "0.9.1")
+
+    def test_the_target_itself_is_never_the_previous_one(self):
+        state = {"current": "0.9.1", "previous": "0.9.0", "pending": {"attempts": 1}}
+        self.assertEqual(self.previous(state, name="0.9.0"), "0.9.1")
+
+    def test_a_trial_of_another_version_does_not_count(self):
+        state = {"current": "0.9.2", "previous": "0.9.0", "pending": {"attempts": 1}}
+        self.assertEqual(self.previous(state), "0.9.1")
+
+    def watcher(self):
+        return updater.UpdateWatcher(
+            None, lambda: None, lambda: True, root=self.root, running="0.9.0"
+        )
+
+    def test_a_startable_other_version_waits_for_its_restart(self):
+        updater.save_state(self.root, {"current": "0.9.1"})
+        with self.assertRaises(updater.UpdateError):
+            self.watcher()._check_ready()
+
+    def test_an_incomplete_current_version_does_not_block_the_repair(self):
+        updater.save_state(self.root, {"current": "0.9.7"})
+        self.watcher()._check_ready()
+
+    def test_a_retry_for_the_same_tag_makes_no_second_backup(self):
+        watcher = self.watcher()
+        watcher.backup = mock.Mock()
+        watcher._save_database("v0.9.2")
+        watcher._save_database("v0.9.2")
+        self.assertEqual(watcher.backup.call_count, 1)
+        watcher._save_database("v0.9.3")
+        self.assertEqual(watcher.backup.call_count, 2)
+
+    def test_an_old_backup_is_not_reused(self):
+        watcher = self.watcher()
+        watcher.backup = mock.Mock()
+        with mock.patch.object(updater.time, "monotonic", return_value=1000.0):
+            watcher._save_database("v0.9.2")
+        later = 1000.0 + updater.BACKUP_REUSE_S
+        with mock.patch.object(updater.time, "monotonic", return_value=later):
+            watcher._save_database("v0.9.2")
+        self.assertEqual(watcher.backup.call_count, 2)
+
+    def test_a_failed_backup_is_tried_again(self):
+        watcher = self.watcher()
+        watcher.backup = mock.Mock(side_effect=[OSError("voll"), None])
+        with self.assertRaises(updater.UpdateError):
+            watcher._save_database("v0.9.2")
+        watcher._save_database("v0.9.2")
+        self.assertEqual(watcher.backup.call_count, 2)
+
+    def test_a_switch_that_cannot_be_saved_leaves_no_untried_folder(self):
+        updater.save_state(self.root, {"current": "0.9.1"})
+
+        def extracted(_archive, work):
+            tree = os.path.join(work, "tree")
+            os.makedirs(os.path.join(tree, "energie"))
+            return tree
+
+        with (
+            mock.patch.object(updater, "extract", side_effect=extracted),
+            mock.patch.object(updater, "validate"),
+            mock.patch.object(updater.starter, "write_state", return_value=False),
+            self.assertRaises(updater.UpdateError),
+        ):
+            updater.install("x.tar.gz", self.root, "v0.9.2", "0.9.1")
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(self.root, "releases"))), ["0.9.0", "0.9.1"]
+        )
+
+    def test_a_failed_starter_refresh_is_tried_again(self):
+        store = mock.Mock()
+        store.json_setting.return_value = {}
+        watcher = self.watcher()
+        watcher.store = store
+        updater.save_state(self.root, {"current": "0.9.0"})
+        with mock.patch.object(
+            updater, "refresh_starter", side_effect=[OSError("gesperrt"), None]
+        ) as refresh:
+            with self.assertLogs("energie", "WARNING"):
+                watcher._refresh_starter()
+            watcher.tick()
+            watcher.tick()
+        self.assertEqual(refresh.call_count, 2)
+
+    def test_warns_when_auto_update_is_on_without_version_folders(self):
+        store = mock.Mock()
+        store.json_setting.return_value = {"enabled": True}
+        watcher = updater.UpdateWatcher(store, lambda: None, lambda: True)
+        self.assertIn(updater.UNAVAILABLE, watcher.warning())
+        store.json_setting.return_value = {}
+        self.assertIsNone(watcher.warning())
+
+
 if __name__ == "__main__":
     unittest.main()

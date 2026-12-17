@@ -67,7 +67,8 @@ class Adopt(Folder):
             self.assertFalse(self.has(f"{copy}/{name}"), name)
         self.assertFalse(self.has(f"{copy}/energie/__pycache__"))
         self.assertEqual(
-            run.read_state(self.root), {"current": VERSION, "previous": None}
+            run.read_state(self.root),
+            {"current": VERSION, "previous": None, "adopted": VERSION},
         )
         # das Programm im Installationsordner bleibt, die Zwischenkopie nicht
         self.assertEqual(self.read("app.py"), "neu")
@@ -284,6 +285,50 @@ class OldLayoutStart(unittest.TestCase):
             found = done.stdout.strip().split("|")
             found[0] = os.path.realpath(found[0])
         self.assertEqual((done.returncode, found), (0, expected), done.stderr)
+
+
+class AdoptAfterInterruption(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        for name in ("app.py", "run.py"):
+            with open(os.path.join(self.root, name), "w", encoding="utf-8") as fh:
+                fh.write("# neu\n")
+        os.makedirs(os.path.join(self.root, "energie"))
+        old = os.path.join(self.root, "releases", "0.0.1")
+        os.makedirs(os.path.join(old, "energie"))
+        with open(os.path.join(old, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("# alt\n")
+        run.write_state(self.root, {"current": "0.0.1", "previous": None})
+
+    def test_a_copy_without_the_state_write_is_taken_over_again(self):
+        with mock.patch.object(run, "write_state", return_value=False):
+            self.assertFalse(layout.adopt(self.root))
+        self.assertTrue(run.complete(self.root, VERSION))
+        self.assertEqual(run.read_state(self.root)["current"], "0.0.1")
+        with self.assertLogs("energie"):
+            self.assertTrue(layout.adopt(self.root))
+        state = run.read_state(self.root)
+        self.assertEqual(
+            (state["current"], state["previous"], state["pending"]),
+            (VERSION, "0.0.1", {"attempts": 0}),
+        )
+
+    def test_a_version_adopted_once_is_not_taken_over_after_a_downgrade(self):
+        with self.assertLogs("energie"):
+            self.assertTrue(layout.adopt(self.root))
+        state = {**run.read_state(self.root), "current": "0.0.1", "previous": None}
+        del state["pending"]
+        run.write_state(self.root, state)
+        self.assertFalse(layout.adopt(self.root))
+        self.assertEqual(run.read_state(self.root)["current"], "0.0.1")
+
+    def test_a_deeply_nested_swap_plan_counts_as_unfinished(self):
+        os.makedirs(os.path.join(self.root, ".update"))
+        with open(os.path.join(self.root, ".update", "swap.json"), "w") as fh:
+            fh.write("[" * 100000)
+        with self.assertLogs("energie", "ERROR"):
+            self.assertFalse(layout.adopt(self.root))
 
 
 if __name__ == "__main__":

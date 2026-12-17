@@ -38,6 +38,7 @@ from .layout import (
     PACKAGE_DIR,
     STARTER_FILE,
     STATE_DIR,
+    flush_to_disk,
     refresh_starter,
     release_folder,
 )
@@ -64,6 +65,9 @@ CHECK_CHOICES_S = (
     60,
 )  # Abstand der Release-Abfrage
 ROLLBACK_RETRY_S = 600  # Wartezeit nach einem gescheiterten Rückfall
+# Scheitert das Umschalten nach der Datensicherung, legt der nächste Versuch nicht wieder eine an:
+# Die Sicherungen rotieren, Wiederholungen verdrängten sonst die guten.
+BACKUP_REUSE_S = 86400
 HEALTH_FAILURES = 3
 ERROR_WARN_AFTER = 3
 LIST_TIMEOUT_S = 20
@@ -289,7 +293,8 @@ def _smoke_import(tree):
 
 
 def load_state(root):
-    """Inhalt von `state.json`; {} ohne Datei. UpdateError, wenn sie da, aber unlesbar ist."""
+    """Inhalt von `state.json`; {} ohne Datei (auch nachdem der Starter eine beschädigte
+    beiseitegelegt hat). UpdateError, wenn sie da ist, sich aber nicht lesen lässt."""
     state = starter.read_state(root)
     if not state and os.path.exists(os.path.join(root, starter.STATE_NAME)):
         raise UpdateError("state.json ist nicht lesbar")
@@ -323,6 +328,15 @@ def newest_failure(state):
     return {"tag": f"v{name.lstrip('v')}", "reason": str(reason)}
 
 
+def _previous_for(root, state, running, name):
+    """Wohin ein Rückfall von `name` führt: auf die laufende Fassung, außer sie ist unbestätigt."""
+    kept = state.get("previous")
+    on_trial = state.get("current") == running and state.get("pending") is not None
+    if on_trial and kept != name and starter.complete(root, kept):
+        return kept  # die laufende hängt: zurück führt nur die letzte bewährte
+    return running
+
+
 def _drop_hidden(tree):
     """Punkt-Einträge des Repos (`.github`, `.claude` …) gehören nicht in die Installation."""
     for name in os.listdir(tree):
@@ -341,6 +355,7 @@ def _place(tree, target):
     old = f"{tree}-old"
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        flush_to_disk()
         if os.path.lexists(target):
             os.rename(target, old)
         os.rename(tree, target)
@@ -376,11 +391,18 @@ def install(archive, root, tag, running, cancelled=None, lock=None, before_switc
             if cancelled and cancelled():
                 return False
             state = load_state(root)
-            _place(tree, release_folder(root, name))
+            previous = _previous_for(root, state, running, name)
+            target = release_folder(root, name)
+            _place(tree, target)
             failed = starter.failed_releases(state)
             failed.pop(name, None)
-            switched = {"current": name, "previous": running, "failed": failed}
-            save_state(root, {**state, **switched, "pending": {"attempts": 0}})
+            switched = {"current": name, "previous": previous, "failed": failed}
+            try:
+                save_state(root, {**state, **switched, "pending": {"attempts": 0}})
+            except UpdateError:
+                # nie erprobt: Ohne state.json nähme der Starter sonst die höchste Fassung
+                shutil.rmtree(target, ignore_errors=True)
+                raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return True
@@ -419,6 +441,12 @@ class UpdateWatcher:
         self._unhealthy = 0
         self._rollback_error = None  # Text für die Warnung
         self._unsaved = False  # die Bestätigung ließ sich nicht speichern
+        self._starter_due = (
+            False  # `run.py` ließ sich nach der Bestätigung nicht erneuern
+        )
+        self._backed_up = (
+            None  # (Tag, monotone Zeit) der letzten Sicherung vor einem Update
+        )
         self._skipped = set()  # gescheiterte Releases, die sich nicht vermerken ließen
         # Monotone Zeit, vor der kein neuer Rückfall-Versuch folgt
         self._rollback_retry_at = float("-inf")
@@ -508,6 +536,8 @@ class UpdateWatcher:
 
     def warning(self):
         """Text für die Warnung oben auf der Seite; None, wenn alles in Ordnung ist."""
+        if not self.root and self.settings().get("enabled"):
+            return f"Auto-Update funktioniert nicht: {UNAVAILABLE}"
         if self._rollback_error:
             return (
                 f"Rückfall auf die alte Version nicht möglich: {self._rollback_error}"
@@ -541,6 +571,8 @@ class UpdateWatcher:
         if self._on_trial(self._state()):
             return self._judge_trial()
         self._unsaved, self._rollback_error = False, None
+        if self._starter_due:
+            self._refresh_starter()
         revision, cfg = self._snapshot()
         if not cfg.get("enabled"):
             return None
@@ -581,11 +613,18 @@ class UpdateWatcher:
         if self._unsaved:
             return "waiting"
         LOG.info("Version %s bestätigt", self.running)
+        self._refresh_starter()
+        return "confirmed"
+
+    def _refresh_starter(self):
         try:
             refresh_starter(self.root, self.running)
         except OSError as exc:
-            LOG.warning("Der Starter run.py bleibt auf dem alten Stand: %s", exc)
-        return "confirmed"
+            if not self._starter_due:  # einmal melden, weiter versuchen
+                LOG.warning("Der Starter run.py bleibt auf dem alten Stand: %s", exc)
+            self._starter_due = True
+        else:
+            self._starter_due = False
 
     def _roll_back(self, state):
         if time.monotonic() < self._rollback_retry_at:
@@ -701,7 +740,9 @@ class UpdateWatcher:
         if not self.root:
             raise UpdateError(UNAVAILABLE)
         state = load_state(self.root)
-        if state.get("current") not in (None, self.running):
+        current = state.get("current")
+        # nur eine startbare: Sonst läuft die vorherige, und ein Update ist der Weg zur Reparatur
+        if current != self.running and starter.complete(self.root, current):
             raise UpdateError("Der Neustart auf die neue Version steht noch aus")
         # Hängt der Rückfall fest, bleibt ein anderes Release als Weg zur Reparatur
         if self._on_trial(state) and not self._rollback_error:
@@ -709,9 +750,12 @@ class UpdateWatcher:
                 "Die zuletzt eingespielte Version ist noch nicht bestätigt, vorher wird nicht erneut eingespielt"
             )
 
-    def _save_database(self):
+    def _save_database(self, tag):
         """Vor dem Wechsel eine Datensicherung, für den Weg zurück von Hand."""
         if self.backup is None:
+            return
+        done_tag, done_at = self._backed_up or (None, 0.0)
+        if done_tag == tag and time.monotonic() - done_at < BACKUP_REUSE_S:
             return
         try:
             self.backup()
@@ -719,6 +763,7 @@ class UpdateWatcher:
             raise UpdateError(
                 f"Datensicherung vor dem Update fehlgeschlagen: {exc}"
             ) from exc
+        self._backed_up = (tag, time.monotonic())
 
     def _install(self, repo, token, tag, revision):
         self._check_ready()
@@ -741,7 +786,7 @@ class UpdateWatcher:
                 self.running,
                 cancelled,
                 self._save_lock,
-                self._save_database,
+                functools.partial(self._save_database, tag),
             ):
                 return
         except InstallError as exc:

@@ -41,6 +41,14 @@ PROGRAM_NAMES = (
 OLD_SWAP_PLAN = "swap.json"
 OLD_STATE_NAMES = ("pending.json", "failed.json", OLD_SWAP_PLAN)
 OLD_UNFINISHED_SWAP = ("swapping", "restoring")
+# in `state.json`: zuletzt aus dem Installationsordner übernommene Version
+ADOPTED_KEY = "adopted"
+
+
+def flush_to_disk():
+    """Vor dem Umbenennen: Die Dateien einer Fassung liegen auf der Platte, bevor etwas auf sie zeigt."""
+    if hasattr(os, "sync"):  # nur POSIX
+        os.sync()
 
 
 def is_release_folder(folder):
@@ -64,20 +72,24 @@ def _old_swap_unfinished(root):
             plan = json.load(fh)
     except FileNotFoundError:
         return False
-    except ValueError:
+    except (ValueError, RecursionError):
         return True
     return not isinstance(plan, dict) or plan.get("state") in OLD_UNFINISHED_SWAP
 
 
 def _newer_by_hand(root, state):
-    """Wurde das Programm im Installationsordner von Hand auf eine neuere Fassung gebracht?"""
+    """Wurde das Programm im Installationsordner von Hand auf eine neuere Fassung gebracht?
+
+    Ein Ordner `releases/<VERSION>` allein sagt nichts: Er bleibt auch nach einem Abbruch vor dem
+    Schreiben von `state.json` liegen. Übernommen ist erst, was dort unter `adopted` steht.
+    """
     current = starter.version_key(state.get("current"))
     mine = starter.version_key(VERSION)
     return bool(
         current
         and mine > current
+        and state.get(ADOPTED_KEY) != VERSION
         and VERSION not in starter.failed_releases(state)
-        and not starter.complete(root, VERSION)
     )
 
 
@@ -109,9 +121,8 @@ def copy_program(root, name):
             elif os.path.isfile(source):
                 shutil.copy2(source, os.path.join(tree, entry))
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        if os.path.lexists(
-            target
-        ):  # Rest eines Abbruchs: nicht startbar, sonst kein Kopieren
+        flush_to_disk()
+        if os.path.lexists(target):  # Rest eines Abbruchs
             shutil.rmtree(target)
         os.rename(tree, target)
     finally:
@@ -141,7 +152,7 @@ def adopt(root):
             return False
         previous = state.get("current")
         copy_program(root, VERSION)
-        adopted = {**state, "current": VERSION, "previous": None}
+        adopted = {**state, "current": VERSION, "previous": None, ADOPTED_KEY: VERSION}
         adopted.pop("pending", None)
         if starter.complete(root, previous) and previous != VERSION:
             # von Hand eingespielt: überwacht starten, mit Rückfall auf die bisherige
@@ -179,6 +190,12 @@ def refresh_starter(root, name):
     if os.path.isfile(target) and filecmp.cmp(source, target, shallow=False):
         return
     temp = f"{target}.tmp"
-    shutil.copy2(source, temp)
+    shutil.copyfile(source, temp)
+    with open(
+        temp, "rb+"
+    ) as fh:  # sonst kann ein Stromausfall einen leeren Starter hinterlassen
+        os.fsync(fh.fileno())
+    shutil.copystat(source, temp)
     os.replace(temp, target)
+    starter.sync_directory(root)
     LOG.info("Starter auf den Stand von %s gebracht", name)
