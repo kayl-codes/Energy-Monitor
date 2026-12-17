@@ -1,6 +1,6 @@
 # Entwurf: Versionsordner statt Dateitausch
 
-Stand: 12.12.2026. Entwurf; umgesetzt sind die Schritte 2 und 3 der Aufteilung unten. Der offene Punkt steht in
+Stand: 12.12.2026. Entwurf; umgesetzt sind die Schritte 2, 3 und 4a der Aufteilung unten. Der offene Punkt steht in
 [BACKLOG.md](BACKLOG.md) (Punkt 21), die Entscheidung in [ROADMAP.md](ROADMAP.md).
 
 ## Ziel
@@ -73,6 +73,12 @@ startet. Heute läuft `startup_guard` im neuen `app.py` und hilft bei einem Synt
 
 - Stürzt eine Fassung unter Bewährung ab, startet der Starter sie selbst nach 5 s erneut, bis der
   Zähler zurückschaltet. So hängt der Rückfall nicht an systemd (Windows hat keinen Dienst).
+- Steht `pending` nach 10 Minuten Laufzeit noch für die laufende Fassung in `state.json`, hängt sie
+  (etwa vor dem Start des Servers) oder kann sich nicht bestätigen: Der Starter beendet sie, nach
+  10 s hart, und startet neu, egal mit welchem Code sie endet. Der Versuch bleibt gezählt, nach
+  zweien folgt der Rückfall. Gezählt wird die Wartezeit des Starters, nicht die Uhr, damit ein
+  Ruhezustand des Rechners keine gesunde Fassung trifft. Gibt `state.json` an der Frist keine
+  Auskunft, sieht er jede Minute erneut nach.
 - Lässt sich der Zähler nicht speichern, startet vorsorglich `previous`.
 - Gezählt wird jeder Start unter Bewährung. Der Starter nimmt den Versuch zurück, wenn er selbst
   ein Stopp-Signal bekam (Reboot, `systemctl restart`; auch nach wenigen Sekunden) oder wenn die
@@ -173,7 +179,7 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
 3. **Starter `run.py` und `state.json`:** Startlogik, Zähler, Rückschalten, Neustart über Code 75,
    Weitergabe von Strg+C und Beenden unter Windows, Tests mit einer nachgebauten Fassung, die
    nicht startet. Noch ohne Umbau des Updaters.
-4. **Updater umbauen:** Installation nach `releases/`, Umschalten, Bestätigung; `swap`, `restore`
+4. **Updater umbauen** (in zwei PRs; 4a, die Frist im Starter, ist umgesetzt): Installation nach `releases/`, Umschalten, Bestätigung; `swap`, `restore`
    und Zubehör entfernen; Umstellung des alten Aufbaus; `energie.service`, README, Hilfe,
    englische Texte.
 5. **Versionsauswahl:** API und Oberfläche, Aufräumen, Downgrade.
@@ -191,10 +197,6 @@ durch eine kurze Weiterleitung auf `run.py`. So startet auch eine noch nicht ang
   für den Start ohne Starter; ob er mit Schritt 4 entfallen kann, ist offen.
 - Signale unter systemd: `KillMode=control-group` beendet das Kind mit.
 - Fassungen aus `failed` sofort oder erst beim nächsten Update löschen.
-- Eine Fassung, die vor dem Start des Servers hängt, bestätigt sich nie und wird nie
-  zurückgeschaltet, denn der `UpdateWatcher` läuft erst nach dem Start. Schritt 4 braucht eine Frist
-  im Starter: Ist `pending` nach so langer Zeit noch gesetzt, beendet er die Fassung und zählt das
-  als Fehlversuch.
 - `startup_guard` und `UpdateWatcher` im `app.py` einer Fassung kennen den Starter nicht: Sie
   zählen und tauschen im Ordner der Fassung (`releases/<version>/.update`). Mit Schritt 4 müssen
   sie durch den Zähler in `state.json` ersetzt werden; bis dahin legt nichts `releases/` an.

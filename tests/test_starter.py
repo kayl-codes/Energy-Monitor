@@ -383,7 +383,7 @@ class ForgiveAttempt(Installation):
 # Wiederholungstest fünf Sekunden je Neustart
 FAST_STARTER = (
     "import sys; sys.path.insert(0, {root!r}); import run; run.RETRY_S = 0.05; "
-    "sys.exit(run.main())"
+    "run.CONFIRM_DEADLINE_S = {deadline}; sys.exit(run.main())"
 )
 
 
@@ -395,10 +395,11 @@ class Processes(Installation):
         shutil.copy(os.path.join(ROOT, "run.py"), self.root)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ENERGIE_")}
 
-    def command(self, *args, real=False):
+    def command(self, *args, real=False, deadline=run.CONFIRM_DEADLINE_S):
         if real:
             return [sys.executable, os.path.join(self.root, "run.py"), *args]
-        return [sys.executable, "-c", FAST_STARTER.format(root=self.root), *args]
+        code = FAST_STARTER.format(root=self.root, deadline=deadline)
+        return [sys.executable, "-c", code, *args]
 
     def run_starter(self, *args, **env):
         return subprocess.run(
@@ -547,6 +548,27 @@ class Processes(Installation):
         result = self.run_starter()
         self.assertEqual(result.returncode, 1)
         self.assertIn("Keine startbare Fassung", result.stderr)
+
+    def test_a_version_that_hangs_without_confirming_is_replaced(self):
+        self.release("0.9.1")
+        hanging = FAKE_APP.replace("if code ==", 'code = "wait"\nif code ==')
+        self.release("0.9.2", hanging)
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 0})
+        result = subprocess.run(
+            self.command(deadline=5),
+            check=False,
+            env=self.env,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [s["name"] for s in self.starts()], ["0.9.2", "0.9.2", "0.9.1"]
+        )
+        self.assertEqual(self.stored()["current"], "0.9.1")
+        self.assertIn("0.9.2", self.stored()["failed"])
+        for started in self.starts():
+            self.assert_gone(started["pid"])
 
     def wait_for_start(self, process):
         deadline = time.monotonic() + 60
@@ -779,6 +801,14 @@ class Decisions(unittest.TestCase):
         launch.assert_not_called()
 
 
+class Hung:
+    """Ende einer Fassung, die der Starter nach Ablauf der Frist beendet hat."""
+
+    def __init__(self, code, stop=False):
+        self.code = code
+        self.stop = stop  # in der Gnadenfrist kam noch ein Stopp-Signal an
+
+
 class Running(Installation):
     """`Supervisor.run` mit nachgebautem Start: Zählung und Ende ohne Prozesse."""
 
@@ -802,7 +832,14 @@ class Running(Installation):
 
         def launch(name):
             self.seen.append(self.stored().get("pending", {}).get("attempts"))
-            return codes.pop(0)
+            code = codes.pop(0)
+            if isinstance(code, Hung):
+                supervisor.overdue = True
+                if code.stop:
+                    supervisor.on_signal(signal.SIGTERM)
+                self.supervisor = supervisor
+                return code.code
+            return code
 
         clock = iter(range(0, 100000, step))
         with (
@@ -870,6 +907,31 @@ class Running(Installation):
         self.assertEqual(self.go([-signal.SIGTERM], 1, "--import-ha"), 128 + 15)
         self.sleeps.assert_not_called()  # kein Warten auf ein Signal, das nur von außen käme
 
+    def test_a_hung_version_is_retried_whatever_its_exit_code(self):
+        # sauber beendet, Neustart-Wunsch nach gesundem Lauf, durch das Signal beendet
+        for code in (0, run.RESTART_CODE, -signal.SIGTERM):
+            with self.subTest(code=code):
+                self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 0})
+                self.seen = []
+                self.assertEqual(self.go([Hung(code), 0], 50), 0)
+                self.assertEqual(self.seen, [1, 2])
+                # auf ein Stopp-Signal wartet der Starter nur beim zweiten Ende (Code 0)
+                waits = int(run.SIGNAL_WAIT_S / run.POLL_S)
+                self.assertEqual(self.sleeps.call_count, waits)
+
+    def test_a_stop_after_the_deadline_keeps_the_attempt(self):
+        self.assertEqual(self.go([Hung(0, stop=True)], 50), 0)
+        self.assertEqual(self.stored()["pending"]["attempts"], 1)
+
+    def test_the_restart_code_of_a_hung_version_carries_nothing(self):
+        self.assertEqual(self.go([Hung(run.RESTART_CODE + 3), 0], 50), 0)
+        self.assertNotIn(run.RESTARTS_ENV, self.supervisor.env)
+
+    def test_a_version_that_hangs_twice_is_rolled_back(self):
+        self.assertEqual(self.go([Hung(0), Hung(0), 0], 50), 0)
+        self.assertEqual(self.stored()["current"], "0.9.1")
+        self.assertIn("0.9.2", self.stored()["failed"])
+
     def test_a_killed_version_returns_128_plus_signal(self):
         self.state(current="0.9.1")
         self.assertEqual(self.go([-9], 1), 128 + 9)
@@ -890,6 +952,104 @@ class Waiting(unittest.TestCase):
     def test_only_a_stop_signal_ends_the_version(self):
         self.assertTrue(self.wait(signal.SIGTERM))
         self.assertFalse(self.wait(None))
+
+
+class Deadline(Installation):
+    """Eine Fassung unter Bewährung, die sich nicht bestätigt, wird nach der Frist beendet."""
+
+    def setUp(self):
+        super().setUp()
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 1})
+
+    def wait(self, polls, trial="0.9.2", supervisor=None, grace=1):
+        """Aufrufe am Kind nach `polls` Wartetakten.
+
+        Frist 2 Takte, Gnadenfrist `grace` Takte, neuer Blick nach 2 Takten.
+        """
+        supervisor = supervisor or run.Supervisor(self.root, [])
+        supervisor.trial, supervisor.overdue = trial, False
+        child = mock.Mock()
+        timeout = subprocess.TimeoutExpired("app", 1)
+        child.wait.side_effect = [timeout] * polls + [0]
+        with (
+            mock.patch("run.CONFIRM_DEADLINE_S", 2 * run.POLL_S),
+            mock.patch("run.STOP_GRACE_S", grace * run.POLL_S),
+            mock.patch("run.RECHECK_S", 2 * run.POLL_S),
+            mock.patch.object(run.LOG, "error") as self.errors,
+            mock.patch.object(run.LOG, "warning") as self.warnings,
+        ):
+            self.assertEqual(supervisor.wait(child), 0)
+        self.supervisor = supervisor
+        return [c[0] for c in child.method_calls if c[0] != "wait"]
+
+    def test_terminates_at_the_deadline_and_kills_after_the_grace_time(self):
+        self.assertEqual(self.wait(1), [])
+        self.assertEqual(self.wait(2), ["terminate"])
+        self.assertEqual(self.errors.call_args.args[1], "0.9.2")
+        self.assertEqual(self.wait(6), ["terminate", "kill"])
+        self.assertTrue(self.supervisor.overdue)
+        self.assertEqual(self.errors.call_count, 2)  # Beenden und hartes Beenden
+
+    def test_an_unreadable_state_is_asked_again(self):
+        unreadable = [{}, run.read_state(self.root)]
+        with mock.patch("run.read_state", side_effect=unreadable):
+            self.assertEqual(self.wait(3), [])
+        self.warnings.assert_called_once()
+        with mock.patch("run.read_state", side_effect=unreadable):
+            self.assertEqual(self.wait(4), ["terminate"])
+        # die Gnadenfrist zählt ab dem späteren Blick, nicht ab der ersten Frist
+        for polls, calls in ((5, ["terminate"]), (6, ["terminate", "kill"])):
+            with mock.patch("run.read_state", side_effect=unreadable):
+                self.assertEqual(self.wait(polls, grace=2), calls)
+
+    def test_a_stop_signal_replaces_the_deadline(self):
+        supervisor = run.Supervisor(self.root, [])
+        supervisor.on_signal(signal.SIGTERM)
+        with mock.patch.object(supervisor, "stop_child"):
+            self.assertEqual(self.wait(6, supervisor=supervisor), [])
+        self.assertFalse(supervisor.overdue)
+
+    def test_every_start_gets_the_whole_time(self):
+        supervisor = run.Supervisor(self.root, [])
+        self.assertEqual(self.wait(6, supervisor=supervisor), ["terminate", "kill"])
+        self.assertEqual(self.wait(1, supervisor=supervisor), [])
+        self.assertEqual(self.wait(2, supervisor=supervisor), ["terminate"])
+
+    def test_a_confirmed_version_is_left_alone(self):
+        self.state(current="0.9.2", previous="0.9.1", pending=None)
+        with mock.patch("run.read_state", wraps=run.read_state) as read:
+            self.assertEqual(self.wait(6), [])
+        read.assert_called_once_with(self.root)
+        self.assertFalse(self.supervisor.overdue)
+
+    def test_a_version_that_is_no_longer_current_is_left_alone(self):
+        self.state(current="0.9.1", pending={"attempts": 0})
+        self.assertEqual(self.wait(6), [])
+        self.warnings.assert_called_once()
+
+    def test_no_deadline_without_trial(self):
+        self.assertEqual(self.wait(6, trial=None), [])
+
+    def test_the_trial_is_set_only_for_a_counted_start(self):
+        self.release("0.9.1")
+        self.release("0.9.2")
+        self.state(current="0.9.2", previous="0.9.1", pending={"attempts": 0})
+        seen = []
+        supervisor = run.Supervisor(self.root, [])
+
+        def launch(name):
+            seen.append(supervisor.trial)
+            return 3 if len(seen) == 1 else 0
+
+        with (
+            mock.patch.object(supervisor, "launch", side_effect=launch),
+            mock.patch("run.time.sleep"),
+            mock.patch.object(run.LOG, "error"),
+        ):
+            supervisor.run()
+            self.state(current="0.9.1")
+            supervisor.run()
+        self.assertEqual(seen, ["0.9.2", "0.9.2", None])
 
 
 class AppUnderStarter(unittest.TestCase):

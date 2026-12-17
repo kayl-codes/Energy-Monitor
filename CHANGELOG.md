@@ -20,8 +20,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
   (`docs/VERSIONSORDNER.md`).
 - Starter `run.py` mit `state.json`: startet die aktive Fassung aus `releases/<version>/`, schaltet
   auf die vorherige zurück, wenn eine unbestätigte Fassung zweimal nicht stabil startet, und reicht
-  Strg+C und Beenden weiter. Ohne Versionsordner startet er wie bisher das `app.py` daneben. Noch
-  legt kein Update Versionsordner an, und `energie.service` startet weiter `app.py`.
+  Strg+C und Beenden weiter. Eine unbestätigte Fassung, die 10 Minuten läuft, ohne sich zu
+  bestätigen, beendet er und zählt das als Fehlversuch. Ohne Versionsordner startet er wie bisher
+  das `app.py` daneben. Noch legt kein Update Versionsordner an, und `energie.service` startet weiter `app.py`.
 - Schalter „Anmeldesperre hinter einem Proxy“ unter Einstellungen → System, ersatzweise
   `trust_proxy` in `config.json` (Standard aus; der gespeicherte Schalter geht der Datei vor): Läuft ein Proxy auf demselben Rechner
   und spricht er den Server über `127.0.0.1` an (etwa `tailscale serve`), zählt die Sperre nach
