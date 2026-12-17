@@ -337,6 +337,20 @@ def _previous_for(root, state, running, name):
     return running
 
 
+def _withdraw(target, work):
+    """Abgelegte, aber nie umgeschaltete Fassung zurücknehmen.
+
+    Zuerst aus `releases/` heraus umbenennen: Ein halb gelöschter Ordner gälte dort als startbar.
+    `work` wird vom Aufrufer gelöscht.
+    """
+    try:
+        os.rename(target, os.path.join(work, "unswitched"))
+    except OSError:
+        LOG.exception(
+            "%s ließ sich nach dem gescheiterten Umschalten nicht entfernen", target
+        )
+
+
 def _drop_hidden(tree):
     """Punkt-Einträge des Repos (`.github`, `.claude` …) gehören nicht in die Installation."""
     for name in os.listdir(tree):
@@ -355,7 +369,7 @@ def _place(tree, target):
     old = f"{tree}-old"
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        flush_to_disk()
+        flush_to_disk(tree)
         if os.path.lexists(target):
             os.rename(target, old)
         os.rename(tree, target)
@@ -401,7 +415,7 @@ def install(archive, root, tag, running, cancelled=None, lock=None, before_switc
                 save_state(root, {**state, **switched, "pending": {"attempts": 0}})
             except UpdateError:
                 # nie erprobt: Ohne state.json nähme der Starter sonst die höchste Fassung
-                shutil.rmtree(target, ignore_errors=True)
+                _withdraw(target, work)
                 raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -441,9 +455,10 @@ class UpdateWatcher:
         self._unhealthy = 0
         self._rollback_error = None  # Text für die Warnung
         self._unsaved = False  # die Bestätigung ließ sich nicht speichern
-        self._starter_due = (
-            False  # `run.py` ließ sich nach der Bestätigung nicht erneuern
-        )
+        # `run.py` noch mit der eigenen Fassung abgleichen: einmal je Start, nach einem
+        # Fehler in jedem Takt
+        self._starter_due = self.root is not None
+        self._starter_warned = False
         self._backed_up = (
             None  # (Tag, monotone Zeit) der letzten Sicherung vor einem Update
         )
@@ -568,10 +583,12 @@ class UpdateWatcher:
 
     def tick(self):
         """Ein Durchlauf: erst eine frisch installierte Fassung bestätigen, sonst Release suchen."""
-        if self._on_trial(self._state()):
+        state = self._state()
+        if self._on_trial(state):
             return self._judge_trial()
         self._unsaved, self._rollback_error = False, None
-        if self._starter_due:
+        # nur als aktive Fassung: Nach einem Rückfall läuft diese bis zum Neustart noch
+        if self._starter_due and state.get("current") == self.running:
             self._refresh_starter()
         revision, cfg = self._snapshot()
         if not cfg.get("enabled"):
@@ -620,11 +637,11 @@ class UpdateWatcher:
         try:
             refresh_starter(self.root, self.running)
         except OSError as exc:
-            if not self._starter_due:  # einmal melden, weiter versuchen
+            if not self._starter_warned:  # einmal melden, weiter versuchen
                 LOG.warning("Der Starter run.py bleibt auf dem alten Stand: %s", exc)
-            self._starter_due = True
+            self._starter_due = self._starter_warned = True
         else:
-            self._starter_due = False
+            self._starter_due = self._starter_warned = False
 
     def _roll_back(self, state):
         if time.monotonic() < self._rollback_retry_at:
@@ -755,7 +772,13 @@ class UpdateWatcher:
         if self.backup is None:
             return
         done_tag, done_at = self._backed_up or (None, 0.0)
-        if done_tag == tag and time.monotonic() - done_at < BACKUP_REUSE_S:
+        age = time.monotonic() - done_at
+        if done_tag == tag and age < BACKUP_REUSE_S:
+            LOG.info(
+                "Keine neue Datensicherung vor %s, die von vor %d min gilt",
+                tag,
+                age // 60,
+            )
             return
         try:
             self.backup()

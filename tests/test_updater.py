@@ -421,6 +421,104 @@ class WatcherTest(TempDirTest):
         # der Starter im Installationsordner bekommt den Stand der bestätigten Fassung
         self.assertEqual(self.read("run.py"), f"# Starter {NEW}\n")
 
+    def test_a_repair_release_keeps_the_last_proven_version_as_previous(self):
+        self.restarted_into_the_new_version()
+        archive = os.path.join(self.root, "repair.tar.gz")
+        make_archive(archive, program("0.9.2"))
+        self.assertTrue(install(archive, self.root, "v0.9.2", NEW))
+        state = self.state()
+        self.assertEqual((state["current"], state["previous"]), ("0.9.2", OLD))
+
+    def test_a_stuck_rollback_can_be_repaired_by_a_newer_release(self):
+        self.restarted_into_the_new_version()
+        shutil.rmtree(self.release(OLD))
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.releases = [release("v0.9.2")]
+        self.watcher.run()
+        self.assertEqual(self.current(), "0.9.2")
+        self.assertEqual(len(self.restarts), 2)
+
+    def test_a_version_never_rolls_back_to_itself(self):
+        self.restarted_into_the_new_version()
+        run.write_state(
+            self.root, {"current": NEW, "previous": NEW, "pending": {"attempts": 1}}
+        )
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with self.assertLogs("energie", "ERROR"):
+            self.assertEqual(self.watcher.tick(), "rollback_failed")
+        self.assertNotIn("failed", self.state())
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_a_trial_is_not_judged_beside_a_running_check(self):
+        self.restarted_into_the_new_version()
+        asked = []
+        self.watcher.health = lambda: asked.append(1) or True
+        results = []
+        with self.watcher._lock:
+            worker = threading.Thread(
+                target=lambda: results.append(self.watcher.tick()), daemon=True
+            )
+            worker.start()
+            worker.join(10)
+            self.assertEqual(results, ["busy"])
+        self.assertEqual(asked, [])
+        self.assertIn("pending", self.state())
+
+    def test_a_release_that_could_not_be_placed_is_tried_again(self):
+        with (
+            mock.patch("energie.updater._place", side_effect=UpdateError("gesperrt")),
+            self.assertRaises(UpdateError),
+        ):
+            self.watcher.run()
+        self.assertFalse(self.state().get("failed"))
+        self.watcher.run()
+        self.assertEqual(self.current(), NEW)
+
+    def test_a_rename_that_fails_is_no_defect_of_the_release(self):
+        with (
+            mock.patch.object(updater.os, "rename", side_effect=OSError("gesperrt")),
+            self.assertRaises(UpdateError) as caught,
+        ):
+            updater._place(os.path.join(self.root, "a"), os.path.join(self.root, "b"))
+        self.assertNotIsInstance(caught.exception, InstallError)
+
+    def test_the_rollback_warning_ends_with_the_trial(self):
+        self.restarted_into_the_new_version()
+        shutil.rmtree(self.release(OLD))
+        self.healthy = False
+        self.watcher.tick()
+        self.watcher.tick()
+        with self.assertLogs("energie", "ERROR"):
+            self.watcher.tick()
+        self.assertIsNotNone(self.watcher.warning())
+        run.write_state(self.root, {"current": NEW})
+        self.releases = []
+        self.watcher.tick()
+        self.assertIsNone(self.watcher.warning())
+
+    def test_the_starter_is_checked_once_after_a_restart(self):
+        run.write_state(self.root, {"current": NEW})
+        watcher = self.make_watcher(NEW)
+        with mock.patch("energie.updater.refresh_starter") as refresh:
+            self.releases = []
+            watcher.tick()
+            watcher.tick()
+        refresh.assert_called_once_with(self.root, NEW)
+
+    def test_a_rolled_back_version_does_not_install_its_starter(self):
+        run.write_state(self.root, {"current": OLD, "failed": {NEW: "kaputt"}})
+        watcher = self.make_watcher(NEW)
+        with mock.patch("energie.updater.refresh_starter") as refresh:
+            self.releases = []
+            watcher.tick()
+        refresh.assert_not_called()
+
     def test_the_old_version_does_not_confirm_the_new_one(self):
         self.watcher.tick()
         self.watcher.tick()  # läuft noch bis zum Neustart
@@ -442,7 +540,9 @@ class WatcherTest(TempDirTest):
             self.assertEqual(self.watcher.tick(), "waiting")
         self.assertIn("nicht gespeichert", self.watcher.warning())
         self.assertIn("pending", self.state())
-        self.assertEqual(self.read("run.py"), "# Starter alt\n")
+        self.assertEqual(
+            self.read("run.py"), f"# Starter {OLD}\n"
+        )  # nicht der der neuen
         self.assertEqual(self.watcher.tick(), "confirmed")
         self.assertIsNone(self.watcher.warning())
 
@@ -458,7 +558,9 @@ class WatcherTest(TempDirTest):
         self.assertNotIn("pending", state)
         self.assertEqual(state["failed"], {NEW: "Neue Version antwortet nicht"})
         self.assertEqual(len(self.restarts), 2)
-        self.assertEqual(self.read("run.py"), "# Starter alt\n")
+        self.assertEqual(
+            self.read("run.py"), f"# Starter {OLD}\n"
+        )  # nicht der der neuen
 
     def test_a_healthy_tick_starts_the_count_again(self):
         self.restarted_into_the_new_version()
@@ -1260,6 +1362,14 @@ class SwitchTargetTest(unittest.TestCase):
         self.assertEqual(
             sorted(os.listdir(os.path.join(self.root, "releases"))), ["0.9.0", "0.9.1"]
         )
+
+    def test_a_folder_that_cannot_be_withdrawn_is_named_in_the_log(self):
+        with (
+            mock.patch.object(updater.os, "rename", side_effect=OSError("gesperrt")),
+            self.assertLogs("energie", "ERROR") as logs,
+        ):
+            updater._withdraw(os.path.join(self.root, "releases", "0.9.1"), self.root)
+        self.assertIn("0.9.1", "\n".join(logs.output))
 
     def test_a_failed_starter_refresh_is_tried_again(self):
         store = mock.Mock()

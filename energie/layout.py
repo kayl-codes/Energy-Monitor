@@ -45,10 +45,16 @@ OLD_UNFINISHED_SWAP = ("swapping", "restoring")
 ADOPTED_KEY = "adopted"
 
 
-def flush_to_disk():
+def flush_to_disk(tree):
     """Vor dem Umbenennen: Die Dateien einer Fassung liegen auf der Platte, bevor etwas auf sie zeigt."""
-    if hasattr(os, "sync"):  # nur POSIX
-        os.sync()
+    mode = (
+        "rb" if starter.POSIX else "rb+"
+    )  # Windows sichert nur über ein Schreib-Handle
+    for folder, _dirs, files in os.walk(tree):
+        for name in files:
+            with open(os.path.join(folder, name), mode) as fh:
+                os.fsync(fh.fileno())
+        starter.sync_directory(folder)
 
 
 def is_release_folder(folder):
@@ -121,7 +127,7 @@ def copy_program(root, name):
             elif os.path.isfile(source):
                 shutil.copy2(source, os.path.join(tree, entry))
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        flush_to_disk()
+        flush_to_disk(tree)
         if os.path.lexists(target):  # Rest eines Abbruchs
             shutil.rmtree(target)
         os.rename(tree, target)

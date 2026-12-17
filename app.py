@@ -224,6 +224,18 @@ def respawn():
     os.execv(sys.executable, args)  # NOSONAR S4721: feste Argumente, kein Nutzereingang
 
 
+def make_updater(store, restart, port, backup):
+    """Auto-Update mit dem, was der Starter über Installation und laufende Fassung sagt."""
+    return UpdateWatcher(
+        store,
+        restart,
+        lambda: server_answers(port),
+        root=os.environ.get(STARTER_ENV),
+        running=os.environ.get(starter.VERSION_ENV),
+        backup=backup.run,
+    )
+
+
 def use_release_layout(command):
     """Eine Installation im alten Aufbau nach `releases/` übernehmen und an den Starter abgeben.
 
@@ -448,14 +460,7 @@ def main():
     app.restart = request_restart
     app.mdns_watchdog = MdnsWatchdog(mdns, request_restart)
     app.mdns_watchdog.start()
-    app.updater = UpdateWatcher(
-        store,
-        request_restart,
-        lambda: server_answers(cfg["port"]),
-        root=os.environ.get(STARTER_ENV),
-        running=os.environ.get(starter.VERSION_ENV),
-        backup=backup.run,
-    )
+    app.updater = make_updater(store, request_restart, cfg["port"], backup)
     app.updater.start()
     write_pidfile()
     LOG.info("Energy Monitor auf Port %s, Quelle: %s", cfg["port"], cfg["source"])

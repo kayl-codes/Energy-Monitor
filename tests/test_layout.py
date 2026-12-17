@@ -323,12 +323,70 @@ class AdoptAfterInterruption(unittest.TestCase):
         self.assertFalse(layout.adopt(self.root))
         self.assertEqual(run.read_state(self.root)["current"], "0.0.1")
 
+    def test_every_file_is_flushed_before_the_version_appears(self):
+        target = os.path.join(self.root, "releases", VERSION)
+        seen = []
+
+        def flushed(tree):
+            seen.append((sorted(os.listdir(tree)), os.path.exists(target)))
+
+        with (
+            mock.patch.object(layout, "flush_to_disk", side_effect=flushed),
+            self.assertLogs("energie"),
+        ):
+            self.assertTrue(layout.adopt(self.root))
+        self.assertEqual(seen, [(["app.py", "energie", "run.py"], False)])
+
     def test_a_deeply_nested_swap_plan_counts_as_unfinished(self):
         os.makedirs(os.path.join(self.root, ".update"))
         with open(os.path.join(self.root, ".update", "swap.json"), "w") as fh:
             fh.write("[" * 100000)
         with self.assertLogs("energie", "ERROR"):
             self.assertFalse(layout.adopt(self.root))
+
+
+class UnderTheStarter(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = os.path.join(folder.name, "inst")
+        self.home = os.path.join(folder.name, "daten")
+        release = os.path.join(self.root, "releases", "1.2.3")
+        os.makedirs(release)
+        os.makedirs(self.home)
+        for patcher in (
+            mock.patch.object(program, "BASE_DIR", release),
+            mock.patch.dict(
+                os.environ,
+                {"ENERGIE_STARTER": self.root, "ENERGIE_VERSION": "1.2.3"},
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_program_folder_is_the_installation(self):
+        self.assertEqual(program.program_dir(), self.root)
+
+    def test_a_config_left_in_the_installation_stops_the_start(self):
+        with open(os.path.join(self.root, "config.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        missing = os.path.join(self.home, "config.json")
+        with self.assertRaises(SystemExit):
+            program.check_config(self.home, missing)
+
+    def test_the_installation_as_data_folder_needs_no_check(self):
+        with mock.patch.object(program, "check_database") as check:
+            program.check_data_dir(self.root, "egal", {})
+        check.assert_not_called()
+
+    def test_the_updater_gets_installation_version_and_backup(self):
+        backup = mock.Mock()
+        with mock.patch.object(program, "UpdateWatcher") as watcher:
+            program.make_updater("store", "restart", 1234, backup)
+        self.assertEqual(
+            watcher.call_args.kwargs,
+            {"root": self.root, "running": "1.2.3", "backup": backup.run},
+        )
 
 
 if __name__ == "__main__":
