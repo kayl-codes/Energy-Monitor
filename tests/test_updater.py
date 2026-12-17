@@ -1317,6 +1317,16 @@ class SwitchTargetTest(unittest.TestCase):
         updater.save_state(self.root, {"current": "0.9.7"})
         self.watcher()._check_ready()
 
+    def test_a_backup_error_without_text_names_its_type(self):
+        def backup():
+            raise OSError
+
+        watcher = updater.UpdateWatcher.__new__(updater.UpdateWatcher)
+        watcher.backup = backup
+        watcher._backed_up = None
+        with self.assertRaisesRegex(updater.UpdateError, "OSError"):
+            watcher._save_database("v9.9.9")
+
     def test_a_retry_for_the_same_tag_makes_no_second_backup(self):
         watcher = self.watcher()
         watcher.backup = mock.Mock()

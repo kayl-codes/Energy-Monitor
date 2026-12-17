@@ -784,7 +784,8 @@ class UpdateWatcher:
             self.backup()
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             raise UpdateError(
-                f"Datensicherung vor dem Update fehlgeschlagen: {exc}"
+                "Datensicherung vor dem Update fehlgeschlagen: "
+                f"{str(exc) or type(exc).__name__}"
             ) from exc
         self._backed_up = (tag, time.monotonic())
 

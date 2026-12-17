@@ -325,13 +325,22 @@ class AdoptAfterInterruption(unittest.TestCase):
         self.assertEqual(run.read_state(self.root)["current"], "0.0.1")
 
     def test_a_write_protected_file_does_not_stop_the_takeover(self):
-        source = os.path.join(self.root, "app.py")
-        os.chmod(source, stat.S_IREAD)
-        self.addCleanup(os.chmod, source, stat.S_IREAD | stat.S_IWRITE)
+        # app.py geht über copyfile, die Datei im Ordner über copytree
+        names = ("app.py", os.path.join("energie", "x.py"))
+        with open(os.path.join(self.root, names[1]), "w", encoding="utf-8") as fh:
+            fh.write("# neu\n")
+        for name in names:
+            source = os.path.join(self.root, name)
+            os.chmod(source, stat.S_IREAD)
+            self.addCleanup(os.chmod, source, stat.S_IREAD | stat.S_IWRITE)
+        folder = os.path.join(self.root, "energie")
+        os.chmod(folder, stat.S_IREAD | stat.S_IEXEC)
+        self.addCleanup(os.chmod, folder, stat.S_IRWXU)
         with self.assertLogs("energie"):
             self.assertTrue(layout.adopt(self.root))
-        copied = os.path.join(self.root, "releases", VERSION, "app.py")
-        self.assertTrue(os.stat(copied).st_mode & stat.S_IWUSR)
+        for name in (*names, "energie"):
+            copied = os.path.join(self.root, "releases", VERSION, name)
+            self.assertTrue(os.stat(copied).st_mode & stat.S_IWUSR, name)
 
     def test_every_file_is_flushed_before_the_version_appears(self):
         target = os.path.join(self.root, "releases", VERSION)

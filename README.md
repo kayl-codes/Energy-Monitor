@@ -453,6 +453,9 @@ Schalter „Automatisch aktualisieren“. Optional „Auch Release Candidates“
 
 ## Datensicherung
 
+Vor jedem Auto-Update kommt eine Sicherung `energie-update-JJJJMMTT-HHMMSS.db` dazu; davon bleiben die
+letzten drei, sie zählen nicht zu den täglichen.
+
 Einmal täglich (Standard 03:00, Einstellungen → System) entsteht im Backup-Ordner eine Kopie `energie-JJJJMMTT-HHMMSS.db`, erzeugt
 mit dem SQLite-Backup (auch bei laufendem Server konsistent) und mit `quick_check` geprüft.
 Der Ordner ist einstellbar, auch ein Netzlaufwerk (am besten als UNC-Pfad, z. B.

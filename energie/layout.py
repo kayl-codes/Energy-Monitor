@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 
 import run as starter
@@ -60,6 +61,11 @@ def flush_to_disk(tree):
             with open(os.path.join(folder, name), mode) as fh:
                 os.fsync(fh.fileno())
         starter.sync_directory(folder)
+
+
+def _make_folders_writable(tree):
+    for folder, _dirs, _files in os.walk(tree, onerror=_raise):
+        os.chmod(folder, os.stat(folder).st_mode | stat.S_IWUSR)
 
 
 def is_release_folder(folder):
@@ -138,6 +144,7 @@ def copy_program(root, name):
                 )
             elif os.path.isfile(source):
                 shutil.copyfile(source, os.path.join(tree, entry))
+        _make_folders_writable(tree)  # copytree übernimmt deren Schreibschutz
         os.makedirs(os.path.dirname(target), exist_ok=True)
         flush_to_disk(tree)
         if os.path.lexists(target):  # Rest eines Abbruchs

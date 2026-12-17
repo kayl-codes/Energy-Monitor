@@ -36,10 +36,29 @@ class BeforeUpdateTest(unittest.TestCase):
     def state(self):
         return self.store.json_setting("backup_state", {})
 
+    def names(self):
+        return sorted(os.listdir(self.manager.directory))
+
     def test_it_writes_a_file_but_not_the_state(self):
         info = self.manager.run_before_update()
-        self.assertEqual([f["name"] for f in self.manager.files()], [info["name"]])
+        self.assertTrue(info["name"].startswith("energie-update-"))
+        self.assertEqual(self.names(), [info["name"]])
         self.assertEqual(self.state(), {})
+
+    def test_it_does_not_push_out_a_daily_backup(self):
+        self.manager.save({"keep": 1})
+        daily = self.manager.run(local_ts(2026, 12, 1, 3))["name"]
+        before = self.manager.run_before_update()["name"]
+        self.assertEqual(self.names(), sorted([daily, before]))
+        later = self.manager.run(local_ts(2026, 12, 2, 3))["name"]
+        self.assertEqual(self.names(), sorted([later, before]))
+
+    def test_only_the_newest_three_are_kept(self):
+        for day in (1, 2, 3, 4):
+            self.manager.run(local_ts(2026, 12, day, 3), record=False)
+        self.assertEqual(
+            self.names(), [f"energie-update-2026120{d}-030000.db" for d in (2, 3, 4)]
+        )
 
     def test_a_failure_leaves_the_state_of_the_daily_backup(self):
         before = {"ts": 1.0, "ok": True}
