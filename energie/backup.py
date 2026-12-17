@@ -110,7 +110,11 @@ class BackupManager:
             "files": self.files(),
         }
 
-    def run(self, now=None):
+    def run_before_update(self):
+        """Sicherung vor einem Update. Sie ersetzt die tägliche nicht und ändert deren Stand nicht."""
+        return self.run(record=False)
+
+    def run(self, now=None, record=True):
         """Sicherung anlegen, prüfen, alte löschen. Wirft OSError/RuntimeError bei Fehlern."""
         now = time.time() if now is None else now
         with self._run_lock:
@@ -118,14 +122,13 @@ class BackupManager:
                 info = self._create(now)
                 self._rotate(self.settings()["keep"])
             except (OSError, sqlite3.Error, RuntimeError) as exc:
-                state = {
-                    "ts": now,
-                    "ok": False,
-                    "error": str(exc) or type(exc).__name__,
-                }
-                self.store.set_json_setting(STATE_KEY, state)
+                if record:
+                    error = str(exc) or type(exc).__name__
+                    state = {"ts": now, "ok": False, "error": error}
+                    self.store.set_json_setting(STATE_KEY, state)
                 raise
-            self.store.set_json_setting(STATE_KEY, {"ts": now, "ok": True, **info})
+            if record:
+                self.store.set_json_setting(STATE_KEY, {"ts": now, "ok": True, **info})
             return info
 
     def _create(self, now):

@@ -23,6 +23,37 @@ class FakeNotifier:
         self.sent.append((title, message))
 
 
+class BeforeUpdateTest(unittest.TestCase):
+    """Die Sicherung vor einem Update darf die tägliche nicht für erledigt erklären."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(os.path.join(folder.name, "live.db"), CHANNELS, 0.3)
+        self.addCleanup(self.store._db.close)
+        self.manager = BackupManager(self.store, os.path.join(folder.name, "sicher"))
+
+    def state(self):
+        return self.store.json_setting("backup_state", {})
+
+    def test_it_writes_a_file_but_not_the_state(self):
+        info = self.manager.run_before_update()
+        self.assertEqual([f["name"] for f in self.manager.files()], [info["name"]])
+        self.assertEqual(self.state(), {})
+
+    def test_a_failure_leaves_the_state_of_the_daily_backup(self):
+        before = {"ts": 1.0, "ok": True}
+        self.store.set_json_setting("backup_state", before)
+        with (
+            unittest.mock.patch.object(
+                self.manager, "_create", side_effect=OSError("Platte voll")
+            ),
+            self.assertRaises(OSError),
+        ):
+            self.manager.run_before_update()
+        self.assertEqual(self.state(), before)
+
+
 class BackupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

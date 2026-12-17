@@ -1363,6 +1363,48 @@ class SwitchTargetTest(unittest.TestCase):
             sorted(os.listdir(os.path.join(self.root, "releases"))), ["0.9.0", "0.9.1"]
         )
 
+    def test_an_unswitched_version_leaves_releases_before_anything_is_deleted(self):
+        updater.save_state(self.root, {"current": "0.9.1"})
+
+        def extracted(_archive, work):
+            tree = os.path.join(work, "tree")
+            os.makedirs(os.path.join(tree, "energie"))
+            return tree
+
+        with (
+            mock.patch.object(updater, "extract", side_effect=extracted),
+            mock.patch.object(updater, "validate"),
+            mock.patch.object(updater.starter, "write_state", return_value=False),
+            mock.patch.object(updater.shutil, "rmtree"),  # Löschen kommt nie zu Ende
+            self.assertRaises(updater.UpdateError),
+        ):
+            updater.install("x.tar.gz", self.root, "v0.9.2", "0.9.1")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "releases", "0.9.2")))
+
+    def test_a_version_is_flushed_before_it_appears(self):
+        tree = os.path.join(self.root, "tree")
+        target = os.path.join(self.root, "releases", "0.9.2")
+        os.makedirs(tree)
+        seen = []
+        with mock.patch.object(
+            updater,
+            "flush_to_disk",
+            side_effect=lambda t: seen.append((t, os.path.exists(target))),
+        ):
+            updater._place(tree, target)
+        self.assertEqual(seen, [(tree, False)])
+
+    def test_a_version_that_cannot_be_flushed_is_not_placed(self):
+        tree = os.path.join(self.root, "tree")
+        target = os.path.join(self.root, "releases", "0.9.2")
+        os.makedirs(tree)
+        with (
+            mock.patch.object(updater, "flush_to_disk", side_effect=OSError("voll")),
+            self.assertRaises(updater.UpdateError),
+        ):
+            updater._place(tree, target)
+        self.assertFalse(os.path.exists(target))
+
     def test_a_folder_that_cannot_be_withdrawn_is_named_in_the_log(self):
         with (
             mock.patch.object(updater.os, "rename", side_effect=OSError("gesperrt")),

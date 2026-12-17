@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -323,6 +324,15 @@ class AdoptAfterInterruption(unittest.TestCase):
         self.assertFalse(layout.adopt(self.root))
         self.assertEqual(run.read_state(self.root)["current"], "0.0.1")
 
+    def test_a_write_protected_file_does_not_stop_the_takeover(self):
+        source = os.path.join(self.root, "app.py")
+        os.chmod(source, stat.S_IREAD)
+        self.addCleanup(os.chmod, source, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertLogs("energie"):
+            self.assertTrue(layout.adopt(self.root))
+        copied = os.path.join(self.root, "releases", VERSION, "app.py")
+        self.assertTrue(os.stat(copied).st_mode & stat.S_IWUSR)
+
     def test_every_file_is_flushed_before_the_version_appears(self):
         target = os.path.join(self.root, "releases", VERSION)
         seen = []
@@ -343,6 +353,43 @@ class AdoptAfterInterruption(unittest.TestCase):
             fh.write("[" * 100000)
         with self.assertLogs("energie", "ERROR"):
             self.assertFalse(layout.adopt(self.root))
+
+
+class ReleaseFolder(unittest.TestCase):
+    def test_a_version_below_releases(self):
+        self.assertTrue(
+            layout.is_release_folder(os.path.join("x", "releases", "1.2.3"))
+        )
+
+    def test_an_installation_that_merely_lies_below_releases(self):
+        folder = os.path.join("opt", "releases", "energie-web")
+        self.assertFalse(layout.is_release_folder(folder))
+
+    def test_a_version_name_elsewhere(self):
+        self.assertFalse(layout.is_release_folder(os.path.join("opt", "1.2.3")))
+
+
+class FlushToDisk(unittest.TestCase):
+    def test_a_folder_that_cannot_be_read_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(OSError):
+            layout.flush_to_disk(os.path.join(folder, "fehlt"))
+
+    def test_every_file_and_folder_of_the_tree_is_flushed(self):
+        with tempfile.TemporaryDirectory() as tree:
+            sub = os.path.join(tree, "sub")
+            os.makedirs(sub)
+            for path in (os.path.join(tree, "a"), os.path.join(sub, "b")):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("x")
+            with (
+                mock.patch.object(os, "fsync") as fsync,
+                mock.patch.object(run, "sync_directory") as folders,
+            ):
+                layout.flush_to_disk(tree)
+        self.assertEqual(fsync.call_count, 2)
+        self.assertEqual(
+            sorted(c.args[0] for c in folders.call_args_list), sorted([tree, sub])
+        )
 
 
 class UnderTheStarter(unittest.TestCase):
@@ -383,9 +430,13 @@ class UnderTheStarter(unittest.TestCase):
         backup = mock.Mock()
         with mock.patch.object(program, "UpdateWatcher") as watcher:
             program.make_updater("store", "restart", 1234, backup)
+        health = watcher.call_args.args[2]
+        with mock.patch.object(program, "server_answers", return_value=False) as probe:
+            self.assertFalse(health())
+        probe.assert_called_once_with(1234)
         self.assertEqual(
             watcher.call_args.kwargs,
-            {"root": self.root, "running": "1.2.3", "backup": backup.run},
+            {"root": self.root, "running": "1.2.3", "backup": backup.run_before_update},
         )
 
 

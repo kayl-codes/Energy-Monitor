@@ -232,7 +232,7 @@ def make_updater(store, restart, port, backup):
         lambda: server_answers(port),
         root=os.environ.get(STARTER_ENV),
         running=os.environ.get(starter.VERSION_ENV),
-        backup=backup.run,
+        backup=backup.run_before_update,
     )
 
 

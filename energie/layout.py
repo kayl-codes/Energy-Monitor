@@ -45,12 +45,17 @@ OLD_UNFINISHED_SWAP = ("swapping", "restoring")
 ADOPTED_KEY = "adopted"
 
 
+def _raise(error):
+    raise error
+
+
 def flush_to_disk(tree):
     """Vor dem Umbenennen: Die Dateien einer Fassung liegen auf der Platte, bevor etwas auf sie zeigt."""
     mode = (
         "rb" if starter.POSIX else "rb+"
     )  # Windows sichert nur über ein Schreib-Handle
-    for folder, _dirs, files in os.walk(tree):
+    # ohne `onerror` übergeht os.walk einen Ordner, der sich nicht lesen lässt
+    for folder, _dirs, files in os.walk(tree, onerror=_raise):
         for name in files:
             with open(os.path.join(folder, name), mode) as fh:
                 os.fsync(fh.fileno())
@@ -58,8 +63,14 @@ def flush_to_disk(tree):
 
 
 def is_release_folder(folder):
-    """Liegt `folder` selbst unter `releases/`?"""
-    return os.path.basename(os.path.dirname(folder)) == starter.RELEASES_NAME
+    """Ist `folder` eine Fassung, also `releases/<version>`?
+
+    Der Ordner darüber reicht nicht: Auch ein Installationsordner kann unter `releases/` liegen.
+    """
+    parent, name = os.path.split(folder)
+    if os.path.basename(parent) != starter.RELEASES_NAME:
+        return False
+    return starter.version_key(name) is not None
 
 
 def is_checkout(folder):
@@ -123,9 +134,10 @@ def copy_program(root, name):
                     source,
                     os.path.join(tree, entry),
                     ignore=shutil.ignore_patterns("__pycache__"),
+                    copy_function=shutil.copyfile,  # ohne Schreibschutz der Vorlage
                 )
             elif os.path.isfile(source):
-                shutil.copy2(source, os.path.join(tree, entry))
+                shutil.copyfile(source, os.path.join(tree, entry))
         os.makedirs(os.path.dirname(target), exist_ok=True)
         flush_to_disk(tree)
         if os.path.lexists(target):  # Rest eines Abbruchs
