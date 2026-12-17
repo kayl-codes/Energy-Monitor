@@ -145,7 +145,8 @@ class TempDirTest(unittest.TestCase):
     def state(self):
         return json.loads(self.read("state.json"))
 
-    def current(self):
+    # Fehlalarm S5899: Hilfsmethode, die Unterklassen benutzen
+    def current(self):  # NOSONAR
         return self.state()["current"]
 
     def archive(self, files, root="owner-repo-abc123"):
@@ -254,8 +255,9 @@ class InstallTest(TempDirTest):
             self.assert_untouched()
 
     def test_the_running_version_is_never_overwritten(self):
+        files, tag = program(OLD), f"v{OLD}"
         with self.assertRaises(UpdateError):
-            self.install(program(OLD), tag=f"v{OLD}")
+            self.install(files, tag=tag)
         self.assertIn(OLD, self.read(f"releases/{OLD}/energie/about.py"))
 
     def test_lock_covers_the_cancel_check_and_the_switch_but_not_the_validation(self):
@@ -1310,8 +1312,9 @@ class SwitchTargetTest(unittest.TestCase):
 
     def test_a_startable_other_version_waits_for_its_restart(self):
         updater.save_state(self.root, {"current": "0.9.1"})
+        watcher = self.watcher()
         with self.assertRaises(updater.UpdateError):
-            self.watcher()._check_ready()
+            watcher._check_ready()
 
     def test_an_incomplete_current_version_does_not_block_the_repair(self):
         updater.save_state(self.root, {"current": "0.9.7"})

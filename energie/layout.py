@@ -100,7 +100,7 @@ def _old_swap_unfinished(root):
     return not isinstance(plan, dict) or plan.get("state") in OLD_UNFINISHED_SWAP
 
 
-def _newer_by_hand(root, state):
+def _newer_by_hand(state):
     """Wurde das Programm im Installationsordner von Hand auf eine neuere Fassung gebracht?
 
     Ein Ordner `releases/<VERSION>` allein sagt nichts: Er bleibt auch nach einem Abbruch vor dem
@@ -121,7 +121,7 @@ def _needed(root):
     state = starter.read_state(root)
     if starter.active_release(root, state) is None:
         return True, state
-    return _newer_by_hand(root, state), state
+    return _newer_by_hand(state), state
 
 
 def copy_program(root, name):
